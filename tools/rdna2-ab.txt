@@ -1,0 +1,4 @@
+frames=240 warmup=60 delay=300 passes=0
+stock: route=stock
+wave32: route=dot4
+wave64: route=hybrid,layers=aa016078:w64,198d6bf8:w64,dcd8becf:w64,efbe3788:w64,50f0c205:w64,a3c3caa1:w64,9481d452:w64,06e97933:w64,3ed03daf:w64,748b0baf:w64,cb391582:w64,fc1b8a04:w64,3459485:w64,3452733:w64,55e5d6b9:w64,34517926:w64,3453044:w64

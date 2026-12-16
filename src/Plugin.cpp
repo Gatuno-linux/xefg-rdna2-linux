@@ -1,0 +1,2263 @@
+#include "Plugin.h"
+#include "MfgPort/SplatPaddedPolicy.h"
+#include "MfgPort/Dp4aPort.h"
+#include "PluginDiagnostics.h"
+#include "MfgKernels.h"
+#include "D3D12VulkanWmma.h"
+#include "MfgPort/Wmma/wmma_route.h"
+#include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "HudTierPolicy.h"
+#include "AmdFlipMeterReg.h"
+#include "DisableSentinel.h"
+#include "WineCompat.h"
+#include "Log.h"
+#include "Util.h"
+#include "VulkanPrograms.h"
+#include "VulkanProvider.h"
+#include "VulkanRuntime.h"
+#include "XeFG.h"
+#include "host/XeFgHost.h"
+#include "pacing/HostPresentWait.h"
+#include "loader/EarlyLoaderCore.h"
+#include "loader/SessionMarkerWin.h"
+#include "optiscaler_plugin.h"
+#include "vulkan/VulkanPolicy.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <format>
+#include <mutex>
+#include <thread>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+namespace
+{
+	const OptiPluginApi* api = nullptr;
+	OptiPlugin* self = nullptr;
+
+	std::mutex amdFlipMeterMutex;
+	AmdFlipMeterReg::ScanResult amdFlipMeterState;
+	bool amdFlipMeterScanned = false;
+
+	struct CachedUiDiagnostics
+	{
+		PluginDiagnostics::ShaderSetCount amdExt{};
+		PluginDiagnostics::ShaderSetCount amdExtRdna3{};
+		PluginDiagnostics::ShaderSetCount linAlg{};
+		std::string conflictWarning;
+		bool programsBuildMismatch = false;
+	};
+
+	const CachedUiDiagnostics& GetUiDiagnostics()
+	{
+		static const CachedUiDiagnostics cached = []
+		{
+			CachedUiDiagnostics d{};
+			const auto wmmaDir = MfgKernels::ProgramsDirectory() / L"wmma";
+			d.amdExt = PluginDiagnostics::CountNativeWmmaShaders(wmmaDir / L"amd_ext");
+			d.amdExtRdna3 = PluginDiagnostics::CountNativeWmmaShaders(wmmaDir / L"amd_ext_rdna3");
+			d.linAlg = PluginDiagnostics::CountNativeWmmaShaders(wmmaDir / L"linalg");
+
+			const auto conflicts = PluginDiagnostics::DetectConflictingFgMods(
+				[](const wchar_t* moduleName) noexcept { return GetModuleHandleW(moduleName) != nullptr; });
+			d.conflictWarning = PluginDiagnostics::FormatConflictWarning(conflicts);
+			if (!d.conflictWarning.empty())
+				Log::Warn("{}", d.conflictWarning);
+			d.programsBuildMismatch =
+				(MfgKernels::CheckProgramsBuildStamp().state == PluginDiagnostics::BuildStampState::Mismatch);
+			return d;
+		}();
+		return cached;
+	}
+
+	void RefreshAmdFlipMeterState(bool tryAutoApply) noexcept
+	{
+		try
+		{
+			if (WineCompat::IsWineOrProton())
+			{
+				std::scoped_lock lock(amdFlipMeterMutex);
+				if (!amdFlipMeterScanned)
+				{
+					Log::Info("AMD RDNA 4 FlipMeter: skipped under Wine/Proton (Windows Adrenalin registry only)");
+					amdFlipMeterScanned = true;
+				}
+				return;
+			}
+
+			auto scan = AmdFlipMeterReg::ScanRdna4Adapters();
+			if (tryAutoApply && !scan.rdna4Adapters.empty() && !scan.allConfigured)
+			{
+				if (AmdFlipMeterReg::TryDirectApply(scan, false))
+				{
+					scan = AmdFlipMeterReg::ScanRdna4Adapters();
+					scan.appliedThisSession = true;
+					scan.rebootRecommended = true;
+					Log::Info("AMD RDNA 4 FlipMeter: auto-applied Gmx_DriverFramePacingMaxGenFrames=5 (6x) to {} RDNA 4 adapter(s); restart Windows to activate",
+						scan.rdna4Adapters.size());
+				}
+				else
+				{
+					for (const auto& a : scan.rdna4Adapters)
+					{
+						if (!a.valuePresent || a.currentValue < AmdFlipMeterReg::kTargetMaxGenFrames)
+						{
+							Log::Info("AMD RDNA 4 FlipMeter: detected {} at registry subkey {} (Gmx_DriverFramePacingMaxGenFrames={}); click 'Apply 6x FlipMeter (Admin)' in OptiScaler menu or run tools/ApplyAmdRdna4FlipMeter.ps1",
+								a.driverDesc, a.subkeyUtf8, a.valuePresent ? std::to_string(a.currentValue) : std::string("default(1/2x)"));
+						}
+					}
+				}
+			}
+			else if (tryAutoApply && !scan.rdna4Adapters.empty() && scan.allConfigured)
+			{
+				for (const auto& a : scan.rdna4Adapters)
+				{
+					Log::Info("AMD RDNA 4 FlipMeter: {} at subkey {} already configured (Gmx_DriverFramePacingMaxGenFrames={})",
+						a.driverDesc, a.subkeyUtf8, a.currentValue);
+				}
+			}
+
+			std::scoped_lock lock(amdFlipMeterMutex);
+			const bool prevReboot = amdFlipMeterState.rebootRecommended;
+			const bool prevApplied = amdFlipMeterState.appliedThisSession;
+			amdFlipMeterState = std::move(scan);
+			if (!tryAutoApply)
+			{
+				amdFlipMeterState.rebootRecommended = prevReboot || amdFlipMeterState.rebootRecommended;
+				amdFlipMeterState.appliedThisSession = prevApplied || amdFlipMeterState.appliedThisSession;
+			}
+			amdFlipMeterScanned = true;
+		}
+		catch (...)
+		{
+		}
+	}
+
+	std::mutex mutex;
+	Plugin::Status status;
+	ULONGLONG reportedAt = 0;
+
+	// No real frame for this long and frame generation is off
+	constexpr ULONGLONG IdleAfterMs = 1000;
+
+	void Green(const char* text) { api->TextColored(0.45f, 0.85f, 0.45f, 1.0f, text); }
+	void Yellow(const char* text) { api->TextColored(1.0f, 0.80f, 0.30f, 1.0f, text); }
+	void Red(const char* text) { api->TextColored(1.0f, 0.45f, 0.4f, 1.0f, text); }
+	void HelpMarker(const char* text)
+	{
+		api->SameLine();
+		api->TextDisabled("(?)");
+		api->ItemTooltip(text);
+	}
+
+	struct ScopedDisable
+	{
+		bool active = false;
+		explicit ScopedDisable(bool disabled) noexcept : active(disabled && OPTI_API_HAS(api, Disabled))
+		{
+			if (active)
+				api->Disabled(true);
+		}
+		~ScopedDisable() noexcept
+		{
+			if (active)
+				api->Disabled(false);
+		}
+	};
+
+	bool initialVkWmmaBridge = true;
+	int32_t initialD3D12NativeWmmaMode = -1;
+	int32_t initialWmmaQueueMode = 0;
+	bool initialWmmaGpuBench = false;
+	bool initialCoopLayerBench = false;
+	bool initialVkWmmaCaptured = false;
+
+	enum class NoticeKind
+	{
+		None,
+		LiveSaved,
+		LiveTemp,
+		RestartGame,
+		RestartPc,
+	};
+
+	NoticeKind lastNoticeKind = NoticeKind::None;
+	std::string lastNoticeFeature;
+	bool unsavedSettings = false;
+
+	void NotifySettingChanged(NoticeKind kind, const char* featureName)
+	{
+		lastNoticeKind = kind;
+		lastNoticeFeature = featureName ? featureName : "";
+		if (kind == NoticeKind::LiveSaved || kind == NoticeKind::RestartGame)
+			unsavedSettings = true;
+	}
+
+	const char* NetworkName(Plugin::Network network)
+	{
+		switch (network)
+		{
+		case Plugin::Network::XmxNative:
+			return "XMX";
+		case Plugin::Network::XmxPort:
+			return "XMX Port";
+		case Plugin::Network::Cuda:
+			return "CUDA";
+		case Plugin::Network::Wmma:
+			return "WMMA";
+		case Plugin::Network::Fallback:
+			return "Fallback (DP4a)";
+		case Plugin::Network::Dp4aPerformance:
+			return "DP4A Performance";
+		default:
+			return "Unknown";
+		}
+	}
+
+	void DrawStatus()
+	{
+		Plugin::Status current;
+		bool active;
+		{
+			std::scoped_lock lock(mutex);
+			current = status;
+			active = reportedAt != 0 && GetTickCount64() - reportedAt < IdleAfterMs;
+		}
+
+		const auto state = XeFG::State();
+		auto logTooltip = [] { api->ItemTooltip(Log::PathToUtf8(ThisModulePath().replace_extension(L".log")).c_str()); };
+
+		api->Section("Status");
+
+		if (state == XeFG::LoadState::Failed)
+		{
+			Red("No compatible libxess_fg.dll");
+			if (const std::string diag = XeFG::LoadDiagnostic(); !diag.empty())
+				api->Text(diag.c_str());
+			logTooltip();
+		}
+		else if (active && current.failed && current.fp16)
+		{
+			Red("16-bit HDR isn't supported");
+			api->Text("XeFG only supports SDR and HDR10, switch the game to one of them");
+		}
+		else if (active && current.failed)
+		{
+			Red("XeFG couldn't start (duplicating real frames)");
+			api->Text("No interpolation active; FPS overlay counts duplicated real frames. Check log for details");
+			logTooltip();
+		}
+		else if (active)
+		{
+			if (current.vramGuarded && current.requestedFrames > current.generatedFrames)
+			{
+				Yellow(std::format("Generating {}x (VRAM guard, requested {}x)",
+					current.generatedFrames + 1, current.requestedFrames + 1).c_str());
+				if (current.vramBudgetMiB > 0)
+				{
+					Yellow(std::format("VRAM near limit ({} / {} MiB) \xC2\xB7 MFG clamped to {}x",
+						current.vramUsageMiB, current.vramBudgetMiB, current.generatedFrames + 1).c_str());
+				}
+				else
+				{
+					Yellow(std::format("VRAM near limit \xC2\xB7 MFG clamped to {}x",
+						current.generatedFrames + 1).c_str());
+				}
+				api->ItemTooltip(
+					"Local VRAM usage reached the Adaptive VRAM guard threshold (budget - 200 MiB).\n"
+					"Multi-Frame Generation is temporarily stepped down to prevent VRAM swap stutter.\n"
+					"Turn off 'Adaptive VRAM guard' below or reduce VRAM usage to restore the full multiplier.");
+			}
+			else if (current.requestedFrames > current.generatedFrames)
+			{
+				Yellow(std::format("Generating {}x (context cap, requested {}x)",
+					current.generatedFrames + 1, current.requestedFrames + 1).c_str());
+				api->ItemTooltip(
+					"The active XeFG context was initialized with a lower max-frame cap (e.g. via XEFG_INTEL_NATIVE_MAX_FRAMES).\n"
+					"Extra requested frames duplicate the real frame.");
+			}
+			else
+			{
+				Green(std::format("Generating {}x", current.generatedFrames + 1).c_str());
+			}
+			const char* hudLabel = current.hudTier > 0
+				? HudTier::ActiveTierShortName(static_cast<HudTier::ActiveTier>(current.hudTier))
+				: (current.hudless ? "HUD T1: Native" : "UI interpolated");
+			auto hudLine = std::format("{}x{} \xC2\xB7 {}", current.width, current.height, hudLabel);
+			if (current.toneMapActiveMode == 1)
+				hudLine += " \xC2\xB7 Tone-Map: 1D LUT";
+			else if (current.toneMapActiveMode == 2)
+				hudLine += " \xC2\xB7 Tone-Map: 3D Bilateral";
+			api->Text(hudLine.c_str());
+			if (current.profilerActive)
+			{
+				api->Text(std::format("GPU: {:.2f} ms total (Interp {:.2f} ms \xC2\xB7 HUD {:.2f} ms)",
+					current.totalGpuMs, current.interpGpuMs, current.hudGpuMs).c_str());
+				if (current.cadenceActive && current.baseFrameMs > 0.0f)
+				{
+					api->Text(std::format("Cadence: {:.2f} ms base ({:.1f} FPS, wait-filtered)",
+						current.baseFrameMs, current.baseFps).c_str());
+				}
+			}
+		}
+		else
+		{
+			api->TextDisabled("Idle");
+		}
+
+		if (state != XeFG::LoadState::Loaded)
+			return;
+
+		const auto& library = XeFG::Library();
+		auto line = std::format("XeFG {}.{}.{}", library.major, library.minor, library.patch);
+
+		if (active && !current.failed)
+		{
+			std::string pathSuffix;
+			if (current.network == Plugin::Network::Wmma)
+			{
+				const auto backend = VulkanPolicy::ResolveWmmaD3D12Backend(
+					true,
+					xefg_wmma::NativeWmmaActive(),
+					xefg_wmma::UsesD3D12Dot4Override(),
+					D3D12VulkanWmma::Active());
+				if (backend == VulkanPolicy::WmmaD3D12Backend::NativeWmma)
+				{
+					if (xefg_wmma::UNetChainActive())
+						pathSuffix = " (D3D12 native + U-Net chain, CoopMat)";
+					else if (xefg_wmma::UNetChainState() == static_cast<uint8_t>(xefg_unet_chain::ChainInstallState::Compiling) &&
+					         xefg_wmma::UNetChainKernelsTotal() > 1u)
+						pathSuffix = std::format(" (D3D12 native, CoopMat, chain compiling {}/{})",
+							xefg_wmma::UNetChainKernelsDone(), xefg_wmma::UNetChainKernelsTotal());
+					else
+						pathSuffix = " (D3D12 native, CoopMat)";
+				}
+				else if (backend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
+				{
+					pathSuffix = " (Vulkan bridge fallback, CoopMat)";
+				}
+				else if (backend == VulkanPolicy::WmmaD3D12Backend::Dot4)
+				{
+					pathSuffix = xefg_wmma::Rdna2OfficialHybrid7Active()
+						? " (RDNA 2 Hybrid7, no CoopMat)"
+						: (xefg_wmma::Rdna2DefaultStockActive()
+							? " (RDNA 2 stock, no CoopMat)"
+							: " (D3D12 DP4a/dot4, no CoopMat)");
+				}
+			}
+			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network), pathSuffix);
+		}
+
+		api->Text(line.c_str());
+		api->ItemTooltip(std::format(
+			"{}\n{}\n"
+			"Path shows which AI mode is currently running on your graphics card.\n"
+			"If a game freezes, switch 'Network path' below to 'Fallback (DP4a)'.",
+			Log::PathToUtf8(library.path),
+			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
+
+		if (!library.path.empty())
+		{
+			const auto compactDll = PluginDiagnostics::CompactDllDisplayPath(library.path);
+			api->Text(std::format("XeFG DLL: {}", compactDll).c_str());
+			api->ItemTooltip(Log::PathToUtf8(library.path).c_str());
+		}
+
+		const auto& uiDiag = GetUiDiagnostics();
+		if (uiDiag.programsBuildMismatch)
+		{
+			Red("xefg_mfg_programs is from another build, copy the whole folder");
+		}
+		if (!uiDiag.conflictWarning.empty())
+		{
+			Yellow(uiDiag.conflictWarning.c_str());
+			api->ItemTooltip(
+				"Another DLSS Frame Generation mod is loaded in this game process.\n"
+				"Running two FG hook mods together can cause black frames, stutter, or crashes.\n"
+				"Remove or disable the other FG mod if Frame Generation does not work.");
+		}
+
+		if (Log::PreviousSessionUnclean())
+		{
+			Yellow("Notice: last game session did not close cleanly.");
+			api->ItemTooltip(
+				"This appears if the game crashed, froze, or was force-closed last time\n"
+				"(some games also close fast and trigger this harmlessly).\n"
+				"If the game froze while playing:\n"
+				"1. Switch 'Network path' below to 'Fallback (DP4a)' (no need to rename or delete folders).\n"
+				"2. On AMD DX12 games, you can also turn OFF 'Hardware WMMA acceleration (D3D12)' and restart.");
+		}
+	}
+
+	const char* HooksText(const VulkanRuntime::Status& host)
+	{
+		if (!host.enabled)
+			return "off";
+
+		switch (host.hooks)
+		{
+		case VulkanRuntime::Hooks::Waiting:
+			return "waiting for vulkan-1.dll";
+		case VulkanRuntime::Hooks::Installed:
+			return "installed";
+		case VulkanRuntime::Hooks::Failed:
+			return "failed";
+		default:
+			return "not started";
+		}
+	}
+
+	// What the tensor-core route (src/vulkan/VulkanTensor.h) is doing for the ported model's int8 layers: on an NVIDIA RTX GPU
+	// they run as CUDA kernels in the game's command buffers. Nothing is drawn until a Vulkan game gave the runtime a
+	// device, most games are DX12 ones and those have a tensor-core route of their own
+	void DrawVulkanTensor()
+	{
+		using State = VulkanRuntime::TensorState;
+
+		const auto tensor = VulkanRuntime::GetTensorStatus();
+
+		if (tensor.state == State::NotAttempted && (tensor.reason.empty() || tensor.reason == "not_attempted"))
+			return;
+
+		const auto why = VulkanPolicy::DescribeTensor(tensor.reason);
+
+		if (tensor.state == State::Active)
+		{
+			const auto architecture = std::format("sm_{}{}", tensor.major, tensor.minor);
+
+			if (tensor.replacing)
+			{
+				// Green once a layer has run there. Selected and installed is all that can be said before that: no frame
+				// was generated yet, or no program of this XeFG build is one of the route's layers (its table is of
+				// libxess_fg.dll 1.3.1, XeSS SDK 3.0.2, whose 13 Intel programs 1.3.4.95 has byte for byte too,
+				// tools/CheckXeFgBuild.py) and the SPIR-V programs run everything
+				if (tensor.launches)
+					Green(std::format("Tensor cores: on \xC2\xB7 {}", architecture).c_str());
+				else
+					api->Text(std::format("Tensor cores: idle \xC2\xB7 {}", architecture).c_str());
+
+				api->ItemTooltip(std::format("The ported model's int8 layers run as CUDA kernels on this GPU's tensor cores, in the\n"
+					"game's own command buffers.\n"
+					"Layers launched on the tensor cores: {}\n"
+					"Layers left to their SPIR-V program: {}\n"
+					"A layer the route doesn't take (a shape or an image view it doesn't know) keeps its SPIR-V program in the same\n"
+					"frame, the log says which. While both counts are 0 no layer has gone through the route yet: no frame was\n"
+					"generated, or none of this XeFG build's programs is in the route's layer table (the same in libxess_fg.dll\n"
+					"1.3.1 and 1.3.4.95; another build may not have them).\n"
+					"XEFG_TENSOR_CORES=off in the environment turns the route off.",
+					tensor.launches, tensor.fallbacks).c_str());
+			}
+			else
+			{
+				api->Text(std::format("Tensor cores: ready \xC2\xB7 {}", architecture).c_str());
+				api->ItemTooltip("Installed on this GPU, but the layers run as SPIR-V programs now: the XMX Port or Fallback (DP4a)\n"
+								 "network path is selected. The CUDA path (and XMX (native), which runs as CUDA on Vulkan) puts them on the\n"
+								 "tensor cores.");
+			}
+
+			return;
+		}
+
+		if (tensor.state == State::NotAttempted)
+		{
+			// The route reports nothing for a GPU it was never an option for
+			api->TextDisabled("Tensor cores: NVIDIA RTX GPUs only");
+			api->ItemTooltip(why.c_str());
+			return;
+		}
+
+		// The driver crashing under the route is no matter of this GPU not having it, the log has the details
+		const bool faulted = tensor.reason.ends_with("_fault");
+
+		if (faulted)
+			Red("Tensor cores: the driver faulted");
+		else
+			api->TextDisabled(tensor.state == State::Disabled ? "Tensor cores: off" : "Tensor cores: unavailable");
+
+		api->ItemTooltip(std::format("{}\nThe layers run as SPIR-V programs instead.", why).c_str());
+	}
+
+	// What the VK_KHR_cooperative_matrix route (src/vulkan/VulkanCoopMat.h) is doing on AMD RDNA3/RDNA4 (WMMA) and Intel Arc (XMX)
+	void DrawVulkanCoopMat()
+	{
+		using State = VulkanRuntime::TensorState;
+
+		const auto coop = VulkanRuntime::GetCoopMatrixStatus();
+
+		if (coop.state == State::NotAttempted && (coop.reason.empty() || coop.reason == "not_attempted" || coop.reason == "no_extensions"))
+			return;
+
+		const auto why = VulkanPolicy::DescribeCoopMatrix(coop.reason);
+
+		if (coop.state == State::Active)
+		{
+			const auto shape = std::format("{}x{}x{}", coop.tileM, coop.tileN, coop.tileK);
+
+			if (coop.replacing)
+			{
+				if (coop.launches)
+					Green(std::format("Coop matrix (WMMA/XMX): on \xC2\xB7 {}", shape).c_str());
+				else
+					api->Text(std::format("Coop matrix (WMMA/XMX): idle \xC2\xB7 {}", shape).c_str());
+
+				api->ItemTooltip(std::format("The ported model's int8 layers run on VK_KHR_cooperative_matrix hardware units\n"
+					"(AMD RDNA3/RDNA4 WMMA or Intel Arc/Battlemage XMX) in the game's command buffers.\n"
+					"Layers launched on cooperative matrix: {}\n"
+					"Layers left to their DP4a SPIR-V program: {}\n"
+					"XEFG_COOP_MATRIX=off in the environment turns the route off.",
+					coop.launches, coop.fallbacks).c_str());
+			}
+			else
+			{
+				api->Text(std::format("Coop matrix (WMMA/XMX): ready \xC2\xB7 {}", shape).c_str());
+				api->ItemTooltip("Installed on this GPU, ready for the WMMA, XMX Port and XMX (native) paths.");
+			}
+
+			return;
+		}
+
+		api->TextDisabled(coop.state == State::Disabled ? "Coop matrix: off" : "Coop matrix: unavailable");
+		api->ItemTooltip(std::format("{}\nThe layers run as DP4a SPIR-V programs instead.", why).c_str());
+	}
+
+	// Vulkan games run on the runtime built into this dll: MFG-Unlocker's D3D12-on-Vulkan layer and the models of
+	// xefg_mfg_programs\vulkan (src/VulkanRuntime.h)
+	void DrawVulkanRuntime()
+	{
+		const auto info = VulkanProvider::Query();
+		const auto host = VulkanRuntime::GetStatus();
+		const bool ready = info.state == VulkanProvider::State::Ready;
+		const bool initialized = VulkanProvider::initialized.load();
+		const bool running = VulkanProvider::liveFeatures.load() != 0;
+
+		if (!ready && initialized)
+		{
+			// A Vulkan game asked for frame generation and it can't have it
+			Red("Unavailable");
+			api->Text(info.reason.c_str());
+		}
+		else if (!ready)
+		{
+			// Most games aren't Vulkan games, what keeps this from running there isn't news
+			api->TextDisabled("Idle");
+			api->ItemTooltip(info.reason.c_str());
+		}
+		else if (running)
+		{
+			Green("Active");
+		}
+		else if (initialized)
+		{
+			Green("Ready");
+		}
+		else
+		{
+			api->TextDisabled("Idle");
+			api->ItemTooltip("Waiting for a Vulkan game to start frame generation. DX12 games don't use this.");
+		}
+
+		if (ready)
+		{
+			auto line = std::format("Up to {}x", info.maxFrames + 1);
+
+			if (const auto model = VulkanProvider::ModelName(); !model.empty())
+				line += std::format(" \xC2\xB7 {} model", model);
+
+			api->Text(line.c_str());
+			api->ItemTooltip("port / WMMA: the ported MFG model, the WMMA, XMX Port, XMX (native) and CUDA network paths\n"
+							 "DP4a: XeFG's own model, the Fallback (DP4a) network path\n"
+							 "XeFG's own XMX network isn't used on Vulkan, XMX (native) and WMMA run the port. The WMMA path puts the port's\n"
+							 "int8 layers on VK_KHR_cooperative_matrix (AMD RDNA 4 / RDNA 3 WMMA), CUDA puts them on NVIDIA tensor cores.");
+		}
+
+		DrawVulkanTensor();
+		DrawVulkanCoopMat();
+
+		auto hooks = std::format("Hooks: {}", HooksText(host));
+
+		if (host.devices)
+			hooks += std::format(" \xC2\xB7 {} of {} devices prepared", host.prepared, host.devices);
+
+		api->Text(hooks.c_str());
+
+		std::string tip = "The hooks add what XeFG's programs need (Vulkan 1.3 features, VK_KHR_push_descriptor) to the game's\n"
+			"VkDevice when it creates it. They have to be in before that: with this dll as an .asi in OptiScaler's\n"
+			"plugins folder (see the README), or a game that creates its device after OptiScaler loaded this dll.";
+
+		if (!host.detail.empty())
+			tip += "\n" + host.detail;
+
+		if (!host.refusal.empty())
+			tip += "\nLast device turned down: " + VulkanPolicy::Describe(host.refusal);
+
+		api->ItemTooltip(tip.c_str());
+
+		bool hooksOn = host.enabled;
+
+		const bool vkHooksDisabled = Plugin::activeApi.load(std::memory_order_acquire) == Plugin::ActiveApi::D3D12;
+		{
+			ScopedDisable dis(vkHooksDisabled);
+			if (api->Checkbox("Vulkan hooks", &hooksOn))
+			{
+				VulkanRuntime::SetHooksEnabled(hooksOn);
+				api->SetBool(self, "VulkanHooks", hooksOn);
+				NotifySettingChanged(NoticeKind::RestartGame, "Vulkan hooks");
+			}
+		}
+		HelpMarker("Enables or disables Vulkan frame generation hooks (Vulkan games only).\n"
+				   "Off: leaves the game's Vulkan device untouched (no Vulkan FG).\n"
+				   "Requires clicking 'Save Settings' and restarting the game when changing.");
+	}
+
+	// A build without the Vulkan headers has no runtime of its own: Vulkan games run through MFG-Unlocker's XeMFG provider
+	// (MFGUnlocker.asi), the Vulkan models are its own. The choice between them is the asi's, not the network path
+	void DrawVulkanProvider()
+	{
+		const auto info = VulkanProvider::Query();
+
+		if (info.state == VulkanProvider::State::NotLoaded)
+		{
+			api->TextDisabled("MFGUnlocker.asi isn't loaded");
+			api->ItemTooltip("This build of the dll has no Vulkan runtime, Vulkan games need MFG-Unlocker's MFGUnlocker.asi, it\n"
+							 "runs XeFG on Vulkan. DX12 games don't need it.");
+			return;
+		}
+
+		if (info.state == VulkanProvider::State::Blocked)
+		{
+			Red("Unavailable");
+			api->ItemTooltip(info.module.c_str());
+			api->Text(info.reason.c_str());
+			return;
+		}
+
+		const bool running = VulkanProvider::liveFeatures.load() != 0;
+
+		if (running)
+			Green("Active");
+		else if (VulkanProvider::initialized.load())
+			Green("Ready");
+		else
+			api->TextDisabled("Idle");
+
+		auto line = std::format("Up to {}x", info.maxFrames + 1);
+
+		if (const auto model = VulkanProvider::ModelName(); !model.empty())
+			line += std::format(" \xC2\xB7 {} model", model);
+
+		api->Text(line.c_str());
+		api->ItemTooltip(std::format("{}\n"
+			"port: the ported MFG model, used unless XeFGModel says otherwise\n"
+			"2X: XeFG's own 2x model, XeFGModel = default\n"
+			"CUDA-port: the port with its int8 layers on tensor cores, XeFGTensorCores = off turns it off\n"
+			"XeFGModel is in [XeFG] of OptiScaler.ini, restart the game after changing it.",
+			info.module).c_str());
+	}
+
+	void DrawVulkan()
+	{
+		api->Section("Vulkan");
+
+		if (VulkanRuntime::Built())
+			DrawVulkanRuntime();
+		else
+			DrawVulkanProvider();
+	}
+
+	// The Vulkan models in xefg_mfg_programs\vulkan, lazily loaded when vulkan-1.dll or the WMMA bridge is used
+	void DrawVulkanModels()
+	{
+		const auto* set = VulkanPrograms::Loaded();
+
+		if (!set)
+		{
+			api->TextDisabled("Vulkan models: deferred (loads on demand)");
+			api->ItemTooltip(
+				"Vulkan models are only read and verified when vulkan-1.dll or the D3D12-Vulkan WMMA bridge is used.\n"
+				"Pure DX12 games skip loading them to avoid start-up I/O overhead.");
+			return;
+		}
+
+		if (!set->present)
+		{
+			api->TextDisabled("Vulkan models: not installed");
+			api->ItemTooltip(std::format("{}\n"
+				"The models XeFG runs on Vulkan. tools/ExtractXeFgVulkanPrograms.py makes this folder from MFGUnlocker.asi.\n"
+				"DX12 games don't need it.",
+				VulkanPrograms::PathText(set->directory)).c_str());
+			return;
+		}
+
+		if (!set->Usable())
+		{
+			std::string problems;
+
+			for (const auto& problem : set->problems)
+				problems += "\n" + problem;
+
+			Red("Vulkan models: can't be used");
+			api->ItemTooltip(std::format("{}{}", VulkanPrograms::PathText(set->directory), problems).c_str());
+			return;
+		}
+
+		api->Text(std::format("Vulkan models: {} programs", set->programs.size()).c_str());
+		api->ItemTooltip(std::format("{}\n{}\n"
+			"Every program was checked against its SHA-256 when loaded.{}",
+			VulkanPrograms::Summary(*set), VulkanPrograms::PathText(set->directory),
+			VulkanRuntime::Built() ? " Vulkan games run them on this dll's own D3D12-on-Vulkan layer."
+			                       : " Running them takes the D3D12 layer of MFGUnlocker.asi (this build has none of its own).")
+				.c_str());
+	}
+
+	void DrawSettings()
+	{
+		api->Section("Settings");
+
+		const auto curApi = Plugin::activeApi.load(std::memory_order_acquire);
+		const bool isD3D12 = (curApi == Plugin::ActiveApi::D3D12);
+		const bool isVulkan = (curApi == Plugin::ActiveApi::Vulkan);
+
+		// Immediate per-click notifications (OptiScaler-style):
+		// - Live settings: confirm immediate change & remind to click 'Save Settings' for next launch
+		// - Game-restart settings: remind to click 'Save Settings' and restart the game (both ON and OFF)
+		// - PC-restart settings: remind to restart Windows
+		const bool bridgeRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed) != initialVkWmmaBridge);
+		const bool defaultNativeForGpu = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
+		const int32_t curNativeMode = Plugin::options.d3d12NativeWmmaMode.load(std::memory_order_relaxed);
+		const bool curNativeEff = (curNativeMode < 0) ? defaultNativeForGpu : (curNativeMode > 0);
+		const bool initNativeEff = (initialD3D12NativeWmmaMode < 0) ? defaultNativeForGpu : (initialD3D12NativeWmmaMode > 0);
+		const bool nativeWmmaRestartNeeded = initialVkWmmaCaptured && (curNativeEff != initNativeEff);
+		const bool queueRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed) != initialWmmaQueueMode);
+		const bool gpuBenchRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed) != initialWmmaGpuBench);
+		const bool layerBenchRestartNeeded = initialVkWmmaCaptured &&
+			(Plugin::options.coopLayerBench.load(std::memory_order_relaxed) != initialCoopLayerBench);
+		const bool gameRestartNeeded = bridgeRestartNeeded || nativeWmmaRestartNeeded || queueRestartNeeded || gpuBenchRestartNeeded || layerBenchRestartNeeded;
+		const bool showRestartGameNotice = gameRestartNeeded || lastNoticeKind == NoticeKind::RestartGame;
+		bool pcRestartNeeded = false;
+		{
+			std::scoped_lock lock(amdFlipMeterMutex);
+			pcRestartNeeded = amdFlipMeterState.rebootRecommended;
+		}
+
+		if (lastNoticeKind == NoticeKind::LiveSaved && !lastNoticeFeature.empty())
+		{
+			Green(std::format("{}: applied immediately! Click 'Save Settings' to keep for next launch.", lastNoticeFeature).c_str());
+		}
+		else if (lastNoticeKind == NoticeKind::LiveTemp && !lastNoticeFeature.empty())
+		{
+			Green(std::format("{}: applied immediately (temporary test mode, not saved).", lastNoticeFeature).c_str());
+		}
+
+		if (showRestartGameNotice)
+		{
+			const std::string restartLabel = (lastNoticeKind == NoticeKind::RestartGame && !lastNoticeFeature.empty())
+				? lastNoticeFeature
+				: (bridgeRestartNeeded ? std::string("Hardware WMMA acceleration (D3D12)")
+				   : (nativeWmmaRestartNeeded ? std::string("D3D12 Native WMMA")
+				      : (queueRestartNeeded ? std::string("WMMA GPU queue (D3D12)")
+				      : (gpuBenchRestartNeeded ? std::string("WMMA GPU bench (log)")
+				         : std::string("Per-layer AI timing (Benchmark)")))));
+			Yellow(std::format("{}: click 'Save Settings' and restart the game to apply.", restartLabel).c_str());
+		}
+		if (pcRestartNeeded)
+			Yellow("AMD RDNA 4 Flip Meter: updated — restart your PC (Windows) to activate.");
+
+		static constexpr const char* PathNames[] = { "XMX Port", "CUDA", "Fallback (DP4a)", "XMX (native)", "WMMA", "DP4A Performance" };
+		const bool cudaDisabled = Plugin::cudaSupport.load() == Plugin::CudaSupport::Unsupported;
+		const bool xmxDisabled = Plugin::xmxSupport.load() != Plugin::XmxSupport::Supported;
+		const bool wmmaDisabled = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Unsupported;
+
+		int32_t path = (int32_t)Plugin::options.path.load();
+
+		// A saved choice the GPU doesn't support runs something else; auto-switch to the fallback model and notify.
+		const bool xmxReady = !xmxDisabled;
+		const bool cudaReady = Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported;
+		const bool wmmaReady = Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported;
+		const bool dp4aPerfReady = isD3D12;
+		const bool pathExplicit = Plugin::options.pathExplicit.load(std::memory_order_relaxed);
+		const bool pathProbePending =
+			(path == (int32_t)Plugin::Path::Wmma && Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Unknown) ||
+			(path == (int32_t)Plugin::Path::Cuda && Plugin::cudaSupport.load() == Plugin::CudaSupport::Unknown) ||
+			(path == (int32_t)Plugin::Path::XmxNative && Plugin::xmxSupport.load() == Plugin::XmxSupport::Unknown);
+		const bool autoRdna2 = !pathExplicit && xefg_wmma::IsRdna2() && !xefg_wmma::Rdna2Hybrid7Eligible();
+		if (!pathProbePending)
+		{
+			const auto resolvedPath = Plugin::ResolveEffectivePath((Plugin::Path)path,
+				Plugin::gpuVendorId.load(std::memory_order_relaxed), xmxReady, cudaReady, wmmaReady, true, dp4aPerfReady, autoRdna2);
+			if ((int32_t)resolvedPath != path)
+			{
+				if (pathExplicit)
+					Plugin::RecordPathFallback((Plugin::Path)path, resolvedPath);
+				path = (int32_t)resolvedPath;
+				Plugin::options.path = resolvedPath;
+				// An Auto path is not the user's choice: storing it would make NetworkPath explicit after the next
+				// "Save Settings" and turn the Auto rules (RDNA 2 DP4A Performance, no fallback notice) off for good.
+				if (pathExplicit)
+					api->SetInt(self, "NetworkPath", path);
+			}
+		}
+
+		const auto uiVis = VulkanPolicy::ComputeUiFeatureVisibility(
+			Plugin::gpuVendorId.load(std::memory_order_relaxed), isD3D12, isVulkan, wmmaDisabled, WineCompat::IsWineOrProton(), xefg_wmma::IsRdna2());
+		if (xefg_wmma::IsRdna2())
+		{
+			static constexpr const char* Rdna2PathNames[] = { "WMMA", "XMX Port", "DP4A Performance", "Fallback (DP4a)" };
+			static constexpr Plugin::Path Rdna2PathValues[] = {
+				Plugin::Path::Wmma, Plugin::Path::XmxPort, Plugin::Path::Dp4aPerformance, Plugin::Path::Fallback
+			};
+			const bool rdna2Disabled[] = { wmmaDisabled, false, !dp4aPerfReady, false };
+			int32_t rdna2Idx = 0;
+			for (int32_t i = 0; i < 4; ++i)
+			{
+				if ((int32_t)Rdna2PathValues[i] == path)
+				{
+					rdna2Idx = i;
+					break;
+				}
+			}
+			if (api->Combo("Network path", &rdna2Idx, Rdna2PathNames, 4, rdna2Disabled))
+			{
+				path = (int32_t)Rdna2PathValues[std::clamp(rdna2Idx, 0, 3)];
+				Plugin::ClearPathFallback();
+				Plugin::options.path = (Plugin::Path)path;
+				Plugin::options.pathExplicit = true;
+				api->SetInt(self, "NetworkPath", path);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
+			}
+		}
+		else
+		{
+			const bool disabled[] = { false, cudaDisabled, false, xmxDisabled, wmmaDisabled, !dp4aPerfReady };
+			if (api->Combo("Network path", &path, PathNames, 6, disabled))
+			{
+				Plugin::ClearPathFallback();
+				Plugin::options.path = (Plugin::Path)path;
+				Plugin::options.pathExplicit = true;
+				api->SetInt(self, "NetworkPath", path);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Network path");
+			}
+		}
+		if (Plugin::options.pathExplicit.load(std::memory_order_relaxed))
+		{
+			const int32_t fbFrom = Plugin::fallbackFromPath.load(std::memory_order_relaxed);
+			const int32_t fbTo = Plugin::fallbackToPath.load(std::memory_order_relaxed);
+			if (fbFrom >= 0 && fbFrom < 6 && fbTo >= 0 && fbTo < 6 && fbFrom != fbTo)
+			{
+				Yellow(std::format("Model '{}' is not supported on this GPU; automatically switched to '{}'.",
+					PathNames[fbFrom], PathNames[fbTo]).c_str());
+			}
+		}
+		if (xefg_wmma::IsRdna2())
+		{
+			HelpMarker("Picks which AI engine on your graphics card creates extra frames.\n"
+					   "- WMMA: Recommended for RX 6950 XT (RDNA 2 Hybrid7 by default).\n"
+					   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no Hybrid7/dot4).\n"
+					   "- DP4A Performance: Model 18 with ShareFlows, FlowUp and padded splat.\n"
+					   "- Fallback (DP4a): Safest backup if a game freezes or crashes.");
+		}
+		else
+		{
+			HelpMarker("Picks which AI engine on your graphics card creates extra frames.\n"
+					   "- WMMA: Recommended on AMD. RDNA 3 & 4 use D3D12 Native WMMA (Cooperative Matrix cores: YES)\n"
+					   "  with the Vulkan bridge as fallback; RDNA 2 uses D3D12 DP4a / Hybrid7 (NO matrix cores).\n"
+					   "- CUDA: Fastest on NVIDIA RTX cards.\n"
+					   "- XMX (native): Best on Intel Arc cards.\n"
+					   "- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
+					   "- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
+					   "- DP4A Performance: Model 18 with ShareFlows, FlowUp and padded splat (alternative on RDNA 2).");
+		}
+		if (path == (int32_t)Plugin::Path::Dp4aPerformance)
+		{
+			const auto hint = xefg_dp4a_perf::GetMenuHint();
+			if (!hint.empty())
+				Yellow(hint.c_str());
+		}
+		if (!wmmaDisabled && isD3D12)
+		{
+			const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
+				true,
+				xefg_wmma::NativeWmmaActive(),
+				xefg_wmma::UsesD3D12Dot4Override(),
+				D3D12VulkanWmma::Active());
+			if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::NativeWmma)
+				api->Text("WMMA backend: D3D12 native primary (Cooperative Matrix cores: YES)");
+			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
+				api->Text("WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)");
+			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::Dot4)
+				api->Text(xefg_wmma::Rdna2DefaultStockActive()
+					? "WMMA backend: RDNA 2 stock (no CoopMat)"
+					: (xefg_wmma::Rdna2OfficialHybrid7Active()
+						? "WMMA backend: RDNA 2 Hybrid7 (7x Wave32 + 10x Stock, no CoopMat)"
+						: "WMMA backend: D3D12 DP4a/dot4 (no CoopMat)"));
+		}
+
+		if (isD3D12 && xefg_wmma::IsRdna2())
+		{
+			const bool h7Eligible = xefg_wmma::Rdna2Hybrid7Eligible();
+			const bool h7External = xefg_wmma::Rdna2ProfileExternallyControlled();
+			const bool isWmmaPath = (path == (int32_t)Plugin::Path::Wmma);
+			const bool h7Active = h7Eligible && xefg_wmma::Rdna2OfficialHybrid7Active();
+			bool h7Enabled = isWmmaPath ? h7Active : false;
+			{
+				ScopedDisable dis(!h7Eligible || h7External || !isWmmaPath);
+				if (api->Checkbox("RDNA 2 Hybrid7 (RX 6950 XT)", &h7Enabled))
+				{
+					if (h7Eligible && !h7External && isWmmaPath && xefg_wmma::SetRdna2Hybrid7Ui(h7Enabled))
+					{
+						Plugin::options.rdna2Hybrid7Mode.store(h7Enabled ? 1 : 0, std::memory_order_relaxed);
+						api->SetBool(self, "Rdna2Hybrid7", h7Enabled);
+						NotifySettingChanged(NoticeKind::LiveSaved, "RDNA 2 Hybrid7");
+					}
+				}
+			}
+			if (h7External)
+				Yellow("RDNA 2 profile locked by external environment / A/B override (read-only in UI).");
+			else if (h7Eligible && !isWmmaPath)
+				Yellow(h7Active
+					? "RDNA 2 Hybrid7 is armed for WMMA only (inactive while Network path is not WMMA)."
+					: "RDNA 2 Hybrid7 applies only when Network path is set to WMMA.");
+			HelpMarker(h7Eligible
+				? "RDNA 2 profile validated on RX 6950 XT (1002:73A5, Linux/RADV): runs Wave32 DP4a on the 7 winning\n"
+				  "layers and keeps Stock DXIL on the other 10 layers. Applies on WMMA path at pair boundaries;\n"
+				  "click 'Save Settings' to persist in OptiScaler.ini (read-only when overridden by XEFG_RDNA2_PROFILE / A/B)."
+				: "Restricted strictly to validated AMD Radeon RX 6950 XT (1002:73A5) with verified physical adapter identity\n"
+				  "and all 7 Wave32 layer shaders present. Other GPUs safely remain on Stock.");
+		}
+
+		bool hudlessUi = Plugin::options.hudlessUi;
+
+		if (api->Checkbox("HUDless UI", &hudlessUi))
+		{
+			Plugin::options.hudlessUi = hudlessUi;
+			api->SetBool(self, "HudlessUi", hudlessUi);
+			NotifySettingChanged(NoticeKind::LiveSaved, "HUDless UI");
+		}
+		HelpMarker("Keeps on-screen menus, health bars, and crosshairs sharp instead of blurry.\n"
+				   "Turn OFF only if FPS feels stuck or the HUD looks glitched.");
+
+		static const char* const HudTierNames[] = {
+			"Auto (3-Tier)", "Tier 1 (Native HUDless)", "Tier 2 (HUD-Diff Composite)", "Tier 3 (Hybrid: Tone-Match + Static)", "Off (Pure XeFG / Max FPS)"
+		};
+		int32_t hudTierMode = std::clamp(Plugin::options.hudTierMode.load(), 0, 4);
+		if (api->Combo("HUD protection tier", &hudTierMode, HudTierNames, 5, nullptr))
+		{
+			Plugin::options.hudTierMode = hudTierMode;
+			api->SetInt(self, "HudTierMode", hudTierMode);
+			NotifySettingChanged(NoticeKind::LiveSaved, "HUD protection tier");
+		}
+		HelpMarker("Controls how the mod keeps your crosshair and game HUD clean:\n"
+				   "- Auto (3-Tier): Recommended. Uses fast Tier 1 on normal games (zero\n"
+				   "  extra cost) and auto-switches to Tier 3 only if HUD data breaks.\n"
+				   "- Tier 1: Uses only the game's built-in HUD data.\n"
+				   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
+				   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
+				   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
+				   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
+				   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
+
+		bool cameraCut = Plugin::options.cameraCutDetection;
+
+		if (api->Checkbox("Camera cut detection", &cameraCut))
+		{
+			Plugin::options.cameraCutDetection = cameraCut;
+			api->SetBool(self, "CameraCutDetection", cameraCut);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Camera cut detection");
+		}
+		HelpMarker("Stops brief image smearing or warping when a cutscene switches\n"
+				   "camera angles or when your character teleports.");
+
+		bool vramGuard = Plugin::options.vramGuard;
+
+		if (api->Checkbox("Adaptive VRAM guard", &vramGuard))
+		{
+			Plugin::options.vramGuard = vramGuard;
+			api->SetBool(self, "VramGuard", vramGuard);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Adaptive VRAM guard");
+		}
+		HelpMarker("Watches your graphics card memory. When memory is almost full,\n"
+				   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.");
+
+		api->Section("Advanced");
+
+		if (uiVis.showVulkanPacing)
+		{
+		bool autoVrr = Plugin::options.autoVrrPacing;
+
+		{
+			ScopedDisable dis(isD3D12);
+			if (api->Checkbox("Auto VRR pacing (Hz - 3)", &autoVrr))
+			{
+				Plugin::options.autoVrrPacing = autoVrr;
+				api->SetBool(self, "AutoVrrPacing", autoVrr);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Auto VRR pacing");
+			}
+		}
+		HelpMarker("Keeps Vulkan frame pacing just under your monitor refresh rate (Hz - 3)\n"
+				   "so FreeSync / G-Sync stays smooth without V-Sync input lag.\n"
+				   "Avoid combining with RTSS / NVCP / AMD Chill FPS caps to prevent double-limiting stutter.");
+
+		bool vkSourcePacing = Plugin::options.vkSourcePacing;
+
+		{
+			ScopedDisable dis(isD3D12);
+			if (api->Checkbox("Vulkan MFG 3x+ source pacing", &vkSourcePacing))
+			{
+				Plugin::options.vkSourcePacing = vkSourcePacing;
+				api->SetBool(self, "VulkanSourcePacing", vkSourcePacing);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Vulkan MFG 3x+ source pacing");
+			}
+		}
+		HelpMarker("Opt-in (OFF by default, Vulkan only): gently pads the short half of persistent\n"
+				   "short/long source-frame alternation at 3x-6x MFG (<= 4% FPS budget, <= 2.5 ms).\n"
+				   "Stays idle on steady frames, 2x FG, V-Sync FIFO, hitches, and D3D12.");
+		}
+
+		if (uiVis.showVulkanAmdAntiLag)
+		{
+		bool vkAmdAntiLag = Plugin::options.vkAmdAntiLag;
+
+		{
+			ScopedDisable dis(isD3D12);
+			if (api->Checkbox("AMD Anti-Lag 2 (Vulkan, experimental)", &vkAmdAntiLag))
+			{
+				Plugin::options.vkAmdAntiLag = vkAmdAntiLag;
+				api->SetBool(self, "VkAmdAntiLag", vkAmdAntiLag);
+				NotifySettingChanged(NoticeKind::RestartGame, "AMD Anti-Lag 2 (Vulkan)");
+			}
+		}
+		HelpMarker("Opt-in (OFF by default; requires game restart): enables VK_AMD_anti_lag\n"
+				   "on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
+				   "WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
+				   "Reflex, as running two low-latency pacers together can cause stutter or hangs.");
+		}
+
+		bool vkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge;
+
+		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.
+		if (Plugin::options.wmmaLdsStride.load(std::memory_order_relaxed) != 0)
+		{
+			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
+			VulkanPolicy::SetWmmaLdsStrideMode(0);
+			Plugin::options.coopFlowLdsMode.store(0, std::memory_order_relaxed);
+			VulkanPolicy::SetFlowLdsMode(VulkanPolicy::FlowLdsMode::Double);
+			Plugin::options.coopUpSkipCache.store(false, std::memory_order_relaxed);
+			VulkanPolicy::SetUpSkipCacheEnabled(false);
+		}
+
+		if (uiVis.showAmdWmmaD3D12)
+		{
+			{
+				ScopedDisable dis(isVulkan);
+				if (api->Checkbox("Hardware WMMA acceleration (D3D12)", &vkWmmaBridge))
+				{
+					Plugin::options.d3d12VulkanWmmaBridge = vkWmmaBridge;
+					api->SetBool(self, "D3D12VulkanWmmaBridge", vkWmmaBridge);
+					NotifySettingChanged(NoticeKind::RestartGame, "Hardware WMMA acceleration (D3D12)");
+				}
+			}
+			HelpMarker("Lets DirectX 12 games use faster hardware AI acceleration (WMMA) on AMD cards.\n"
+					   "Keep ON for best speed; turn OFF if a specific game freezes or crashes.\n"
+					   "Requires clicking 'Save Settings' and restarting the game.");
+			if (bridgeRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
+
+			bool d3d12NativeWmma = curNativeEff;
+			{
+				ScopedDisable dis(isVulkan);
+				if (api->Checkbox("D3D12 Native WMMA (RDNA 3 & 4 Default)", &d3d12NativeWmma))
+				{
+					Plugin::options.d3d12NativeWmmaMode.store(d3d12NativeWmma ? 1 : 0, std::memory_order_relaxed);
+					api->SetBool(self, "D3D12NativeWmma", d3d12NativeWmma);
+					NotifySettingChanged(NoticeKind::RestartGame, "D3D12 Native WMMA");
+				}
+			}
+			HelpMarker("Primary WMMA backend on AMD RDNA 3 & RDNA 4 (ON by default, runs directly on D3D12).\n"
+					   "RDNA 4: AMD Driver Ext (wmma\\amd_ext) -> SM 6.10 LinAlg (wmma\\linalg) -> Vulkan bridge fallback.\n"
+					   "RDNA 3: AMD Driver Ext (wmma\\amd_ext_rdna3) -> Vulkan bridge fallback.\n"
+					   "Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge fallback.");
+			if (nativeWmmaRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
+			// Only when native WMMA would actually run: AMD RDNA 4, or discrete RDNA 3 (iGPUs stay on dot4).
+			const bool nativeArch = xefg_wmma::IsRdna4() || (xefg_wmma::IsRdna3() && !xefg_wmma::IsRdna3Igpu());
+			if (!isVulkan && curNativeEff && nativeArch)
+			{
+				const auto& uiDiag = GetUiDiagnostics();
+				const bool rdna4 = xefg_wmma::IsRdna4();
+				const char* expectedSubdir = rdna4 ? "amd_ext" : "amd_ext_rdna3";
+				const auto expectedCount = rdna4 ? uiDiag.amdExt : uiDiag.amdExtRdna3;
+				// RDNA 4 still tries SM 6.10 LinAlg before the bridge when its 17 shaders are present.
+				const char* fallback = (rdna4 && uiDiag.linAlg.Complete()) ? "SM 6.10 LinAlg, then Vulkan bridge" : "Vulkan bridge";
+				if (!expectedCount.Complete())
+				{
+					const auto missingMsg = PluginDiagnostics::FormatMissingShadersWarning(expectedSubdir, expectedCount, fallback);
+					Yellow(missingMsg.c_str());
+					api->ItemTooltip(
+						"Native D3D12 WMMA requires all 17 compiled layer shaders in xefg_mfg_programs\\wmma\\.\n"
+						"Copy the matching amd_ext (RDNA 4) or amd_ext_rdna3 (RDNA 3) folder from the release zip.");
+				}
+			}
+
+			static const char* const WmmaQueueNames[] = {
+				"Auto (Recommended)",
+				"Async Compute (Family 1)",
+				"Graphics (Family 0)"
+			};
+			int32_t wmmaQueueMode = std::clamp(Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed), 0, 2);
+			{
+				ScopedDisable dis(isVulkan || !vkWmmaBridge);
+				if (api->Combo("WMMA GPU queue (D3D12)", &wmmaQueueMode, WmmaQueueNames, 3, nullptr))
+				{
+					Plugin::options.wmmaQueueMode.store(wmmaQueueMode, std::memory_order_relaxed);
+					api->SetInt(self, "D3D12VulkanWmmaQueue", wmmaQueueMode);
+					NotifySettingChanged(NoticeKind::RestartGame, "WMMA GPU queue (D3D12)");
+				}
+			}
+			HelpMarker("Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
+					   "- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
+					   "  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
+					   "- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
+					   "- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
+					   "Requires clicking 'Save Settings' and restarting the game.");
+			if (queueRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
+		}
+
+		bool uiCooldown = Plugin::options.uiTransitionCooldown;
+
+		if (api->Checkbox("UI/HUDless transition guard (10 frames)", &uiCooldown))
+		{
+			Plugin::options.uiTransitionCooldown = uiCooldown;
+			api->SetBool(self, "UiTransitionCooldown", uiCooldown);
+			NotifySettingChanged(NoticeKind::LiveSaved, "UI transition guard");
+		}
+		HelpMarker("Opt-in (OFF by default for max smoothness): briefly pauses extra frames\n"
+				   "when opening or closing in-game menus if the screen flashes or glitches.");
+
+		bool ghostBuster = Plugin::options.ghostBuster;
+
+		if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
+		{
+			Plugin::options.ghostBuster = ghostBuster;
+			api->SetBool(self, "GhostBuster", ghostBuster);
+			NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster anti-ghosting");
+		}
+		HelpMarker("Opt-in (OFF by default for max smoothness): resets history on rapid\n"
+				   "camera snaps (>45 deg/frame, or >30 deg if camera MV is missing) and\n"
+				   "sudden scope/ADS FOV jumps (>14 deg), skipping 1 FG beat each time.\n"
+				   "Avoid in fast-paced shooters/esports or high-speed action games with\n"
+				   "frequent quick-scoping or fast mouse flicks (can cause brief 1-frame\n"
+				   "hitches). Best reserved for single-player games with heavy ghosting.");
+
+		bool ghostClamp = Plugin::options.ghostClamp;
+
+		if (api->Checkbox("3D Ghost Clamp (YCoCg)", &ghostClamp))
+		{
+			Plugin::options.ghostClamp = ghostClamp;
+			api->SetBool(self, "GhostClamp", ghostClamp);
+			NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
+		}
+		HelpMarker("Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
+				   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
+				   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
+				   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
+
+		const auto hostStatus = XeFgHost::GetStatusSnapshot();
+		const bool showHostControls = hostStatus.attached || hostStatus.poisoned ||
+			(!hostStatus.state.empty() && hostStatus.state != "inactive");
+		if (showHostControls)
+		{
+			static const char* const HostModeNames[] = { "Auto", "Off" };
+			int32_t hostMode = std::clamp(Plugin::options.xefgHostMode.load(std::memory_order_relaxed), 0, 1);
+			if (api->Combo("XeFG output host", &hostMode, HostModeNames, 2, nullptr))
+			{
+				Plugin::options.xefgHostMode.store(hostMode, std::memory_order_relaxed);
+				api->SetInt(self, "XeFgHostMode", hostMode);
+				NotifySettingChanged(NoticeKind::RestartGame, "XeFG output host");
+			}
+			HelpMarker("Enables the DX12 XeFG host route when OptiScaler [Libraries] XeFGPath points to this DLL.\n"
+					   "Auto unlocks MFG + model 16 on non-Intel GPUs and yields to foreign FG mods. Overridden by XEFG_HOST.");
+
+			const auto& hs = hostStatus;
+			if (hs.attached)
+			{
+				const std::string line = hs.execRoute.empty()
+					? std::format("XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})",
+						hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.activeContexts)
+					: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
+						hs.state, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
+				Green(line.c_str());
+			}
+			else if (hs.poisoned)
+			{
+				Red("XeFG host: poisoned (restart game)");
+			}
+			else if (hs.state != "inactive" && !hs.state.empty())
+			{
+				const std::string line = std::format("XeFG host: {} (unlock: {})", hs.state, hs.unlockState);
+				Yellow(line.c_str());
+			}
+
+			static const char* const HostPacingNames[] = { "Auto (HostPresentWait)", "XeFG Native" };
+			int32_t hostPacing = std::clamp(Plugin::options.hostPacingMode.load(std::memory_order_relaxed), 0, 1);
+			if (api->Combo("Host pacing", &hostPacing, HostPacingNames, 2, nullptr))
+			{
+				Plugin::options.hostPacingMode.store(hostPacing, std::memory_order_relaxed);
+				api->SetInt(self, "HostPacingMode", hostPacing);
+				Pacing::HostPresentWait::RefreshPolicy();
+			}
+			HelpMarker("Controls frame pacing on the DX12 XeFG host route (3x+; 2x uses XeFG native pacing).\n"
+					   "Overridden by XEFG_PACING_MODE=auto|hostwait|xefg.");
+
+			if (uiVis.showNvFlipMeter)
+			{
+				static const char* const FlipMeterNames[] = { "Auto", "On", "Off" };
+				int32_t flipMeter = std::clamp(Plugin::options.nvFlipMeteringMode.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("Host NV flip metering", &flipMeter, FlipMeterNames, 3, nullptr))
+				{
+					Plugin::options.nvFlipMeteringMode.store(flipMeter, std::memory_order_relaxed);
+					api->SetInt(self, "HostFlipMetering", flipMeter);
+					Pacing::HostPresentWait::RefreshPolicy();
+				}
+				HelpMarker("Uses NVIDIA NvAPI_D3D12_SetFlipConfig on the DX12 host route when available.\n"
+						   "Overridden by XEFG_FLIP_METERING=auto|on|off.");
+			}
+
+			const auto ps = Pacing::HostPresentWait::GetStatusSnapshot();
+			if (ps.active)
+			{
+				const std::string pLine = std::format("Host pacing: {} ({}x, rate {:.2f} ms, p50/p95 {:.2f}/{:.2f} ms, late {})",
+					ps.state, ps.fgFactor, ps.rateMs, ps.p50Ms, ps.p95Ms, ps.lateFrames);
+				Green(pLine.c_str());
+			}
+			else if (ps.poisoned)
+			{
+				Red("Host pacing: poisoned (restart game)");
+			}
+			else if (hs.attached)
+			{
+				const std::string pLine = std::format("Host pacing: {}", ps.state);
+				Yellow(pLine.c_str());
+			}
+		}
+
+		const bool showModel18Extras = !xefg_wmma::IsRdna2() ||
+			path == (int32_t)Plugin::Path::Fallback ||
+			path == (int32_t)Plugin::Path::Dp4aPerformance;
+		if (showModel18Extras)
+		{
+			bool shareFlows = Plugin::options.shareFlows;
+
+			if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
+			{
+				Plugin::options.shareFlows = shareFlows;
+				Plugin::options.shareFlowsExplicit = true;
+				api->SetBool(self, "ShareFlows", shareFlows);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Share flow nets");
+			}
+			HelpMarker("On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
+					   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
+					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.");
+
+			bool halfInputs = Plugin::options.halfInputs;
+			if (api->Checkbox("Half-res MVs and depth", &halfInputs))
+			{
+				Plugin::options.halfInputs = halfInputs;
+				api->SetBool(self, "HalfInputs", halfInputs);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Half-res MVs and depth");
+			}
+			HelpMarker("For games running without an upscaler (native AA): downsamples full-res depth\n"
+					   "and motion vectors to half resolution (~10% faster). Requires padded splat on\n"
+					   "the active route; automatically stays off otherwise.");
+		}
+
+		if (uiVis.showVulkanPacing)
+		{
+		bool spinSleep = Plugin::options.pacingSpinlockSleep;
+
+		{
+			ScopedDisable dis(isD3D12);
+			if (api->Checkbox("Pacing spinlock sleep (lower CPU)", &spinSleep))
+			{
+				Plugin::options.pacingSpinlockSleep = spinSleep;
+				api->SetBool(self, "PacingSpinlockSleep", spinSleep);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Pacing spinlock sleep");
+			}
+		}
+		HelpMarker("Lets your processor rest briefly between frames on Vulkan games to reduce\n"
+				   "CPU usage and heat. Turn OFF if frame timing feels less steady.");
+		}
+
+		if (hudTierMode == 0 || hudTierMode == 3)
+		{
+			static const char* const ToneMapNames[] = { "Auto (1D -> 3D Bilateral)", "1D LUT (Fastest)", "3D Bilateral Grid (Local)" };
+			int32_t tmMode = std::clamp(Plugin::options.toneMapMatchMode.load(), 0, 2);
+			if (api->Combo("Tone-Map Matcher", &tmMode, ToneMapNames, 3, nullptr))
+			{
+				Plugin::options.toneMapMatchMode = tmMode;
+				api->SetInt(self, "ToneMapMatchMode", tmMode);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Tone-Map Matcher");
+			}
+			HelpMarker("Matches HUD-less colors to HDR/ReShade/RenoDX backbuffers when HUD Tier 3 (Hybrid) activates.\n"
+					   "Auto starts with the fast 1D LUT and promotes asynchronously to 3D Bilateral Grid\n"
+					   "(amortized every 4 frames) if spatial vignette/local exposure mismatch persists.");
+		}
+
+		api->Section("Diagnostics");
+
+		static bool showDiagnostics = false;
+		(void)api->Checkbox("Show diagnostic and debug controls", &showDiagnostics);
+		HelpMarker("Diagnostic, logging and debug controls (not saved; OFF by default).\n"
+				   "Turn ON to show HUD mask debug, GPU profiler, logging, minidump\n"
+				   "and split-screen compare.");
+
+		if (showDiagnostics)
+		{
+			bool hudDebug = Plugin::options.hudDebugMagenta;
+			const bool hudDebugDisabled = !hudlessUi;
+			{
+				ScopedDisable dis(hudDebugDisabled);
+				if (api->Checkbox(hudDebugDisabled
+					? "HUD mask debug (magenta) (needs HUDless UI)"
+					: "HUD mask debug (magenta)", &hudDebug))
+				{
+					Plugin::options.hudDebugMagenta = hudDebug;
+					NotifySettingChanged(NoticeKind::LiveTemp, "HUD mask debug");
+				}
+			}
+			HelpMarker("Test mode: highlights detected HUD areas in bright pink so you can\n"
+					   "check if Tier 2 or Tier 3 is protecting your crosshair and UI accurately.");
+
+			bool hideHudless = Plugin::options.debugHideHudless;
+			if (api->Checkbox("Hide HUD-less (diagnostic)", &hideHudless))
+			{
+				Plugin::options.debugHideHudless = hideHudless;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Hide HUD-less");
+			}
+			HelpMarker("Diagnostic toggle (not saved): temporarily hides the game's HUD-less texture\n"
+					   "from Frame Generation to isolate pre-FG judder vs HUD-less compositing issues.");
+
+			bool debugLines = Plugin::options.debugLines;
+
+			if (api->Checkbox("Debug lines", &debugLines))
+			{
+				Plugin::options.debugLines = debugLines;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Debug lines");
+			}
+			HelpMarker("Test mode: draws Intel's built-in indicator lines on generated frames\n"
+					   "so you can visually confirm frame generation is running.");
+
+			bool loggingOn = Plugin::options.logging;
+			if (api->Checkbox("Enable logging", &loggingOn))
+			{
+				Plugin::options.logging = loggingOn;
+				Log::SetEnabled(loggingOn);
+				api->SetBool(self, "Logging", loggingOn);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Enable logging");
+			}
+			HelpMarker("Writes startup diagnostics, HUD tier switches, and crash/TDR records to\n"
+					   "dlssg_to_xefg_intel_is_better.log. Turn OFF for zero disk I/O.");
+
+			bool crashDump = Plugin::options.crashMiniDump;
+			if (api->Checkbox("Crash minidump (.dmp)", &crashDump))
+			{
+				Plugin::options.crashMiniDump = crashDump;
+				Log::SetCrashMiniDumpEnabled(crashDump);
+				api->SetBool(self, "CrashMiniDump", crashDump);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Crash minidump");
+			}
+			HelpMarker("Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
+					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
+					   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
+
+			if (uiVis.showD3D12Diagnostics)
+			{
+			bool forceDred = Plugin::options.forceDred;
+			{
+				ScopedDisable dis(isVulkan);
+				if (api->Checkbox("Force DRED crash diagnostics (DX12)", &forceDred))
+				{
+					Plugin::options.forceDred = forceDred;
+					api->SetBool(self, "ForceDRED", forceDred);
+					NotifySettingChanged(NoticeKind::RestartGame, "Force DRED crash diagnostics");
+				}
+			}
+			HelpMarker("DirectX 12 only (opt-in; 0% overhead when OFF): enables D3D12 DRED\n"
+					   "AutoBreadcrumbs + GPU Page Fault tracking so TDR crashes log the exact\n"
+					   "unfinished command list and faulting resource. Adds slight GPU overhead\n"
+					   "while ON; click 'Save Settings' and restart the game to apply.");
+			}
+
+			bool gpuProf = Plugin::options.gpuProfiler;
+			if (api->Checkbox("Per-stage GPU profiler", &gpuProf))
+			{
+				Plugin::options.gpuProfiler = gpuProf;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Per-stage GPU profiler");
+			}
+			HelpMarker("Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
+					   "Zero overhead when OFF (allocates no query heap or readback buffer).");
+
+			if (uiVis.showAmdWmmaTuning)
+			{
+			bool wmmaBench = Plugin::options.wmmaGpuBench;
+			{
+				ScopedDisable dis(!isVulkan && !isD3D12);
+				if (api->Checkbox("WMMA GPU bench (log)", &wmmaBench))
+				{
+					Plugin::options.wmmaGpuBench = wmmaBench;
+					api->SetBool(self, "WmmaGpuBench", wmmaBench);
+					NotifySettingChanged(isVulkan ? NoticeKind::LiveSaved : NoticeKind::RestartGame, "WMMA GPU bench (log)");
+				}
+			}
+			HelpMarker("For testing & A/B benchmarks (OFF by default; 0% overhead when OFF).\n"
+					   "Logs periodic GPU batch timing (exec_p50 / stall) to the log file.\n"
+					   "On the native D3D12 route it times each XeFG::Execute on the game's queue\n"
+					   "(same wmma_gpu_bench line, with \"route\" and \"queue\" fields).\n"
+					   "Applies live on Vulkan and native D3D12; on DX12->Vulkan WMMA click 'Save Settings' and restart.");
+			if (gpuBenchRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
+			}
+
+			if (uiVis.showAmdWmmaD3D12)
+			{
+			bool layerBench = Plugin::options.coopLayerBench;
+			{
+				ScopedDisable dis(isVulkan || !vkWmmaBridge);
+				if (api->Checkbox("Per-layer AI timing (Benchmark)", &layerBench))
+				{
+					Plugin::options.coopLayerBench = layerBench;
+					api->SetBool(self, "CoopLayerBench", layerBench);
+					NotifySettingChanged(NoticeKind::RestartGame, "Per-layer AI timing (Benchmark)");
+				}
+			}
+			HelpMarker("For testing & bug reports only (OFF by default; 0% performance cost when OFF).\n"
+					   "Logs how fast each step of the AMD AI model runs so developers can tune your GPU.\n"
+					   "Leave OFF for normal gaming. Click 'Save Settings' and restart the game to apply.");
+			if (layerBenchRestartNeeded)
+			{
+				api->SameLine();
+				Yellow("(Save Settings & restart game)");
+			}
+			}
+
+			if (uiVis.showAmdWmmaTuning)
+			{
+			static const char* const FlowLdsModeNames[] = {
+				"Auto / Double (Default)",
+				"Single Window (~12.1 KB)",
+				"Single Weight (~10.4 KB)",
+				"Single Both (~7.5 KB)"
+			};
+			int32_t flowLdsMode = static_cast<int32_t>(VulkanPolicy::GetFlowLdsMode());
+			{
+				ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+				if (api->Combo("Flow LDS buffering (A/B test)", &flowLdsMode, FlowLdsModeNames, 4, nullptr))
+				{
+					flowLdsMode = std::clamp(flowLdsMode, 0, 3);
+					Plugin::options.coopFlowLdsMode.store(flowLdsMode, std::memory_order_relaxed);
+					VulkanPolicy::SetFlowLdsMode(static_cast<VulkanPolicy::FlowLdsMode>(flowLdsMode));
+					NotifySettingChanged(NoticeKind::LiveTemp, "Flow LDS buffering (A/B test)");
+				}
+			}
+			HelpMarker("Session-only A/B toggle for AMD WMMA Flow layers.\n"
+					   "Auto uses Double for IN=14 and Single Both for IN=4 on RDNA 3 dGPU, and Double elsewhere.\n"
+					   "Switches live without restarting the game. Not saved across restarts.");
+
+			bool upSkipCache = VulkanPolicy::GetUpSkipCacheEnabled();
+			{
+				ScopedDisable dis(!isVulkan && !vkWmmaBridge);
+				if (api->Checkbox("UpSkip 10x10 LDS cache (A/B test)", &upSkipCache))
+				{
+					Plugin::options.coopUpSkipCache.store(upSkipCache, std::memory_order_relaxed);
+					VulkanPolicy::SetUpSkipCacheEnabled(upSkipCache);
+					NotifySettingChanged(NoticeKind::LiveTemp, "UpSkip 10x10 LDS cache (A/B test)");
+				}
+			}
+			HelpMarker("Session-only A/B toggle (default OFF): caches 10x10 half-res inputs in 1.6 KB LDS\n"
+					   "for UpSkip decoders 3ed03daf (IN=1) and cb391582 (IN=2) to cut redundant VMEM fetches.\n"
+					   "Switches live without restarting. Not saved across restarts.");
+			}
+
+			bool splitCmp = Plugin::options.hudSplitCompare;
+			if (api->Checkbox("Split-screen compare", &splitCmp))
+			{
+				Plugin::options.hudSplitCompare = splitCmp;
+				NotifySettingChanged(NoticeKind::LiveTemp, "Split-screen compare");
+			}
+			HelpMarker("Debug split view: left = original real frame, right = generated/HUD-protected output.\n"
+					   "Zero overhead when OFF.");
+			if (splitCmp)
+			{
+				float splitPos = Plugin::options.hudSplitPos.load();
+				if (api->SliderFloat("Split position", &splitPos, 0.05f, 0.95f, "%.2f"))
+				{
+					Plugin::options.hudSplitPos = splitPos;
+					NotifySettingChanged(NoticeKind::LiveTemp, "Split position");
+				}
+				HelpMarker("Moves the vertical split divider between the original frame (left)\n"
+						   "and the generated/HUD-protected output (right). Applies immediately.");
+			}
+		}
+
+		// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
+		if (uiVis.showAmdFlipMeter)
+		{
+			AmdFlipMeterReg::ScanResult snap;
+			bool scanned = false;
+			{
+				std::scoped_lock lock(amdFlipMeterMutex);
+				snap = amdFlipMeterState;
+				scanned = amdFlipMeterScanned;
+			}
+			if (!scanned)
+			{
+				RefreshAmdFlipMeterState(false);
+				std::scoped_lock lock(amdFlipMeterMutex);
+				snap = amdFlipMeterState;
+			}
+			if (!snap.rdna4Adapters.empty())
+			{
+				api->Section("AMD RDNA 4 Flip Meter (6x)");
+				for (const auto& a : snap.rdna4Adapters)
+				{
+					const bool ok = a.valuePresent && a.currentValue >= AmdFlipMeterReg::kTargetMaxGenFrames;
+					const auto line = std::format("{} [{}] \xC2\xB7 {}",
+						a.driverDesc, a.subkeyUtf8,
+						ok ? std::format("6x unlocked ({})", a.currentValue)
+						   : (a.valuePresent ? std::format("value={} (below 5)", a.currentValue) : std::string("2x default")));
+					if (ok)
+						Green(line.c_str());
+					else
+						Yellow(line.c_str());
+				}
+				if (snap.rebootRecommended)
+					Yellow("Restart your PC (Windows) so the AMD driver activates this change.");
+
+				if (!snap.allConfigured)
+				{
+					{
+						ScopedDisable dis(isVulkan);
+						if (api->Button("Apply 6x FlipMeter (Admin)"))
+						{
+							if (AmdFlipMeterReg::LaunchElevatedApply(snap, false))
+							{
+								Sleep(250);
+								RefreshAmdFlipMeterState(false);
+								std::scoped_lock lock(amdFlipMeterMutex);
+								amdFlipMeterState.appliedThisSession = true;
+								amdFlipMeterState.rebootRecommended = true;
+								NotifySettingChanged(NoticeKind::RestartPc, "AMD RDNA 4 Flip Meter");
+							}
+						}
+					}
+					HelpMarker("Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
+							   "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
+							   "Requires Admin permission and restarting Windows afterwards.");
+				}
+				else
+				{
+					{
+						ScopedDisable dis(isVulkan);
+						if (api->Button("Revert to 2x default (Admin)"))
+						{
+							if (AmdFlipMeterReg::LaunchElevatedApply(snap, true))
+							{
+								Sleep(250);
+								RefreshAmdFlipMeterState(false);
+								std::scoped_lock lock(amdFlipMeterMutex);
+								amdFlipMeterState.rebootRecommended = true;
+								NotifySettingChanged(NoticeKind::RestartPc, "AMD RDNA 4 Flip Meter");
+							}
+						}
+					}
+					HelpMarker("Restores the AMD driver's original 2x frame pacing limit on your RX 9000 card.\n"
+							   "Requires Admin permission and restarting Windows afterwards.");
+				}
+				api->SameLine();
+				if (api->Button("Recheck##AmdFlipMeter"))
+					RefreshAmdFlipMeterState(false);
+				HelpMarker("Checks Windows settings again to confirm whether 6x Flip Meter is active.");
+			}
+		}
+
+		api->Section("Extended XeFG Overrides");
+
+		static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
+
+		int32_t depthOv = Plugin::options.depthInvertedOverride.load();
+		if (api->Combo("Depth inverted", &depthOv, TriStateNames, 3, nullptr))
+		{
+			Plugin::options.depthInvertedOverride = depthOv;
+			api->SetInt(self, "DepthInvertedOverride", depthOv);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Depth inverted");
+		}
+		HelpMarker("Fixes broken background/foreground blurring if a game sends depth backwards.\n"
+				   "Leave on 'Auto (Game)' unless generated frames look heavily distorted.");
+
+		int32_t jitterOv = Plugin::options.jitteredMvOverride.load();
+		if (api->Combo("Jittered motion vectors", &jitterOv, TriStateNames, 3, nullptr))
+		{
+			Plugin::options.jitteredMvOverride = jitterOv;
+			api->SetInt(self, "JitteredMvOverride", jitterOv);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Jittered motion vectors");
+		}
+		HelpMarker("Fixes shaky or vibrating edges in games that send jittered motion data.\n"
+				   "Leave on 'Auto (Game)' unless thin edges shimmer during motion.");
+
+		if (!isD3D12)
+		{
+			static const char* const UiAlphaNames[] = { "Auto", "Straight", "Premultiplied" };
+			int32_t uiAlpha = std::clamp(Plugin::options.uiAlphaMode.load(), 0, 2);
+			if (api->Combo("UI alpha mode", &uiAlpha, UiAlphaNames, 3, nullptr))
+			{
+				Plugin::options.uiAlphaMode = uiAlpha;
+				api->SetInt(self, "UiAlphaMode", uiAlpha);
+				NotifySettingChanged(NoticeKind::LiveSaved, "UI alpha mode");
+			}
+			HelpMarker("Fixes dark borders or glowing halos around HUD icons in HDR Vulkan games.\n"
+					   "Leave on 'Auto' unless HUD edges look dark or washed out.");
+		}
+
+		bool ignoreReset = Plugin::options.ignoreGameReset;
+		if (api->Checkbox("Ignore game Reset signals", &ignoreReset))
+		{
+			Plugin::options.ignoreGameReset = ignoreReset;
+			api->SetBool(self, "IgnoreGameReset", ignoreReset);
+			NotifySettingChanged(NoticeKind::LiveSaved, "Ignore game Reset signals");
+		}
+		HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
+				   "every frame because the game keeps sending false reset signals.");
+
+		api->Spacing();
+		api->Separator();
+		if (api->Button("Save Settings"))
+		{
+			if (api->SaveSettings(self))
+			{
+				unsavedSettings = false;
+				lastNoticeKind = NoticeKind::None;
+			}
+		}
+		api->SameLine();
+		if (api->Button("Reset Defaults"))
+		{
+			static const char* const kAllKeys[] = {
+				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
+				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
+				"DepthInvertedOverride", "JitteredMvOverride", "UiAlphaMode", "HudTierMode",
+				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "HalfInputs"
+			};
+			for (const char* key : kAllKeys)
+				api->ResetValue(self, key);
+			const bool h7ExternalAtReset = xefg_wmma::Rdna2ProfileExternallyControlled();
+			if (!h7ExternalAtReset)
+				api->ResetValue(self, "Rdna2Hybrid7");
+
+			Plugin::ClearPathFallback();
+			Plugin::options.pathExplicit = false;
+			Plugin::options.shareFlows = true;
+			Plugin::options.shareFlowsExplicit = false;
+			Plugin::options.halfInputs = false;
+			Plugin::options.path = Plugin::PreferredPathForGpu(
+				Plugin::gpuVendorId.load(std::memory_order_relaxed),
+				Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported,
+				Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported,
+				Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported,
+				true,
+				xefg_wmma::IsRdna2() && !xefg_wmma::Rdna2Hybrid7Eligible(),
+				isD3D12);
+			Plugin::options.hudlessUi = true;
+			Plugin::ApplyBrokenHudlessQuirkOnce();
+			Plugin::options.cameraCutDetection = true;
+			Plugin::options.vramGuard = true;
+			Plugin::options.autoVrrPacing = false;
+			Plugin::options.vkSourcePacing = false;
+			Plugin::options.vkAmdAntiLag = false;
+			Plugin::options.d3d12VulkanWmmaBridge = true;
+			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
+			if (!h7ExternalAtReset)
+			{
+				Plugin::options.rdna2Hybrid7Mode.store(-1, std::memory_order_relaxed);
+				(void)xefg_wmma::SetRdna2Hybrid7Ui(xefg_wmma::Rdna2Hybrid7Eligible());
+			}
+			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
+			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
+			VulkanPolicy::SetWmmaLdsStrideMode(0);
+			Plugin::options.uiTransitionCooldown = false;
+			Plugin::options.ghostBuster = false;
+			Plugin::options.ghostClamp = false;
+			Plugin::options.pacingSpinlockSleep = false;
+			Plugin::options.depthInvertedOverride = 0;
+			Plugin::options.jitteredMvOverride = 0;
+			Plugin::options.uiAlphaMode = 0;
+			Plugin::options.hudTierMode = 0;
+			Plugin::options.toneMapMatchMode = 0;
+			Plugin::options.ignoreGameReset = false;
+			Plugin::options.logging = true;
+			Plugin::options.forceDred = false;
+			Plugin::options.crashMiniDump = false;
+			Log::SetEnabled(true);
+			Log::SetCrashMiniDumpEnabled(false);
+			Plugin::options.hudDebugMagenta = false;
+			Plugin::options.debugHideHudless = false;
+			Plugin::options.hudSplitCompare = false;
+			Plugin::options.hudSplitPos = 0.5f;
+			Plugin::options.gpuProfiler = false;
+			Plugin::options.wmmaGpuBench = false;
+			Plugin::options.coopLayerBench = false;
+			Plugin::options.coopMatTune = false;
+			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
+			Plugin::options.debugLines = false;
+			api->SaveSettings(self);
+			unsavedSettings = false;
+			lastNoticeKind = NoticeKind::None;
+		}
+		HelpMarker("Resets all XeMFG XMX plugin keys in OptiScaler.ini to defaults without touching other tabs.");
+		if (unsavedSettings)
+		{
+			api->SameLine();
+			Yellow("(Unsaved)");
+		}
+	}
+
+	void DrawTab(void*)
+	{
+		Plugin::NoteTabDrawn();
+		DrawStatus();
+		const bool hideIdleVulkan = (Plugin::activeApi.load(std::memory_order_acquire) == Plugin::ActiveApi::D3D12) && xefg_wmma::IsRdna2();
+		if (!hideIdleVulkan)
+		{
+			DrawVulkan();
+			DrawVulkanModels();
+		}
+		DrawSettings();
+	}
+
+	// A copy of this dll renamed to .asi, in OptiScaler's plugins folder. See InitializeASI
+	bool IsEarlyCopy()
+	{
+		return _wcsicmp(ThisModulePath().extension().c_str(), L".asi") == 0;
+	}
+
+	// Lazily pre-read and validate xefg_mfg_programs\vulkan on a background thread only when
+	// vulkan-1.dll is already loaded in the process. Pure DX12 games skip the disk I/O and SHA-256
+	// verification completely at start-up; Vulkan games that load vulkan-1.dll dynamically trigger
+	// VulkanPrograms::PreloadAsync() from VulkanHost::InstallFromLoad(), and the D3D12-Vulkan WMMA
+	// bridge loads on demand via VulkanPrograms::Installed().
+	void PreloadVulkanModelsIfLoaded() noexcept
+	{
+		if (GetModuleHandleW(L"vulkan-1.dll") != nullptr)
+			VulkanPrograms::PreloadAsync();
+	}
+
+	// Legacy fallback when a user manually copies the main DLL as .asi into plugins\.
+	// Uses EarlyLoaderCore so OptiScaler.ini FGNvngxReplacement and PE export verification apply here too.
+	std::filesystem::path FindMainDll()
+	{
+		try
+		{
+			const auto self = ThisModulePath();
+			const auto optiRoot = self.parent_path().parent_path();
+			const auto ini = EarlyLoader::ParseOptiScalerIni(EarlyLoader::ResolveOptiScalerIniPath(optiRoot));
+			const auto selected = EarlyLoader::SelectMainDll(optiRoot, ini, Log::PathToUtf8(self.stem()));
+			return selected.path;
+		}
+		catch (...)
+		{
+		}
+
+		return {};
+	}
+
+	std::once_flag asiStartOnce;
+
+	void StartFromAsiImpl()
+	{
+		// Crash reporters and web helpers beside the game's exe: no hooks, no runtime (see EarlyLoaderCore.h)
+		if (EarlyLoader::IsCurrentProcessHelper())
+			return;
+
+		const auto self = ThisModulePath();
+		Log::Info("InitializeASI, {}", Log::PathToUtf8(self));
+
+		// The dll itself, started by OptiScaler as a plugin or by its early loader
+		if (!IsEarlyCopy())
+		{
+			VulkanRuntime::Start("InitializeASI");
+			PreloadVulkanModelsIfLoaded();
+			return;
+		}
+
+		// The copy has no settings, no models and no menu of its own, those are the main dll's. It only gets that one
+		// loaded now, so that its Vulkan hooks are in before the game creates its instance and device
+		const auto main = FindMainDll();
+
+		if (main.empty())
+		{
+			Log::Warn("This copy of the dll is a plugin, but there is no matching main dll in custom\\<name>\\dlssg next to the plugins "
+				"folder to start");
+			return;
+		}
+
+		HMODULE module = LoadLibraryW(main.c_str());
+
+		if (!module)
+		{
+			Log::Error("Can't load {} ({})", Log::PathToUtf8(main), GetLastError());
+			return;
+		}
+
+		using BootstrapFn = void (*)(const char*);
+		if (const auto bootstrap = reinterpret_cast<BootstrapFn>(GetProcAddress(module, EarlyLoader::kBootstrapExportName)))
+		{
+			Log::Info("Starting {} via {}", Log::PathToUtf8(main), EarlyLoader::kBootstrapExportName);
+			bootstrap("InitializeASI (early copy)");
+			return;
+		}
+
+		const auto start = reinterpret_cast<void (*)()>(GetProcAddress(module, "InitializeASI"));
+
+		if (!start)
+		{
+			Log::Error("{} has no InitializeASI, it isn't a build this copy can start", Log::PathToUtf8(main));
+			return;
+		}
+
+		Log::Info("Starting {}", Log::PathToUtf8(main));
+		start();
+	}
+
+	void StartFromAsi()
+	{
+		std::call_once(asiStartOnce, StartFromAsiImpl);
+	}
+} // namespace
+
+Plugin::Path Plugin::PreferredPathForGpu(uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool isRdna2, bool dp4aPerfReady) noexcept
+{
+	switch (vendorId)
+	{
+	case 0x1002u: // AMD: RDNA 2 (D3D12 Auto) -> DP4A Performance; RDNA 3/4 -> WMMA -> XMX Port -> Fallback (DP4a)
+		if (isRdna2 && dp4aPerfReady)
+			return Path::Dp4aPerformance;
+		if (wmmaReady && portReady)
+			return Path::Wmma;
+		return portReady ? Path::XmxPort : Path::Fallback;
+	case 0x10DEu: // NVIDIA: CUDA -> XMX Port -> Fallback (DP4a)
+		if (cudaReady && portReady)
+			return Path::Cuda;
+		return portReady ? Path::XmxPort : Path::Fallback;
+	case 0x8086u: // Intel: XMX (native) -> XMX Port -> Fallback (DP4a)
+	default:      // Unknown GPU: XMX (native) -> XMX Port -> Fallback (DP4a)
+		if (xmxReady)
+			return Path::XmxNative;
+		return portReady ? Path::XmxPort : Path::Fallback;
+	}
+}
+
+Plugin::Path Plugin::ResolveEffectivePath(Path requested, uint32_t vendorId, bool xmxReady, bool cudaReady, bool wmmaReady, bool portReady, bool dp4aPerfReady, bool isRdna2) noexcept
+{
+	switch (requested)
+	{
+	case Path::Fallback:
+		return Path::Fallback;
+	case Path::Dp4aPerformance:
+		return dp4aPerfReady ? Path::Dp4aPerformance : Path::Fallback;
+	case Path::XmxPort:
+		return portReady ? Path::XmxPort : Path::Fallback;
+	case Path::Wmma:
+		if (wmmaReady && portReady)
+			return Path::Wmma;
+		return portReady ? Path::XmxPort : Path::Fallback;
+	case Path::Cuda:
+		if (cudaReady && portReady)
+			return Path::Cuda;
+		return portReady ? Path::XmxPort : Path::Fallback;
+	case Path::XmxNative:
+		if (xmxReady && (vendorId == 0x8086u || vendorId == 0u))
+			return Path::XmxNative;
+		// Safety net: any GPU that ends up with XMX (native) without native XMX support falls back via its vendor chain.
+		return PreferredPathForGpu(vendorId, false, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
+	default:
+		return PreferredPathForGpu(vendorId, xmxReady, cudaReady, wmmaReady, portReady, isRdna2, dp4aPerfReady);
+	}
+}
+
+const char* Plugin::PathName(Path path)
+{
+	switch (path)
+	{
+	case Path::XmxPort:
+		return "XMX Port";
+	case Path::Cuda:
+		return "CUDA";
+	case Path::Fallback:
+		return "Fallback (DP4a)";
+	case Path::XmxNative:
+		return "XMX (native)";
+	case Path::Wmma:
+		return "WMMA";
+	case Path::Dp4aPerformance:
+		return "DP4A Performance";
+	default:
+		return "Unknown";
+	}
+}
+
+void Plugin::CheckNgxOtaOverrideOnce() noexcept
+{
+	static std::atomic<bool> sChecked{ false };
+	if (sChecked.exchange(true, std::memory_order_relaxed))
+		return;
+	try
+	{
+		const auto info = PluginDiagnostics::DetectNgxOtaOverride([](const wchar_t* moduleName) -> std::wstring {
+			HMODULE h = GetModuleHandleW(moduleName);
+			if (!h)
+				return {};
+			wchar_t buf[MAX_PATH * 2]{};
+			const DWORD len = GetModuleFileNameW(h, buf, static_cast<DWORD>(std::size(buf)));
+			if (len == 0 || len >= std::size(buf))
+				return {};
+			return std::wstring(buf, len);
+		});
+		if (info.detected)
+			Log::Warn("{}", PluginDiagnostics::FormatNgxOtaOverrideLogWarning(info));
+	}
+	catch (...)
+	{
+	}
+}
+
+void Plugin::NoteTabDrawn() noexcept
+{
+	hudTabDrawnAtMs.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+bool Plugin::HudTimingWanted() noexcept
+{
+	return xefg_splat_policy::HudTimingWanted(GetTickCount64(), hudTabDrawnAtMs.load(std::memory_order_relaxed));
+}
+
+void Plugin::Report(const Status& reported)
+{
+	std::scoped_lock lock(mutex);
+	status = reported;
+	reportedAt = GetTickCount64();
+}
+
+static std::string DetectBrokenHudlessExeName() noexcept
+{
+	try
+	{
+		wchar_t path[MAX_PATH]{};
+		const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+		if (len == 0 || len >= MAX_PATH)
+			return {};
+
+		std::filesystem::path exePath(path);
+		std::wstring name = exePath.filename().wstring();
+		for (wchar_t& ch : name)
+		{
+			if (ch >= L'A' && ch <= L'Z')
+				ch = static_cast<wchar_t>(ch - L'A' + L'a');
+		}
+
+		static constexpr std::wstring_view kBrokenHudlessExes[] = {
+			L"spider-man2.exe",
+			L"tlou-i.exe",
+			L"tlou-i-l.exe",
+		};
+
+		for (const auto known : kBrokenHudlessExes)
+		{
+			if (name == known)
+				return Log::PathToUtf8(exePath.filename());
+		}
+	}
+	catch (...)
+	{
+	}
+
+	return {};
+}
+
+bool Plugin::IsKnownBrokenHudlessGame() noexcept
+{
+	static const bool known = !DetectBrokenHudlessExeName().empty();
+	return known;
+}
+
+void Plugin::ApplyBrokenHudlessQuirkOnce() noexcept
+{
+	static std::once_flag once;
+	std::call_once(once, []
+	{
+		const std::string exeName = DetectBrokenHudlessExeName();
+		if (!exeName.empty())
+		{
+			Plugin::options.hudlessUi.store(false, std::memory_order_relaxed);
+			Log::Info("Known broken HUD-less buffer in {}: disabling HUDless UI by default to prevent XeFG UI-mask overwrite (toggle HUDless UI in menu to override)",
+				exeName);
+		}
+	});
+}
+
+// OptiScaler's ASI plugin entry point: with LoadAsiPlugins=true it loads every .asi in its plugins folder at start-up and
+// calls this right away, long before a game creates its Vulkan instance and device. The dll OptiScaler uses is loaded
+// later, when the game asks for DLSS Frame Generation, which for a Vulkan game is after the device exists and too late
+// for the Vulkan hooks. So for Vulkan games this dll is also copied to OptiScaler's plugins folder renamed to .asi: that
+// copy loads the real one from custom\<name>\dlssg here, and the real one installs the hooks.
+// Dedicated handshake entry point called by dlssg_to_xefg_loader.asi before the game creates its Vulkan device.
+// Exporting this unique symbol also lets the loader identify this mod's DLL via its PE export table without running DllMain.
+extern "C" __declspec(dllexport) void XeFgEarlyBootstrap(const char* caller)
+{
+	try
+	{
+		if (EarlyLoader::IsCurrentProcessHelper())
+			return;
+
+		const char* tag = (caller && *caller) ? caller : "XeFgEarlyBootstrap";
+		Log::Info("XeFgEarlyBootstrap ({}), {}", tag, Log::PathToUtf8(ThisModulePath()));
+		{
+			wchar_t envBuf[16]{};
+			const DWORD envLen = GetEnvironmentVariableW(L"XEFG_FORCE_DRED", envBuf, static_cast<DWORD>(std::size(envBuf)));
+			if (envLen > 0 && envLen < std::size(envBuf) &&
+				(envBuf[0] == L'1' || _wcsicmp(envBuf, L"true") == 0 || _wcsicmp(envBuf, L"on") == 0))
+			{
+				Log::EnableDred();
+			}
+		}
+		VulkanRuntime::Start(tag);
+		PreloadVulkanModelsIfLoaded();
+	}
+	catch (const std::exception& error)
+	{
+		Log::Error("XeFgEarlyBootstrap: {}", error.what());
+	}
+	catch (...)
+	{
+		Log::Error("XeFgEarlyBootstrap failed");
+	}
+}
+
+extern "C" __declspec(dllexport) void InitializeASI()
+{
+	if (DisableSentinel::IsDisabled())
+	{
+		static std::atomic<bool> sLogged{ false };
+		if (!sLogged.exchange(true, std::memory_order_relaxed))
+			Log::Info("dlssg_to_xefg.disabled detected beside DLL; InitializeASI skipped");
+		return;
+	}
+	try
+	{
+		StartFromAsi();
+	}
+	catch (const std::exception& error)
+	{
+		Log::Error("InitializeASI: {}", error.what());
+	}
+	catch (...)
+	{
+		Log::Error("InitializeASI failed");
+	}
+}
+
+extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
+{
+	if (DisableSentinel::IsDisabled())
+	{
+		static std::atomic<bool> sLogged{ false };
+		if (!sLogged.exchange(true, std::memory_order_relaxed))
+			Log::Info("dlssg_to_xefg.disabled detected beside DLL; OptiPluginInit skipped");
+		return false;
+	}
+	// The early copy has no menu or settings of its own; those belong to the main dll.
+	// OptiScaler v10+ may invoke OptiPluginInit without calling InitializeASI when OptiPluginInit is exported,
+	// so trigger StartFromAsi() here as well (idempotent via std::call_once).
+	if (IsEarlyCopy())
+	{
+		try
+		{
+			StartFromAsi();
+		}
+		catch (const std::exception& error)
+		{
+			Log::Error("OptiPluginInit (early copy): {}", error.what());
+		}
+		catch (...)
+		{
+			Log::Error("OptiPluginInit (early copy) failed");
+		}
+
+		return false;
+	}
+
+	api = optiApi;
+	self = plugin;
+
+	Log::Info("OptiScaler plugin API version {}", api->version);
+
+	const int32_t pathIfA = api->GetInt(self, "NetworkPath", -1);
+	const int32_t pathIfB = api->GetInt(self, "NetworkPath", -2);
+	if (pathIfA == pathIfB && pathIfA >= (int32_t)Plugin::Path::XmxPort && pathIfA <= (int32_t)Plugin::Path::Dp4aPerformance)
+	{
+		Plugin::options.path = (Plugin::Path)pathIfA;
+		Plugin::options.pathExplicit = true;
+	}
+
+	Plugin::options.hudlessUi = api->GetBool(self, "HudlessUi", Plugin::options.hudlessUi);
+	Plugin::ApplyBrokenHudlessQuirkOnce();
+	Plugin::options.cameraCutDetection = api->GetBool(self, "CameraCutDetection", Plugin::options.cameraCutDetection);
+	Plugin::options.vramGuard = api->GetBool(self, "VramGuard", Plugin::options.vramGuard);
+	Plugin::options.autoVrrPacing = api->GetBool(self, "AutoVrrPacing", Plugin::options.autoVrrPacing);
+	Plugin::options.vkSourcePacing = api->GetBool(self, "VulkanSourcePacing", Plugin::options.vkSourcePacing);
+	Plugin::options.vkAmdAntiLag = api->GetBool(self, "VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
+	Plugin::options.d3d12VulkanWmmaBridge = api->GetBool(self, "D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
+	{
+		const bool h7IfTrue = api->GetBool(self, "Rdna2Hybrid7", true);
+		const bool h7IfFalse = api->GetBool(self, "Rdna2Hybrid7", false);
+		const int32_t h7Mode = (h7IfTrue == h7IfFalse) ? (h7IfTrue ? 1 : 0) : -1;
+		Plugin::options.rdna2Hybrid7Mode.store(h7Mode, std::memory_order_relaxed);
+	}
+	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
+	{
+		const bool nativeIfTrue = api->GetBool(self, "D3D12NativeWmma", true);
+		const bool nativeIfFalse = api->GetBool(self, "D3D12NativeWmma", false);
+		const int32_t nativeMode = (nativeIfTrue == nativeIfFalse) ? (nativeIfTrue ? 1 : 0) : -1;
+		Plugin::options.d3d12NativeWmmaMode.store(nativeMode, std::memory_order_relaxed);
+		initialD3D12NativeWmmaMode = nativeMode;
+	}
+	Plugin::options.wmmaQueueMode.store(std::clamp(api->GetInt(self, "D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
+	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
+	Plugin::options.wmmaGpuBench = api->GetBool(self, "WmmaGpuBench", false);
+	initialWmmaGpuBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
+	Plugin::options.coopLayerBench = api->GetBool(self, "CoopLayerBench", false);
+	Plugin::options.coopMatTune = api->GetBool(self, "CoopMatTune", false);
+	initialCoopLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
+	Plugin::options.coopRdna3RegMode.store(std::clamp(api->GetInt(self, "CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);
+	// Diagnostic A/B toggle is session-only (never persisted across restarts so users cannot get stuck on Stride 5).
+	Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
+	VulkanPolicy::SetWmmaLdsStrideMode(0);
+	initialVkWmmaCaptured = true;
+	Plugin::options.uiTransitionCooldown = api->GetBool(self, "UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
+	Plugin::options.ghostBuster = api->GetBool(self, "GhostBuster", Plugin::options.ghostBuster);
+	Plugin::options.ghostClamp = api->GetBool(self, "GhostClamp", Plugin::options.ghostClamp);
+	if (wchar_t gcEnv[8]{}; GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP", gcEnv, 8) > 0)
+		Plugin::options.ghostClamp = (gcEnv[0] == L'1' || _wcsicmp(gcEnv, L"on") == 0 || _wcsicmp(gcEnv, L"true") == 0);
+	Plugin::options.xefgHostMode.store(std::clamp(api->GetInt(self, "XeFgHostMode", 0), 0, 1), std::memory_order_relaxed);
+	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)
+	{
+		if (hostEnv[0] == L'0' || _wcsicmp(hostEnv, L"off") == 0 || _wcsicmp(hostEnv, L"false") == 0)
+			Plugin::options.xefgHostMode.store(1, std::memory_order_relaxed);
+		else if (hostEnv[0] == L'1' || _wcsicmp(hostEnv, L"on") == 0 || _wcsicmp(hostEnv, L"true") == 0 || _wcsicmp(hostEnv, L"auto") == 0)
+			Plugin::options.xefgHostMode.store(0, std::memory_order_relaxed);
+	}
+	Plugin::options.hostPacingMode.store(std::clamp(api->GetInt(self, "HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
+	if (wchar_t pmEnv[24]{}; GetEnvironmentVariableW(L"XEFG_PACING_MODE", pmEnv, 24) > 0)
+	{
+		if (_wcsicmp(pmEnv, L"xefg") == 0 || _wcsicmp(pmEnv, L"native") == 0 || pmEnv[0] == L'0')
+			Plugin::options.hostPacingMode.store(1, std::memory_order_relaxed);
+		else if (_wcsicmp(pmEnv, L"auto") == 0 || _wcsicmp(pmEnv, L"hostwait") == 0 || _wcsicmp(pmEnv, L"host_present_wait") == 0 || pmEnv[0] == L'1')
+			Plugin::options.hostPacingMode.store(0, std::memory_order_relaxed);
+	}
+	Plugin::options.nvFlipMeteringMode.store(std::clamp(api->GetInt(self, "HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
+	if (wchar_t fmEnv[16]{}; GetEnvironmentVariableW(L"XEFG_FLIP_METERING", fmEnv, 16) > 0)
+	{
+		if (_wcsicmp(fmEnv, L"off") == 0 || _wcsicmp(fmEnv, L"false") == 0 || fmEnv[0] == L'0')
+			Plugin::options.nvFlipMeteringMode.store(2, std::memory_order_relaxed);
+		else if (_wcsicmp(fmEnv, L"on") == 0 || _wcsicmp(fmEnv, L"true") == 0 || fmEnv[0] == L'1')
+			Plugin::options.nvFlipMeteringMode.store(1, std::memory_order_relaxed);
+		else if (_wcsicmp(fmEnv, L"auto") == 0)
+			Plugin::options.nvFlipMeteringMode.store(0, std::memory_order_relaxed);
+	}
+	{
+		const bool sfIfTrue = api->GetBool(self, "ShareFlows", true);
+		const bool sfIfFalse = api->GetBool(self, "ShareFlows", false);
+		if (sfIfTrue == sfIfFalse)
+		{
+			Plugin::options.shareFlows = sfIfTrue;
+			Plugin::options.shareFlowsExplicit = true;
+		}
+	}
+	if (wchar_t sfEnv[8]{}; GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS", sfEnv, 8) > 0)
+	{
+		Plugin::options.shareFlows = !(sfEnv[0] == L'0' || _wcsicmp(sfEnv, L"off") == 0 || _wcsicmp(sfEnv, L"false") == 0);
+		Plugin::options.shareFlowsExplicit = true;
+	}
+	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);
+	if (wchar_t hiEnv[8]{}; GetEnvironmentVariableW(L"XEFG_HALF_INPUTS", hiEnv, 8) > 0 ||
+	    GetEnvironmentVariableW(L"DLSSG_TO_XEFG_HALF_INPUTS", hiEnv, 8) > 0)
+	{
+		Plugin::options.halfInputs = !(hiEnv[0] == L'0' || _wcsicmp(hiEnv, L"off") == 0 || _wcsicmp(hiEnv, L"false") == 0);
+	}
+	Plugin::options.pacingSpinlockSleep = api->GetBool(self, "PacingSpinlockSleep", Plugin::options.pacingSpinlockSleep);
+	Plugin::options.depthInvertedOverride = std::clamp(api->GetInt(self, "DepthInvertedOverride", 0), 0, 2);
+	Plugin::options.jitteredMvOverride = std::clamp(api->GetInt(self, "JitteredMvOverride", 0), 0, 2);
+	Plugin::options.uiAlphaMode = std::clamp(api->GetInt(self, "UiAlphaMode", 0), 0, 2);
+	Plugin::options.hudTierMode = std::clamp(api->GetInt(self, "HudTierMode", 0), 0, 4);
+	Plugin::options.toneMapMatchMode = std::clamp(api->GetInt(self, "ToneMapMatchMode", 0), 0, 2);
+	Plugin::options.ignoreGameReset = api->GetBool(self, "IgnoreGameReset", Plugin::options.ignoreGameReset);
+	Plugin::options.logging = api->GetBool(self, "Logging", Plugin::options.logging);
+	Log::SetEnabled(Plugin::options.logging);
+	Plugin::options.crashMiniDump = Log::CrashMiniDumpRequestedByEnvironment() ||
+		api->GetBool(self, "CrashMiniDump", false);
+	Log::SetCrashMiniDumpEnabled(Plugin::options.crashMiniDump);
+	Plugin::options.forceDred = api->GetBool(self, "ForceDRED", Plugin::options.forceDred);
+	{
+		wchar_t envBuf[16]{};
+		const DWORD envLen = GetEnvironmentVariableW(L"XEFG_FORCE_DRED", envBuf, static_cast<DWORD>(std::size(envBuf)));
+		if (envLen > 0 && envLen < std::size(envBuf) &&
+			(_wcsicmp(envBuf, L"1") == 0 || _wcsicmp(envBuf, L"true") == 0 || _wcsicmp(envBuf, L"on") == 0 || _wcsicmp(envBuf, L"yes") == 0))
+		{
+			Plugin::options.forceDred = true;
+		}
+	}
+	if (Plugin::options.forceDred)
+		Log::EnableDred();
+	RefreshAmdFlipMeterState(true);
+
+	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by
+	// InitializeASI that has installed them already only passes the game's calls on from here
+	if (!api->GetBool(self, "VulkanHooks", true))
+	{
+		Log::Info("VulkanHooks is off in OptiScaler.ini, the game's Vulkan device is left alone");
+		VulkanRuntime::SetHooksEnabled(false);
+	}
+
+	// Lazy-load Vulkan models: only kick off background verification if vulkan-1.dll is already in the process.
+	// Dynamic vulkan-1.dll loads trigger VulkanPrograms::PreloadAsync() from VulkanHost, and the D3D12-Vulkan WMMA
+	// bridge loads on demand via VulkanPrograms::Installed().
+	PreloadVulkanModelsIfLoaded();
+
+	// Late for a game that already created its Vulkan device, which the log says when it asks for frame generation. Not
+	// from DllMain: that is why this is here and not there
+	try
+	{
+		VulkanRuntime::Start("OptiPluginInit");
+	}
+	catch (const std::exception& error)
+	{
+		Log::Warn("Vulkan hooks: {}", error.what());
+	}
+
+	return api->RegisterTab(self, "XeMFG XMX RDNA2", "XeFG replacing DLSS Frame Generation (RDNA 2 Edition)", DrawTab, nullptr);
+}

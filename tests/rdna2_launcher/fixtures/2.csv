@@ -1,0 +1,4 @@
+set,frames,median_ms,mean_ms,min_ms,p90_ms,gen_median_ms,pass_overflow,status
+stock,480,12.000,12.000,12.000,12.000,12.000,0,ok
+wave32,480,12.000,12.000,12.000,12.000,12.000,0,ok
+wave64,480,12.000,12.000,12.000,12.000,12.000,0,ok

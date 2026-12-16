@@ -1,0 +1,327 @@
+#pragma once
+
+#include "Log.h"
+#include "NGX.h"
+#include "XeFgEnabler.h"
+#include "XeFG.h"
+#include "CadenceDiagnostics.h"
+#include "HudTierPolicy.h"
+#include "EvalDiagnosticsPolicy.h"
+#include "FgResetPolicy.h"
+#include "Timing/GpuProfiler.h"
+#include "HudTierPass.h"
+#include "vulkan/VulkanPolicy.h"
+#include "Util.h"
+
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+
+#include <memory>
+
+using Microsoft::WRL::ComPtr;
+
+// One DLSSG feature instance, driving one XeFG context
+class FrameGenerator
+{
+public:
+	// 6x
+	static constexpr uint32_t MaxFrames = 5;
+
+	explicit FrameGenerator(ID3D12Device* device, bool vkd3dInterop = false);
+	~FrameGenerator();
+
+	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame
+	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> ActiveGpuSignals() const;
+
+	// Probes XeFG's own XMX network and the CUDA tensor-core route once, as soon as a device is available. Fills
+	// Plugin::xmxSupport and Plugin::cudaSupport so the menu can disable paths that would fail before the first FG
+	// context. Called from NGX's Init and, as a fallback, from CreateContext.
+	static void ProbeSupport(ID3D12Device* device);
+	static void QueryCurrentD3D12PathAndModel(int32_t& outEffectivePath, int32_t& outModel) noexcept;
+	static void EnsureLegacyWmmaBridgeFallback(ID3D12Device* d3dDevice) noexcept;
+	bool IsVkd3dInterop() const noexcept { return vkd3dInterop; }
+
+private:
+	// What the context was created for, it's recreated when any of it changes
+	struct Settings
+	{
+		uint32_t width = 0;
+		uint32_t height = 0;
+		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+		uint32_t initFlags = 0;
+		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
+		int32_t model = 0;
+		bool softwareUnjitterMvecs = false;
+		bool useWmmaBridge = false;
+
+		bool operator==(const Settings&) const = default;
+	};
+
+	// Copies of a real frame's inputs, XeFG reads them after the game moved on
+	struct Frame
+	{
+		ComPtr<ID3D12Resource> backbuffer;
+		ComPtr<ID3D12Resource> hudless;
+		ID3D12Resource* matchedHudless = nullptr; // non-owning ping-pong texture owned by HudTierPass (Tier 4 only)
+		ComPtr<ID3D12Resource> depth;
+		ComPtr<ID3D12Resource> spareDepth;  // provkey.1: alternating depth format cache (Dying Light 2 / The Beast)
+		ComPtr<ID3D12Resource> depthScratch;
+		ComPtr<ID3D12Resource> mvecs;
+		ComPtr<ID3D12Resource> spareMotion; // provkey.1: alternating motion format cache
+		xefgd_frame_t data{};
+		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
+		bool halved = false;
+		bool padSplat = false;
+		bool rawHudRecheckRecorded = false;
+		bool valid = false;
+	};
+
+	struct Context
+	{
+		xefgd_handle_t handle = nullptr;
+		ComPtr<ID3D12Resource> outputs[MaxFrames];
+		xefgd_2d_t outputBases[MaxFrames]{};
+
+		// Ping-ponged between the previous and the current real frame
+		Frame frames[2];
+		uint32_t current = 0;
+
+		// The previous and the current real frame can be interpolated
+		bool pairValid = false;
+		FgResetPolicy::Tracker resetLogTracker;
+		FgResetPolicy::GameResetStormDetector resetStormDetector;
+		uint32_t batchGeneratedThrough = 0;
+		bool directOutput = false;
+		VulkanPolicy::Subrect2D outputInterpolatedSubrect{};
+		bool hasOutputInterpolatedSubrect = false;
+		bool hudlessMismatchLogged = false;
+		// Tracks whether cached frame/output copies were allocated with D3D12_HEAP_FLAG_SHARED for Vulkan WMMA
+		bool sharedTexturesMode = false;
+		// Set if D3D12 XeFG::Execute fallback wrote to shared textures during async Vulkan bridge init
+		bool wmmaFallbackTouchedShared = false;
+		// XEFG_WMMA_KEEP_PREREFRESH=1: pin pre-refresh shared textures until context teardown (released with ActiveGpuSignals)
+		std::vector<ComPtr<ID3D12Resource>> pinnedPreRefresh;
+
+		// Camera Cut & Teleport Detector + GhostBuster state (prevents smearing/ghosting on cuts, snaps, FOV jumps)
+		float prevCameraPos[3]{};
+		float prevCameraFwd[3]{};
+		float prevCameraFov = 0.0f;
+		bool hasPrevCamera = false;
+		bool hasPrevFov = false;
+		// Cooldown window (kQuiet) preventing back-to-back synthetic CameraCut/GhostBuster resets on flashes/shake
+		uint32_t syntheticResetQuietFrames = 0;
+		// Adaptive camera displacement scale (prevents meter-threshold false positives in UE cm-scale games)
+		XeFgEnabler::CameraMotionScale cameraMotionScale;
+		XeFgEnabler::CameraTurnGuard cameraTurnGuard;
+
+		// UI / HUD-less transition cooldown (DLSS Enabler XeFG: skip 10 real frames on state toggle)
+		uint32_t uiTransitionCooldown = 0;
+		bool hasPrevRawHudless = false;
+		bool prevRawHudless = false;
+
+		// Long-pause / Alt+Tab history reset (NSS-OFG): resets history if real-frame gap exceeds 500 ms
+		uint64_t lastRealFrameTickMs = 0;
+		// Throttles Tier 1 Native HudDiffGuardCS to 1/16 real frames after initial 8-frame probe (>93% less GPU cost)
+		uint64_t hudDiffGuardFrameCounter = 0;
+
+		// Stall circuit breaker & device-loss latch (f5low-fg ROBUSTNESS):
+		// - Real D3D12 DEVICE_REMOVED latches pass-through permanently until feature/device recreation.
+		// - Transient stalls recover only after >= 8 evaluations AND >= 300 ms since the last failure.
+		uint32_t consecutiveExecuteFailures = 0;
+		uint32_t stallCooldownEvaluations = 0;
+		uint64_t stallCooldownUntilMs = 0;
+		bool deviceLostLatched = false;
+		// Max interpolated frames passed to XeFG::Init for this context (3 for Intel native XMX by default, 5 otherwise)
+		uint32_t maxInterpolatedFrames = MaxFrames;
+		// Active model ID read back from libxess_fg.dll after XeFG::Init()
+		int32_t activeModel = 0;
+		// Monotonic generation bumped on context create, history reset, or Execute failure to invalidate ShareFlows.
+		uint64_t shareFlowsGeneration = 1;
+		// Set once per context when a foreign overlay/ReShade command-list wrapper is conditionally unwrapped
+		bool loggedCmdListUnwrap = false;
+		// Set once per context after logging the first D3D12 XeFG::Execute dispatch diagnostics
+		bool loggedFirstExecute = false;
+		// Set when retired via DeferredDestroy upon context replacement so ~Context() does not reset the new live bridge
+		bool retiredForReplacement = false;
+		// Assigned ONLY after XeFG::CreateContext() and XeFG::Init() succeed; 0 means unowned/failed init.
+		uint64_t generation = 0;
+
+		~Context();
+	};
+
+	enum class InterpolateResult
+	{
+		Interpolated,
+		NoContext,   // XeFG context not created yet
+		MissingPair, // no valid prev/curr pair yet
+		Warning,     // XeFG Execute returned a non-fatal warning (> 0)
+		Cooldown,    // stall cooldown, device-lost pass-through, or VRAM/exit clamp
+		Failed,
+	};
+
+	struct HalfPass
+	{
+		static constexpr uint32_t Sets = 8;
+		ComPtr<ID3D12RootSignature> rootSignature;
+		ComPtr<ID3D12PipelineState> pipeline;
+		ComPtr<ID3D12DescriptorHeap> heap;
+		uint32_t next = 0;
+		bool failed = false;
+	};
+
+	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
+		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
+	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
+		xefgd_2d_t size, xefgd_2d_t depthBase, xefgd_2d_t mvecBase, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf);
+	bool CreateContext();
+	bool PollVramGuard(uint32_t requestedCount) noexcept;
+	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output,
+		D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount,
+		float interpolationTime = 0.0f, bool callerRecording = false);
+
+	// A/B round finalization: formats and atomically writes a drained (or deadline-incomplete)
+	// round. Called from the GPU profiler callback and at pair boundaries; no fence, no wait.
+	void FlushFinalizedAbRounds();
+
+	ComPtr<ID3D12Device> device;
+	bool vkd3dInterop = false;
+	Log::DredWatchdog dredWatchdog;
+	Settings settings;
+	VulkanPolicy::DepthPolarityLatch depthPolarityLatch;
+	std::shared_ptr<Context> context;
+	bool createFailed = false; // retried when the settings change
+	// Two-phase non-blocking WMMA exit state (v17r12):
+	bool wmmaExitPending = false;
+	uint32_t exitWaitFrames = 0;      // Phase 1: Evaluate frames waited for D3D12/Vulkan quiescence before teardown
+	uint64_t exitWaitStartMs = 0;     // Phase 1: GetTickCount64() start timestamp for mandatory 2s timeout
+	uint32_t createDelayFrames = 0;   // Phase 2: additional Evaluate frames skipped after teardown before CreateContext
+	uint32_t wmmaExitDiagRemaining = 0; // Diagnostic trace frames logged across/after WMMA exit
+	bool portedModelInitFailed = false;
+	bool hdrBootstrapped = false; // auto-fallback to DP4a model 18 if ported model 16 fails XeFG::Init (e.g. VKD3D-Proton)
+
+	// The menu path last seen, and the route launches since the context or the path changed. A few generated frames
+	// later they say whether the selected path really runs on tensor cores
+	int32_t loggedPath = -1;
+	uint64_t routeLaunches = 0;
+	uint32_t routeFrames = 0;
+	bool routeReported = false;
+	enum class ActiveExecRoute : uint8_t { None, VulkanWmma, D3D12WmmaFallback, D3D12Dxil, D3D12Dot4, Cuda };
+	ActiveExecRoute lastExecRoute = ActiveExecRoute::None;
+	ActiveExecRoute currentExecRoute = ActiveExecRoute::None;
+	const char* currentExecRouteReason = "";
+
+	// Adaptive VRAM Guard: cached IDXGIAdapter3 + step-down hysteresis state (zero per-frame factory overhead)
+	ComPtr<IDXGIAdapter3> vramAdapter;
+	bool vramAdapterChecked = false;
+	VulkanPolicy::VramGuardState vramGuard;
+	uint32_t vramPollCounter = 0;
+	uint32_t vramClampHoldFrames = 0;
+	uint32_t idleOffFrames = 0;
+
+	// 3-Tier Adaptive HUD Protection (persists across XeFG context recreations when tier changes)
+	HudTier::StateMachine hudTierState;
+	HudTierPass hudTierPass;
+	HalfPass halfPass;
+	HudTier::Decision hudDecision{};
+	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
+	bool hasLoggedHudTier = false;
+	bool loggedHudOverlay = false;
+	uint32_t vramUsageMiB = 0;
+	uint32_t vramBudgetMiB = 0;
+	VulkanPolicy::VramDriftTracker vramDrift;
+	CadenceDiagnostics::Tracker cadenceTracker;
+	uint64_t lastDownstreamWaitNs = 0;
+
+	// Opt-in Per-Stage GPU Time Profiler (lazy-allocated ONLY when Plugin::options.gpuProfiler is enabled; 0% overhead when off)
+	struct HudPassProfiler
+	{
+		static constexpr uint32_t kSlots = 4; // 4-slot ring prevents reading an in-flight GPU slot on 3+ frame DLSS-G pacer queues
+		static constexpr uint32_t kQueriesPerSlot = 6; // [0]=start, [1]=afterCapture, [2]=beforeInterp, [3]=afterInterp, [4]=beforePostHud, [5]=end
+		ComPtr<ID3D12QueryHeap> queryHeap;
+		ComPtr<ID3D12Resource> readback;
+		const uint64_t* mapped = nullptr;
+		uint64_t freqHz = 0;
+		uint32_t slot = 0;
+		uint32_t framesRecorded = 0;
+		bool slotValid[kSlots]{};
+		uint64_t lastConsumedEnd[kSlots]{};
+		bool initAttempted = false;
+		bool ready = false;
+		bool hasReading = false;
+		float totalMs = 0.0f;
+		float interpMs = 0.0f;
+		float hudMs = 0.0f;
+
+		~HudPassProfiler()
+		{
+			if (readback && mapped)
+				readback->Unmap(0, nullptr);
+		}
+
+		bool EnsureReady(ID3D12Device* dev) noexcept;
+		void PollAndAdvance() noexcept;
+		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept;
+		void ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept;
+	};
+	HudPassProfiler hudPassProfiler;
+
+	// v17r38: wmma_gpu_bench for the D3D12 route (native WMMA / dot4 / DP4a), so native batch time can be compared
+	// with the Vulkan bridge's wmma_gpu_bench. Times each XeFG::Execute on the command list it runs on; allocated only
+	// when WmmaGpuBench / XEFG_WMMA_GPU_BENCH=1 is on and the bridge is not in use, so it costs nothing otherwise.
+	struct NativeExecBench
+	{
+		static constexpr uint32_t kSlots = 8;     // read a batch back 8 real frames later (no fence on the game's queue)
+		static constexpr uint32_t kMaxPairs = 6;  // up to 6 generated frames per real frame
+		static constexpr uint32_t kQueriesPerSlot = kMaxPairs * 2;
+		ComPtr<ID3D12QueryHeap> queryHeap;
+		ComPtr<ID3D12Resource> readback;
+		const uint64_t* mapped = nullptr;
+		uint64_t freqHz = 0;
+		D3D12_COMMAND_LIST_TYPE queueType = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		uint32_t slot = 0;
+		uint32_t slotPairs[kSlots]{};
+		uint32_t slotGen[kSlots]{};
+		uint64_t lastConsumedEnd[kSlots]{};
+		const char* slotRoute[kSlots]{};
+		uint32_t activeGen = 0;
+		bool initAttempted = false;
+		bool ready = false;
+		VulkanPolicy::GpuBenchWindow window;
+
+		~NativeExecBench()
+		{
+			if (readback && mapped)
+				readback->Unmap(0, nullptr);
+		}
+
+		bool EnsureReady(ID3D12Device* dev, D3D12_COMMAND_LIST_TYPE type) noexcept;
+		// Called at frameIndex == 1: consumes the slot about to be reused, then makes it the current one.
+		void BeginBatch(uint32_t genFrames, uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH) noexcept;
+		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t pair, bool end) noexcept;
+		void ResolvePair(ID3D12GraphicsCommandList* cmdList, uint32_t pair, const char* route) noexcept;
+	};
+	NativeExecBench nativeExecBench;
+	xefg_ab::GpuProfiler abProfiler;
+	uint64_t profilerRealFrameSeq = 0;
+	bool abConfigLoaded = false;
+	xefg_ab::AbConfig abConfig;
+	xefg_ab::AbState abState;
+	xefg_ab::AbRoundLedger abRoundLedger;
+	uint32_t abLatchedSetIdx = 0;
+	uint32_t abLatchedRound = 0;
+	uint8_t abLatchedRoute = 2;
+	bool abLatchedChain = true;
+	bool abLatchedFlowTime = false;
+	bool abLatchedCounting = false;
+	uint32_t abLatchedW32Mask = 0;
+	uint32_t abLatchedW64Mask = 0;
+	mutable std::mutex activeSignalsMutex;
+	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> activeGpuSignals;
+	// v17r58d: evaluation outcome counters, 3-eval transition window, >=1s gap detection, Execute error dedup
+	EvalDiag::Tracker evalDiag;
+	EvalDiag::ExecuteErrorDeduper execErrDedup;
+	EvalDiag::ExecuteErrorDeduper execWarnDedup;
+	bool evalInDiagWindow = false;
+};

@@ -1,0 +1,5214 @@
+// Checks src/vulkan/VulkanPolicy.h, the decisions of the Vulkan runtime that need neither Vulkan nor Windows: when a batch
+// of generated frames starts, which outputs an evaluation records, how the game's formats and camera map to what XeFG
+// reads, and what each reason code means. The values it expects are written out here from MFG-Unlocker's own policy
+// (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
+// header's code.
+#include "vulkan/VulkanPolicy.h"
+#include "HudTierPolicy.h"
+#include "HwSpin.h"
+#include "ShutdownAdmission.h"
+#include "CadenceDiagnostics.h"
+#include "FgResetPolicy.h"
+
+#include <cmath>
+#include "XeFgEnabler.h"
+#include "HwFlipQueue.h"
+#include "DredAttribution.h"
+#include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
+#include "MfgPort/Cuda/CudaPolicy.h"
+#include "MfgPort/Dp4aPerformancePolicy.h"
+#include "vulkan/Vkd3dInteropPolicy.h"
+#include "MfgPort/Wmma/DispatchGraphPolicy.h"
+#include "MfgPort/Wmma/VariantSelectionPolicy.h"
+#include "MfgPort/Wmma/LayerBenchPolicy.h"
+#include "MfgPort/ExecuteGuard.h"
+#include "MfgPort/SplatPaddedPolicy.h"
+#include "pacing/CadenceClock.h"
+#include "host/XeFgHostPolicy.h"
+#include "pacing/PacingPolicy.h"
+#include "pacing/HostPresentWaitPolicy.h"
+#include "MfgPort/ModelPortPolicy.h"
+#include "NGX.h"
+#include "MfgPort/Wmma/RecordingTableRegistry.h"
+#include "RealVendorPolicy.h"
+#include "PluginDiagnostics.h"
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <set>
+#include <string>
+#include <tuple>
+
+static int failures = 0;
+static int checks = 0;
+
+#define CHECK(cond)                                                                                                   \
+	do                                                                                                                \
+	{                                                                                                                 \
+		checks++;                                                                                                     \
+		if (!(cond))                                                                                                  \
+		{                                                                                                             \
+			failures++;                                                                                               \
+			std::printf("FAIL line %d: %s\n", __LINE__, #cond);                                                       \
+		}                                                                                                             \
+	} while (0)
+
+static bool Near(float a, float b, float tolerance = 1e-5f)
+{
+	return std::fabs(a - b) <= tolerance * std::fmax(1.0f, std::fabs(b));
+}
+
+using VulkanPolicy::OutputRange;
+
+int main()
+{
+	{
+		using Registry = xefg_wmma::RecordingTableRegistry<unsigned>;
+		Registry registry;
+		void* tables[5]{};
+		for (unsigned i = 0; i < 4; ++i)
+		{
+			CHECK(registry.Find(nullptr) == i);
+			registry.entries[i].original = i + 17;
+			registry.entries[i].table.store(&tables[i]);
+			registry.entries[i].state.store(i == 1 ? Registry::State::Collision : Registry::State::Ready);
+		}
+		CHECK(registry.Find(nullptr) == 4);
+		CHECK(registry.Find(&tables[4]) == 4);
+		for (unsigned i = 0; i < 4; ++i)
+		{
+			const auto& entry = registry.entries.at(registry.Find(&tables[i]));
+			CHECK(entry.original == i + 17);
+			CHECK(entry.state.load() == (i == 1 ? Registry::State::Collision : Registry::State::Ready));
+		}
+	}
+	{
+		// v17r58f: D3D12GraphicsCommandList0..10 vtable method counts and interface names.
+		constexpr std::array<std::size_t, 11> expectedCounts{60, 66, 67, 68, 77, 79, 80, 81, 82, 84, 86};
+		for (uint32_t ver = 0; ver <= 10; ++ver)
+		{
+			CHECK(xefg_wmma::CommandListVtableMethodCount(ver) == expectedCounts[ver]);
+			CHECK(xefg_wmma::CommandListInterfaceName(ver)[0] == 'I');
+		}
+		CHECK(xefg_wmma::CommandListVtableMethodCount(11) == xefg_wmma::kMaxCommandListVtableSlots);
+		CHECK(xefg_wmma::CommandListVtableMethodCount(99) == 86);
+		CHECK(std::string_view(xefg_wmma::CommandListInterfaceName(0)) == "ID3D12GraphicsCommandList");
+		CHECK(std::string_view(xefg_wmma::CommandListInterfaceName(10)) == "ID3D12GraphicsCommandList10");
+		CHECK(std::string_view(xefg_wmma::CommandListInterfaceName(42)) == "ID3D12GraphicsCommandList10");
+
+		// Shadow vtable cache keyed by orig (find, insert, full, heap-reuse fingerprint miss, IsShadowTable).
+		struct FakeOrig { void* dispatch{}; void* bind{}; void* setConstants{}; };
+		using ShadowReg = xefg_wmma::RecordingTableRegistry<FakeOrig, 8, xefg_wmma::kMaxCommandListVtableSlots>;
+		ShadowReg reg;
+		void* origTables[9][xefg_wmma::kMaxCommandListVtableSlots]{};
+		for (size_t i = 0; i < 8; ++i)
+		{
+			const auto slot = reg.Find(nullptr);
+			CHECK(slot == i);
+			auto& e = reg.entries[slot];
+			e.original = {reinterpret_cast<void*>(0x1000 + i), reinterpret_cast<void*>(0x2000 + i), reinterpret_cast<void*>(0x3000 + i)};
+			e.methodCount = xefg_wmma::CommandListVtableMethodCount(static_cast<uint32_t>(i));
+			e.interfaceVersion = static_cast<uint32_t>(i);
+			e.shadow[0] = reinterpret_cast<void*>(0x4000 + i);
+			e.table.store(origTables[i], std::memory_order_release);
+			e.state.store(ShadowReg::State::Ready, std::memory_order_release);
+			CHECK(reg.IsShadowTable(e.shadow.data()));
+		}
+		// Full at 8 entries.
+		CHECK(reg.Find(nullptr) == 8);
+		CHECK(reg.Find(origTables[8]) == 8);
+		CHECK(!reg.IsShadowTable(origTables[0]));
+		CHECK(!reg.IsShadowTable(nullptr));
+
+		// FindReady matches exact orig + fingerprint, and misses when a reused heap vtable changes methods.
+		const auto hit = reg.FindReady(origTables[3], [](const ShadowReg::Entry& e) {
+			return e.original.dispatch == reinterpret_cast<void*>(0x1003);
+		});
+		CHECK(hit == 3);
+		const auto stale = reg.FindReady(origTables[3], [](const ShadowReg::Entry& e) {
+			return e.original.dispatch == reinterpret_cast<void*>(0x9999);
+		});
+		CHECK(stale == 8);
+
+		// ScopedVptrSwap: swaps vptr on entry and always restores on normal exit, early error return, or exception.
+		struct FakeComObject { void** vptr; };
+		FakeComObject obj{origTables[0]};
+		void** shadowPtr = reg.entries[0].shadow.data();
+		{
+			xefg_wmma::ScopedVptrSwap guard(&obj, shadowPtr);
+			CHECK(guard.Active());
+			CHECK(obj.vptr == shadowPtr);
+		}
+		CHECK(obj.vptr == origTables[0]);
+
+		// Early error return path restores vptr.
+		auto earlyReturnCheck = [&]() -> int {
+			xefg_wmma::ScopedVptrSwap guard(&obj, shadowPtr);
+			CHECK(obj.vptr == shadowPtr);
+			return -1;
+		};
+		CHECK(earlyReturnCheck() == -1);
+		CHECK(obj.vptr == origTables[0]);
+
+		// Exception path restores vptr.
+		bool caught = false;
+		try
+		{
+			xefg_wmma::ScopedVptrSwap guard(&obj, shadowPtr);
+			CHECK(obj.vptr == shadowPtr);
+			throw 42;
+		}
+		catch (int v)
+		{
+			caught = (v == 42);
+		}
+		CHECK(caught);
+		CHECK(obj.vptr == origTables[0]);
+
+		// Null object or null shadow table is a safe no-op.
+		{
+			xefg_wmma::ScopedVptrSwap noop1(nullptr, shadowPtr);
+			xefg_wmma::ScopedVptrSwap noop2(&obj, nullptr);
+			CHECK(!noop1.Active());
+			CHECK(!noop2.Active());
+			CHECK(obj.vptr == origTables[0]);
+		}
+	}
+
+	// Color copies must not reinterpret BGRA as RGBA or packed HDR as FP16.
+	CHECK(VulkanPolicy::CopyCompatible(37, 43));
+	CHECK(VulkanPolicy::CopyCompatible(50, 44));
+	CHECK(VulkanPolicy::CopyCompatible(97, 97));
+	CHECK(!VulkanPolicy::CopyCompatible(37, 44));
+	CHECK(!VulkanPolicy::CopyCompatible(64, 97));
+	CHECK(!VulkanPolicy::CopyCompatible(0, 0));
+	CHECK(!VulkanPolicy::CopyCompatible(126, 126));
+	CHECK(VulkanPolicy::SampledAspect(1));
+	CHECK(VulkanPolicy::SampledAspect(2));
+	CHECK(!VulkanPolicy::SampledAspect(0));
+	CHECK(!VulkanPolicy::SampledAspect(4));
+	CHECK(!VulkanPolicy::SampledAspect(6));
+	// ---- batches
+	CHECK(VulkanPolicy::MaxGenerated == 5);
+
+	// index 1 always starts one, so does the very first call whatever its index
+	CHECK(VulkanPolicy::NewBatch(1, 0, 5, 5, 10));
+	CHECK(VulkanPolicy::NewBatch(1, 5, 5, 5, 10));
+	CHECK(VulkanPolicy::NewBatch(3, 0, 5, 0, 0));
+	CHECK(VulkanPolicy::NewBatch(2, 1, 1, 1, 0));
+	// the next index of the same batch doesn't
+	CHECK(!VulkanPolicy::NewBatch(2, 1, 5, 5, 10));
+	CHECK(!VulkanPolicy::NewBatch(5, 4, 5, 5, 1));
+	CHECK(!VulkanPolicy::NewBatch(3, 1, 5, 5, 1)); // a skipped index within the batch is still its batch
+	// an index that doesn't go on from the last one, or another count, does
+	CHECK(VulkanPolicy::NewBatch(2, 2, 5, 5, 10));
+	CHECK(VulkanPolicy::NewBatch(2, 4, 5, 5, 10));
+	CHECK(VulkanPolicy::NewBatch(2, 1, 3, 5, 10));
+	CHECK(VulkanPolicy::NewBatch(2, 1, 5, 3, 10));
+
+	// ---- which outputs an evaluation records
+	const OutputRange none{};
+	CHECK(VulkanPolicy::ExecuteRange(true, 0, 5, false) == none);
+	CHECK(VulkanPolicy::ExecuteRange(true, 6, 5, false) == none);
+	CHECK(VulkanPolicy::ExecuteRange(false, 0, 5, false) == none);
+	CHECK(VulkanPolicy::ExecuteRange(true, 1, 0, false) == none);
+
+	// the batch's first evaluation records the pair's shared work with output 0 and every output up to its own index
+	CHECK((VulkanPolicy::ExecuteRange(true, 1, 5, false) == OutputRange{ true, 0, 1, 1 }));
+	CHECK((VulkanPolicy::ExecuteRange(true, 3, 5, false) == OutputRange{ true, 0, 3, 3 })); // a skipped index 1
+	CHECK((VulkanPolicy::ExecuteRange(true, 5, 5, false) == OutputRange{ true, 0, 5, 5 }));
+	// each later one only its own
+	CHECK((VulkanPolicy::ExecuteRange(false, 2, 5, false) == OutputRange{ true, 1, 1, 2 }));
+	CHECK((VulkanPolicy::ExecuteRange(false, 5, 5, false) == OutputRange{ true, 4, 1, 5 }));
+	// the whole batch at once
+	CHECK((VulkanPolicy::ExecuteRange(true, 1, 5, true) == OutputRange{ true, 0, 0, 5 }));
+	CHECK((VulkanPolicy::ExecuteRange(true, 4, 5, true) == OutputRange{ true, 0, 0, 5 }));
+	CHECK(VulkanPolicy::ExecuteRange(false, 2, 5, true) == none);
+
+	// every output of a 6x batch is recorded exactly once, in order, whichever index the batch starts at
+	for (uint32_t count = 1; count <= VulkanPolicy::MaxGenerated; ++count)
+	{
+		for (uint32_t first = 1; first <= count; ++first)
+		{
+			uint32_t through = 0;
+			bool ok = true;
+
+			for (uint32_t index = first; index <= count; ++index)
+			{
+				const auto range = VulkanPolicy::ExecuteRange(index == first, index, count, false);
+				ok &= range.record && range.through == index;
+				// the part of the batch recorded so far plus this call's frames is what is ready
+				ok &= range.first + range.count == index;
+				ok &= range.first == (index == first ? 0u : index - 1);
+				ok &= range.first <= through;
+				through = range.through;
+			}
+
+			CHECK(ok && through == count);
+		}
+	}
+
+	// ---- DLSSG.MultiFrameCount and DLSSG.MultiFrameIndex
+	CHECK(VulkanPolicy::ClampCount(0) == 1);
+	CHECK(VulkanPolicy::ClampCount(1) == 1);
+	CHECK(VulkanPolicy::ClampCount(3) == 3);
+	CHECK(VulkanPolicy::ClampCount(5) == 5);
+	CHECK(VulkanPolicy::ClampCount(6) == 5);
+	CHECK(VulkanPolicy::ClampCount(0xFFFFFFFFu) == 5);
+	CHECK(VulkanPolicy::ClampIndex(0, 5) == 1);
+	CHECK(VulkanPolicy::ClampIndex(3, 5) == 3);
+	CHECK(VulkanPolicy::ClampIndex(7, 5) == 5);
+	CHECK(VulkanPolicy::ClampIndex(2, 1) == 1);
+
+	// ---- the motion vector scale: the game's (a pixel scale of its extent) carried to the size they are resampled to
+	{
+		auto [x, y] = VulkanPolicy::MotionScale(1.0f, 1.0f, 1920, 1080, 1920, 1080);
+		CHECK(Near(x, 1.0f) && Near(y, 1.0f));
+		std::tie(x, y) = VulkanPolicy::MotionScale(1.0f, 1.0f, 960, 540, 1920, 1080);
+		CHECK(Near(x, 2.0f) && Near(y, 2.0f));
+		std::tie(x, y) = VulkanPolicy::MotionScale(1920.0f, 1080.0f, 1920, 1080, 1280, 720);
+		CHECK(Near(x, 1280.0f) && Near(y, 720.0f));
+		std::tie(x, y) = VulkanPolicy::MotionScale(-1.0f, 0.5f, 100, 200, 300, 100);
+		CHECK(Near(x, -3.0f) && Near(y, 0.25f));
+		// an empty extent keeps the scale
+		std::tie(x, y) = VulkanPolicy::MotionScale(2.0f, 3.0f, 0, 0, 1920, 1080);
+		CHECK(Near(x, 2.0f) && Near(y, 3.0f));
+		std::tie(x, y) = VulkanPolicy::MotionScale(2.0f, 3.0f, 0, 10, 1920, 20);
+		CHECK(Near(x, 2.0f) && Near(y, 6.0f));
+	}
+
+	// ---- the projection: left handed, row major
+	{
+		float m[16];
+		const float half = std::tan(0.5f * 1.0471976f);
+
+		// nothing known: 60 degrees, near 0.1, far 10000, 16:9
+		VulkanPolicy::Projection(16.0f / 9.0f, 0, 0, 0, false, m);
+		CHECK(Near(m[5], 1.0f / half));
+		CHECK(Near(m[0], m[5] / (16.0f / 9.0f)));
+		CHECK(Near(m[10], 10000.0f / (10000.0f - 0.1f)));
+		CHECK(Near(m[14], -0.1f * m[10]));
+		CHECK(m[11] == 1.0f && m[15] == 0.0f);
+		for (int i : { 1, 2, 3, 4, 6, 7, 8, 9, 12, 13 })
+			CHECK(m[i] == 0.0f);
+
+		// given: 90 degrees, near 1, far 101
+		VulkanPolicy::Projection(2.0f, 1.0f, 101.0f, 1.5707964f, false, m);
+		CHECK(Near(m[5], 1.0f, 1e-4f) && Near(m[0], 0.5f, 1e-4f));
+		CHECK(Near(m[10], 1.01f, 1e-4f) && Near(m[14], -1.01f, 1e-4f));
+
+		// inverted depth swaps them
+		VulkanPolicy::Projection(2.0f, 1.0f, 101.0f, 1.5707964f, true, m);
+		CHECK(Near(m[10], -0.01f, 1e-4f));
+		CHECK(Near(m[14], -101.0f * m[10], 1e-3f));
+
+		// an infinite far plane is taken to its limit, so is an infinite near plane (inverted)
+		const float infinity = std::numeric_limits<float>::infinity();
+		VulkanPolicy::Projection(1.0f, 0.5f, infinity, 1.0f, false, m);
+		CHECK(Near(m[10], 1.0f) && Near(m[14], -0.5f));
+		VulkanPolicy::Projection(1.0f, 0.5f, infinity, 1.0f, true, m);
+		CHECK(Near(m[10], 0.0f) && Near(m[14], 0.5f));
+
+		// out of range values are not taken
+		VulkanPolicy::Projection(1.0f, 1.0f, 1.0f, 1.0f, false, m); // near == far
+		CHECK(Near(m[10], 10000.0f / (10000.0f - 0.1f)));
+		VulkanPolicy::Projection(1.0f, 1.0f, 100.0f, 3.2f, false, m); // field of view over 180 degrees
+		CHECK(Near(m[5], 1.0f / half));
+		VulkanPolicy::Projection(0.0f, 0, 0, 0, false, m); // no aspect ratio
+		CHECK(Near(m[0], m[5]));
+	}
+
+	// ---- formats: the registry values the header spells out
+	namespace Vk = VulkanPolicy::Vk;
+	namespace Dxgi = VulkanPolicy::Dxgi;
+	CHECK(Vk::R8G8B8A8Unorm == 37 && Vk::R8G8B8A8Srgb == 43 && Vk::B8G8R8A8Unorm == 44 && Vk::B8G8R8A8Srgb == 50);
+	CHECK(Vk::A2B10G10R10UnormPack32 == 64 && Vk::R16G16Sfloat == 83 && Vk::R16G16B16A16Sfloat == 97);
+	CHECK(Vk::R32G32Sfloat == 103 && Vk::R32G32B32A32Sfloat == 109 && Vk::B10G11R11UfloatPack32 == 122);
+	CHECK(Dxgi::Unknown == 0 && Dxgi::R16G16B16A16Float == 10 && Dxgi::R32G32Float == 16 && Dxgi::R10G10B10A2Unorm == 24);
+	CHECK(Dxgi::R11G11B10Float == 26 && Dxgi::R8G8B8A8Unorm == 28 && Dxgi::R16G16Float == 34 && Dxgi::R32Float == 41);
+	CHECK(Dxgi::B8G8R8A8Unorm == 87);
+
+	// the colors XeFG takes as a back buffer, an sRGB one as its UNORM twin
+	struct Row
+	{
+		uint32_t vk;
+		uint32_t dxgi;
+		bool srgb;
+	};
+
+	for (const Row& row : { Row{ 37, 28, false }, Row{ 43, 28, true }, Row{ 44, 87, false }, Row{ 50, 87, true },
+		     Row{ 64, 24, false }, Row{ 97, 10, false }, Row{ 122, 26, false } })
+	{
+		const auto color = VulkanPolicy::ColorFormat(row.vk);
+		CHECK(color.dxgi == row.dxgi && color.srgb == row.srgb);
+	}
+
+	// every other format is one XeFG's swap chain doesn't take
+	{
+		std::set<uint32_t> taken{ 37, 43, 44, 50, 64, 97, 122 };
+		bool ok = true;
+
+		for (uint32_t format = 0; format < 300; ++format)
+		{
+			if (!taken.count(format))
+				ok &= VulkanPolicy::ColorFormat(format).dxgi == Dxgi::Unknown && !VulkanPolicy::ColorFormat(format).srgb;
+		}
+
+		CHECK(ok);
+	}
+
+	// the motion vectors: two 32-bit floats when the game's are, else two 16-bit ones, each with its copy shader
+	CHECK(VulkanPolicy::MotionFormat(Vk::R32G32Sfloat) == Dxgi::R32G32Float);
+	CHECK(VulkanPolicy::MotionFormat(Vk::R32G32B32A32Sfloat) == Dxgi::R32G32Float);
+	CHECK(VulkanPolicy::MotionFormat(Vk::R16G16Sfloat) == Dxgi::R16G16Float);
+	CHECK(VulkanPolicy::MotionFormat(Vk::R16G16B16A16Sfloat) == Dxgi::R16G16Float);
+	CHECK(VulkanPolicy::MotionFormat(0) == Dxgi::R16G16Float);
+	CHECK(VulkanPolicy::MotionCopyShader(Dxgi::R16G16Float) == 1);
+	CHECK(VulkanPolicy::MotionCopyShader(Dxgi::R32G32Float) == 2);
+
+	// ---- the reasons
+	{
+		const char* codes[] = { "not_initialized", "pending", "hooks_off", "hooks_failed", "no_hooks", "no_loader",
+			"device_not_prepared", "instance_api_version", "instance_unknown", "instance_functions", "device_api_version",
+			"subgroup_operations", "device_features", "push_descriptor", "no_graphics_family", "intel_adapter",
+			"device_functions", "prepare_exception", "no_xefg", "no_vulkan_models", "xvk_device", "copy_pipelines" };
+		std::set<std::string> texts;
+
+		for (const char* code : codes)
+		{
+			const auto text = VulkanPolicy::Describe(code);
+			CHECK(!text.empty() && text != code);
+			CHECK(text.find(' ') != std::string::npos); // a sentence, not a code
+			CHECK(text.front() != ' ' && text.back() != ' ' && text.back() != '.');
+			CHECK(texts.insert(text).second); // every code has its own text
+		}
+
+		CHECK(VulkanPolicy::Describe("xefg_resolve") == "XeFG's internal entry points couldn't be used (resolve)");
+		CHECK(VulkanPolicy::Describe("something_else") == "something_else");
+		CHECK(VulkanPolicy::Describe("") == "");
+		CHECK(VulkanPolicy::Describe("xefg").empty() == false && VulkanPolicy::Describe("xefg") == "xefg");
+	}
+
+	// ---- the tensor-core route: its switches, its layer mask, when it replaces the layers, what its reasons mean
+	{
+		using VulkanPolicy::IsOffWord;
+		using VulkanPolicy::IsOnWord;
+
+		// XEFG_TENSOR_CORES: 0, off and false turn it off in any case, nothing else does
+		for (const wchar_t* word : { L"0", L"off", L"OFF", L"Off", L"false", L"FALSE", L"fAlSe" })
+			CHECK(IsOffWord(word) && !IsOnWord(word));
+
+		// cmd's `set NAME=0 && %command%` leaves "0 " in the environment: blanks around the word still count
+		for (const wchar_t* word : { L"0 ", L" 0", L"\t0", L"off ", L" off", L"  FALSE\t", L"\t off \t" })
+			CHECK(IsOffWord(word) && !IsOnWord(word));
+
+		for (const wchar_t* word : { L"", L" ", L"\t", L"1", L"on", L"true", L"no", L"disabled", L"of", L"offf", L"o ff",
+			     L"0 0", L"00", L"-0", L"fals", L"\"0\"", L"0\r", L"0\n" })
+			CHECK(!IsOffWord(word));
+
+		// XEFG_TENSOR_CORES_VULKAN_BARRIERS: 1, on and true turn it on
+		for (const wchar_t* word : { L"1", L"on", L"ON", L"On", L"true", L"TRUE", L"tRuE", L" 1", L"1 ", L"\ton\t" })
+			CHECK(IsOnWord(word) && !IsOffWord(word));
+
+		for (const wchar_t* word : { L"", L" ", L"0", L"off", L"yes", L"y", L"enabled", L"11", L"1 1", L"tru", L"truee" })
+			CHECK(!IsOnWord(word));
+
+		// XEFG_TENSOR_CORES_MASK: hexadecimal, a bit per layer of the table of 17, anything else is every layer
+		constexpr uint32_t all = (1u << 17) - 1;
+		using VulkanPolicy::ParseLayerMask;
+
+		CHECK(all == 0x1FFFF);
+		CHECK(ParseLayerMask(L"", all) == all);
+		CHECK(ParseLayerMask(L"   ", all) == all);
+		CHECK(ParseLayerMask(L"1ffff", all) == all);
+		CHECK(ParseLayerMask(L"1FFFF", all) == all);
+		CHECK(ParseLayerMask(L"0x1ffff", all) == all);
+		CHECK(ParseLayerMask(L"0X1FfFf", all) == all);
+		CHECK(ParseLayerMask(L"0", all) == 0); // no layer at all, the route stays installed and launches nothing
+		CHECK(ParseLayerMask(L"0x0", all) == 0);
+		CHECK(ParseLayerMask(L"1", all) == 1);
+		CHECK(ParseLayerMask(L"3", all) == 3);
+		CHECK(ParseLayerMask(L"a", all) == 10);
+		CHECK(ParseLayerMask(L"0x10", all) == 0x10);
+		CHECK(ParseLayerMask(L"00000007", all) == 7);
+		CHECK(ParseLayerMask(L"  0x10\t", all) == 0x10);
+		CHECK(ParseLayerMask(L"\t1000 ", all) == 0x1000);
+		CHECK(ParseLayerMask(L"10000", all) == 0x10000); // the 17th layer is the last
+		CHECK(ParseLayerMask(L"20000", all) == all);     // a bit past the table
+		CHECK(ParseLayerMask(L"ffffffff", all) == all);
+		CHECK(ParseLayerMask(L"123456789", all) == all); // longer than 8 digits, even with leading zeros it is too long
+		CHECK(ParseLayerMask(L"000000001", all) == all);
+		CHECK(ParseLayerMask(L"0x", all) == all);
+		CHECK(ParseLayerMask(L"x1", all) == all);
+		CHECK(ParseLayerMask(L"zz", all) == all);
+		CHECK(ParseLayerMask(L"12 34", all) == all);
+		CHECK(ParseLayerMask(L"-1", all) == all);
+		CHECK(ParseLayerMask(L"+1", all) == all);
+		CHECK(ParseLayerMask(L"1.0", all) == all);
+		CHECK(ParseLayerMask(L"0b11", all) == 0xB11); // b is a hexadecimal digit, not a base prefix
+		CHECK(ParseLayerMask(L"ff", 0x7F) == 0x7F);    // `all` is the table's size, not 17 bits
+		CHECK(ParseLayerMask(L"80", 0x7F) == 0x7F);
+		CHECK(ParseLayerMask(L"7f", 0x7F) == 0x7F);
+		CHECK(ParseLayerMask(L"7e", 0x7F) == 0x7E);
+
+		// which network paths put the ported model's layers on the tensor cores: the CUDA path, and XMX (native) which is
+		// that on a GPU without XeFG's own XMX network, as every Vulkan GPU is. Not XMX Port, not DP4a's own model
+		using VulkanPolicy::UseTensorCores;
+		CHECK(UseTensorCores(true, true, false));   // CUDA
+		CHECK(UseTensorCores(true, false, true));   // XMX (native)
+		CHECK(UseTensorCores(true, true, true));
+		CHECK(!UseTensorCores(true, false, false)); // XMX Port
+		CHECK(!UseTensorCores(false, true, false)); // XeFG's own DP4a model has none of the layers
+		CHECK(!UseTensorCores(false, false, true));
+		CHECK(!UseTensorCores(false, true, true));
+		CHECK(!UseTensorCores(false, false, false));
+
+		// the reasons, the codes of MFG-Unlocker's xvk_tensor.cpp and the ones this dll gives
+		const char* codes[] = { "environment_off", "no_port", "no_fatbin", "unvalidated_v0_combination", "already_attempted",
+			"no_extensions", "device_inputs", "instance_functions", "not_nvidia", "adapter_luid", "compute_capability_unknown",
+			"architecture_unsupported", "texturing_spec_old", "device_functions", "kernel_missing", "module_bytes",
+			"module_create", "module_create_fault", "function_create", "function_create_fault", "exception", "driver_fault" };
+		std::set<std::string> texts;
+
+		for (const char* code : codes)
+		{
+			const auto text = VulkanPolicy::DescribeTensor(code);
+			CHECK(!text.empty() && text != code);
+			CHECK(text.find(' ') != std::string::npos); // a sentence, not a code
+			CHECK(text.front() != ' ' && text.back() != ' ' && text.back() != '.');
+			CHECK(texts.insert(text).second); // every code has its own text
+		}
+
+		CHECK(VulkanPolicy::DescribeTensor("environment_off") == "XEFG_TENSOR_CORES is off in the environment");
+		CHECK(VulkanPolicy::DescribeTensor("not_nvidia") == "the GPU isn't an NVIDIA one");
+		CHECK(VulkanPolicy::DescribeTensor("not_attempted") == "not_attempted"); // no device yet: nothing to say
+		CHECK(VulkanPolicy::DescribeTensor("something_else") == "something_else");
+		CHECK(VulkanPolicy::DescribeTensor("") == "");
+		CHECK(VulkanPolicy::DescribeTensor("dispatch_shape") == "dispatch_shape"); // a layer's, not the route's
+	}
+
+	// ---- the VK_KHR_cooperative_matrix route: when it replaces the layers and what its reasons mean
+	{
+		using VulkanPolicy::UseCoopMatrix;
+		using VulkanPolicy::IsAmdRdna4Device;
+		CHECK(!UseCoopMatrix(true, true, false, false));        // XMX Port stays on pure SPIR-V
+		// AMD RDNA 2 must not use driver-emulated VK_KHR_cooperative_matrix
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73FFu, "AMD Radeon RX 6600"));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT"));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6900 XT"));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT"));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT"));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x8086u, 0xE20Bu, "Intel(R) Arc(TM) B580 Graphics"));
+		CHECK(UseCoopMatrix(true, false, true, false));         // XMX (native)
+		CHECK(UseCoopMatrix(true, false, false, true));         // CUDA fallback on AMD/Intel
+		CHECK(UseCoopMatrix(true, false, false, false, true));  // WMMA model path
+		CHECK(!UseCoopMatrix(true, false, false, false, false));
+		CHECK(!UseCoopMatrix(false, false, false, false, true));// DP4a model ignores WMMA
+		CHECK(!UseCoopMatrix(false, true, false, false));       // DP4a model
+		CHECK(IsAmdRdna4Device(0x1002, 0x7550, "AMD Radeon RX 9070 XT"));
+		CHECK(!IsAmdRdna4Device(0x1002, 0x744C, "AMD Radeon RX 7900 XTX"));
+		CHECK(!IsAmdRdna4Device(0x10DE, 0x7550, "NVIDIA GeForce RTX 5060"));
+
+		const char* coopCodes[] = { "environment_off", "no_port", "already_attempted", "no_extensions", "device_inputs",
+			"instance_functions", "device_functions", "no_int8_tile", "layout_create", "shader_dir_missing", "exception",
+			"driver_fault" };
+		std::set<std::string> coopTexts;
+
+		for (const char* code : coopCodes)
+		{
+			const auto text = VulkanPolicy::DescribeCoopMatrix(code);
+			CHECK(!text.empty() && text != code);
+			CHECK(text.find(' ') != std::string::npos);
+			CHECK(text.front() != ' ' && text.back() != ' ' && text.back() != '.');
+			CHECK(coopTexts.insert(text).second);
+		}
+	}
+
+
+	// ---- recorded-mode Vulkan PresentPacer: burst smoothing, V-Sync FIFO bypass, late-frame no-debt, pause reset
+	{
+		VulkanPolicy::PresentPacer pacer;
+		constexpr uint64_t ms = 1'000'000ull;
+
+		// Before two batches establish cadence, never stall
+		pacer.OnBatchStart(100 * ms, 3);
+		CHECK(pacer.ComputePresentWaitNs(101 * ms, false) == 0);
+
+		// Second batch arrives 20 ms later (50 base FPS, 4x FG -> 200 FPS, target step = 20ms * 0.92 / 4 = 4.60 ms)
+		pacer.OnBatchStart(120 * ms, 3);
+		// G1 arrives on time at 120 ms (19 ms since last present at 101 ms -> no wait)
+		CHECK(pacer.ComputePresentWaitNs(120 * ms, false) == 0);
+		// G2 bursts 0.2 ms later -> should wait ~4.40 ms
+		const uint64_t waitG2 = pacer.ComputePresentWaitNs(120 * ms + 200'000ull, false);
+		CHECK(waitG2 == 4'400'000ull);
+		// G3 bursts 0.2 ms after G2's paced time -> should wait ~4.40 ms
+		const uint64_t waitG3 = pacer.ComputePresentWaitNs(124'600'000ull + 200'000ull, false);
+		CHECK(waitG3 == 4'400'000ull);
+		// Real frame arrives late (10 ms after G3) -> must NOT wait or accumulate debt
+		CHECK(pacer.ComputePresentWaitNs(140 * ms, false) == 0);
+
+		// RDR2 Vulkan regression: steady 50 FPS (20 ms) 3x FG hit by a 36 ms hitch followed by a 10 ms catch-up frame
+		// must NOT inflate emaBatchNs or cascade waits into subsequent batches.
+		VulkanPolicy::PresentPacer rdr2;
+		uint64_t t = 1000 * ms;
+		for (int i = 0; i < 6; ++i)
+		{
+			rdr2.OnBatchStart(t, 2);
+			(void)rdr2.ComputePresentWaitNs(t, false);
+			(void)rdr2.ComputePresentWaitNs(t + 6 * ms, false);
+			(void)rdr2.ComputePresentWaitNs(t + 12 * ms, false);
+			t += 20 * ms;
+		}
+		const uint64_t steadyStep = rdr2.targetStepNs;
+		CHECK(steadyStep == (20 * ms * 92ull) / (3ull * 100ull));
+
+		// Single 36 ms asset-streaming hitch -> drains immediately (0 wait) and preserves steady cadence
+		t += 16 * ms; // total delta = 36 ms
+		rdr2.OnBatchStart(t, 2);
+		CHECK(rdr2.ComputePresentWaitNs(t, false) == 0);
+		CHECK(rdr2.ComputePresentWaitNs(t + 200'000ull, false) == 0);
+		CHECK(rdr2.ComputePresentWaitNs(t + 400'000ull, false) == 0);
+		CHECK(rdr2.targetStepNs == steadyStep);
+
+		// Catch-up frame arrives 10 ms later -> G1 must NOT block behind stale debt, and step stays bounded <= steadyStep
+		t += 10 * ms;
+		rdr2.OnBatchStart(t, 2);
+		CHECK(rdr2.targetStepNs <= steadyStep);
+		CHECK(rdr2.ComputePresentWaitNs(t, false) == 0);
+
+		// V-Sync FIFO active -> always returns 0
+		pacer.OnBatchStart(140 * ms, 3);
+		CHECK(pacer.ComputePresentWaitNs(140 * ms + 100'000ull, true) == 0);
+
+		// Pause disengages pacer immediately
+		pacer.OnPaused();
+		CHECK(pacer.ComputePresentWaitNs(141 * ms, false) == 0);
+
+		// Inactivity beyond 250 ms auto-disengages
+		pacer.OnBatchStart(200 * ms, 1);
+		pacer.OnBatchStart(220 * ms, 1);
+		CHECK(pacer.ComputePresentWaitNs(500 * ms, false) == 0);
+
+		// Adaptive GPU-Bound Burst Release hysteresis (f5low-kit DriverPacing=2 / FlipBurst=1):
+		// Sustained queue pressure for >= 2s engages gpuBoundBurst; smooth cadence for >= 2s releases it.
+		VulkanPolicy::PresentPacer burst{};
+		uint64_t bt = 1'000'000'000ull;
+		for (int i = 0; i < 4; ++i)
+		{
+			burst.OnBatchStart(bt, 2);
+			burst.ComputePresentWaitNs(bt, false);
+			burst.ComputePresentWaitNs(bt + 6 * ms, false);
+			burst.ComputePresentWaitNs(bt + 12 * ms, false);
+			bt += 20 * ms;
+		}
+		CHECK(!burst.gpuBoundBurst);
+
+		// Sustain incomplete batches (queue pressure) for > 2 seconds (110 batches * 20 ms = 2.2 s)
+		for (int i = 0; i < 110; ++i)
+		{
+			burst.OnBatchStart(bt, 2);
+			burst.ComputePresentWaitNs(bt, false); // only 1 of 3 presents completed -> prevIncomplete
+			bt += 20 * ms;
+		}
+		CHECK(burst.gpuBoundBurst);
+		CHECK(burst.ComputePresentWaitNs(bt + 100'000ull, false) == 0);
+
+		// Restore smooth complete batches for > 2 seconds (110 batches * 20 ms = 2.2 s) -> burst releases
+		for (int i = 0; i < 110; ++i)
+		{
+			burst.OnBatchStart(bt, 2);
+			burst.ComputePresentWaitNs(bt, false);
+			burst.ComputePresentWaitNs(bt + 6 * ms, false);
+			burst.ComputePresentWaitNs(bt + 12 * ms, false);
+			bt += 20 * ms;
+		}
+		CHECK(!burst.gpuBoundBurst);
+
+		// RDR2 Vulkan 6x MFG (5 generated + 1 real = 6 frames) pipelined pacing regression:
+		// Render thread starts the next batch while 1 present of the previous batch is still in flight (5/6 done)
+		// and G1 arrives 6 ms after OnBatchStart. Pacer must NOT falsely trip gpuBoundBurst and must space G2..G5 evenly.
+		VulkanPolicy::PresentPacer mfg6{};
+		uint64_t mt = 2'000'000'000ull;
+		for (int i = 0; i < 120; ++i)
+		{
+			mfg6.OnBatchStart(mt, 5);
+			uint64_t p0 = mt + 6 * ms; // G1 arrives 6 ms after render-thread OnBatchStart
+			(void)mfg6.ComputePresentWaitNs(p0, false);
+			uint64_t cur = p0;
+			for (int g = 1; g < 5; ++g) // 5 of 6 presents complete before next OnBatchStart (normal pipelining)
+			{
+				const uint64_t w = mfg6.ComputePresentWaitNs(cur + 200'000ull, false);
+				if (i >= 5)
+					CHECK(w > 2'000'000ull); // must pace smoothly (~3.5-4.3 ms), never burst at 0
+				cur += 200'000ull + w;
+			}
+			mt += 26 * ms; // ~38.5 base FPS -> ~230 FPS at 6x MFG
+		}
+		CHECK(!mfg6.gpuBoundBurst);
+		CHECK(!mfg6.skipBatch);
+
+		// Post-Hitch Median Window Protection: back-to-back hitch spikes must not pollute recentDeltas or inflate emaBatchNs
+		VulkanPolicy::PresentPacer hp{};
+		uint64_t ht = 3'000'000'000ull;
+		for (int i = 0; i < 6; ++i)
+		{
+			hp.OnBatchStart(ht, 2);
+			ht += 16 * ms;
+		}
+		const uint64_t steadyEma = hp.emaBatchNs;
+		// Two consecutive 45 ms hitches (> 130% of 16 ms)
+		hp.OnBatchStart(ht + 29 * ms, 2); ht += 45 * ms;
+		CHECK(hp.skipBatch);
+		hp.OnBatchStart(ht, 2); ht += 45 * ms;
+		CHECK(hp.skipBatch);
+		// Returning to steady 16 ms must stay at steadyEma (not dragged upward by hitch spikes)
+		hp.OnBatchStart(ht, 2); ht += 16 * ms;
+		hp.OnBatchStart(ht, 2); ht += 16 * ms;
+		CHECK(hp.emaBatchNs == steadyEma);
+
+		// Selective X3+ Source Cadence Alternation Smoothing: stays off on steady X3+ and on X2,
+		// engages on persistent short/long alternation at X3+ (<= +4% budget), and relaxes when steady.
+		VulkanPolicy::PresentPacer alt{};
+		uint64_t at = 4'000'000'000ull;
+		for (int i = 0; i < 6; ++i) { alt.OnBatchStart(at, 2); at += 16 * ms; }
+		CHECK(!alt.alternationActive);
+		// Persistent 14 ms / 19 ms alternation (> 15% swing, < 30% hitch threshold)
+		for (int i = 0; i < 8; ++i)
+		{
+			alt.OnBatchStart(at, 2);
+			at += (i % 2 == 0 ? 14 : 19) * ms;
+		}
+		CHECK(alt.alternationActive);
+		const uint64_t maxAllowedStep = ((alt.emaBatchNs * 104ull / 100ull) * 92ull) / (3ull * 100ull);
+		CHECK(alt.targetStepNs <= maxAllowedStep);
+		// Steady frames disengage alternation automatically
+		for (int i = 0; i < 10; ++i) { alt.OnBatchStart(at, 2); at += 16 * ms; }
+		CHECK(!alt.alternationActive);
+		// X2 (count == 1) must never engage alternation smoothing
+		VulkanPolicy::PresentPacer alt2{};
+		uint64_t a2 = 5'000'000'000ull;
+		for (int i = 0; i < 10; ++i) { alt2.OnBatchStart(a2, 1); a2 += (i % 2 == 0 ? 13 : 20) * ms; }
+		CHECK(!alt2.alternationActive);
+	}
+
+	// ---- Vulkan MFG swapchain image count policy (6 -> 8 double-buffered 4x MFG)
+	{
+		using VulkanPolicy::ParseSwapchainBufferTarget;
+		using VulkanPolicy::RecommendSwapchainImageCount;
+
+		CHECK(ParseSwapchainBufferTarget(L"") == 8u);
+		CHECK(ParseSwapchainBufferTarget(L"  ") == 8u);
+		CHECK(ParseSwapchainBufferTarget(L"0") == 0u);
+		CHECK(ParseSwapchainBufferTarget(L"off") == 0u);
+		CHECK(ParseSwapchainBufferTarget(L"FALSE") == 0u);
+		CHECK(ParseSwapchainBufferTarget(L"6") == 6u);
+		CHECK(ParseSwapchainBufferTarget(L"8") == 8u);
+		CHECK(ParseSwapchainBufferTarget(L"10") == 10u);
+		CHECK(ParseSwapchainBufferTarget(L"12") == 12u);
+		CHECK(ParseSwapchainBufferTarget(L"5") == 8u);
+		CHECK(ParseSwapchainBufferTarget(L"16") == 8u);
+		CHECK(ParseSwapchainBufferTarget(L"abc") == 8u);
+
+		// Standard Streamline 6-buffer swapchain boosted to 8 when driver allows (capMax == 0 unbounded or >= 8)
+		CHECK(RecommendSwapchainImageCount(6u, 2u, 0u, 8u) == 8u);
+		CHECK(RecommendSwapchainImageCount(6u, 2u, 8u, 8u) == 8u);
+		CHECK(RecommendSwapchainImageCount(6u, 2u, 16u, 8u) == 8u);
+		// Clamped to driver maxImageCount
+		CHECK(RecommendSwapchainImageCount(6u, 2u, 7u, 8u) == 7u);
+		CHECK(RecommendSwapchainImageCount(6u, 2u, 6u, 8u) == 6u);
+		// Non-MFG game swapchains (< 6 buffers) are never touched
+		CHECK(RecommendSwapchainImageCount(3u, 2u, 8u, 8u) == 3u);
+		CHECK(RecommendSwapchainImageCount(4u, 2u, 8u, 8u) == 4u);
+		// Disabled or already >= target
+		CHECK(RecommendSwapchainImageCount(6u, 2u, 8u, 0u) == 6u);
+		CHECK(RecommendSwapchainImageCount(8u, 2u, 16u, 8u) == 8u);
+		CHECK(RecommendSwapchainImageCount(10u, 2u, 16u, 8u) == 10u);
+	}
+
+	// Sustained FPS drop (120 FPS menu -> 60 FPS gameplay): 1st slow frame drains as hitch,
+	// 2nd consecutive slow frame adapts EMA immediately instead of staying trapped in isHitch.
+	{
+		VulkanPolicy::PresentPacer p{};
+		uint64_t t = 1'000'000'000ull;
+		for (int i = 0; i < 6; ++i)
+		{
+			p.OnBatchStart(t, 3u);
+			for (uint32_t k = 0; k < 4u; ++k)
+				p.ComputePresentWaitNs(t + k * 2'000'000ull, false);
+			t += 8'333'333ull; // 120 FPS
+		}
+		CHECK(p.emaBatchNs >= 8'000'000ull && p.emaBatchNs <= 8'700'000ull);
+		// 1st slow frame (16.67 ms): single hitch -> drains without inflating EMA
+		t += 8'333'333ull; // delta = 16.67 ms
+		p.OnBatchStart(t, 3u);
+		for (uint32_t k = 0; k < 4u; ++k)
+			p.ComputePresentWaitNs(t + k * 2'000'000ull, false);
+		CHECK(p.skipBatch);
+		CHECK(p.emaBatchNs < 10'000'000ull);
+		// 2nd consecutive slow frame (16.67 ms): real regime shift -> adopts 16.67 ms & resumes pacing
+		t += 16'666'667ull;
+		p.OnBatchStart(t, 3u);
+		CHECK(!p.skipBatch);
+		CHECK(p.emaBatchNs >= 16'000'000ull && p.emaBatchNs <= 17'000'000ull);
+	}
+
+	// CameraMotionScale + DX12/Vulkan reset-decision loop regression tests:
+	// 1) Isolated teleport (1000) followed by 100 normal steps (1.0) must NOT poison threshold (stays <= 12.0).
+	// 2) Consistent cm-scale movement (12.0/frame for 100 frames) must bootstrap in 5 frames instead of 100 resets.
+	{
+		auto simulateLoop = [](const float* steps, size_t count, uint32_t& outResets, float& outCutThresh) {
+			XeFgEnabler::CameraMotionScale scale;
+			uint32_t quiet = 0u;
+			outResets = 0u;
+			for (size_t i = 0; i < count; ++i)
+			{
+				bool reset = false;
+				if (quiet > 0u)
+					--quiet;
+				const float dist = steps[i];
+				const float distSq = dist * dist;
+				const float cutSq = scale.CutThresholdSq();
+				const float hardSq = scale.HardTeleportThresholdSq();
+				if (distSq > hardSq || (quiet == 0u && distSq > cutSq))
+				{
+					reset = true;
+					quiet = 4u;
+					++outResets;
+				}
+				scale.ObserveCandidate(dist, reset);
+			}
+			outCutThresh = std::sqrt(scale.CutThresholdSq());
+		};
+
+		float seqJump[101]{};
+		seqJump[0] = 1000.0f;
+		for (size_t i = 1; i < 101; ++i) seqJump[i] = 1.0f;
+		uint32_t resetsJump = 0;
+		float cutJump = 0.0f;
+		simulateLoop(seqJump, 101, resetsJump, cutJump);
+		CHECK(resetsJump == 1u);
+		CHECK(cutJump <= 12.01f);
+
+		float seqCm[100]{};
+		for (size_t i = 0; i < 100; ++i) seqCm[i] = 12.0f;
+		uint32_t resetsCm = 0;
+		float cutCm = 0.0f;
+		simulateLoop(seqCm, 100, resetsCm, cutCm);
+		CHECK(resetsCm == 5u);
+		CHECK(cutCm >= 143.9f && cutCm <= 144.1f);
+	}
+
+	// Stale-present cancellation (NSS-OFG): start with an actively paced batch (skipBatch == false, wait > 0),
+	// then exceed emaBatchNs and prove skipBatch flips false -> true and drains immediately with 0 wait
+	{
+		VulkanPolicy::PresentPacer p;
+		const uint64_t step = 16'000'000ull; // 16 ms base (~62.5 FPS)
+		p.OnBatchStart(step * 1, 3);
+		p.OnBatchStart(step * 2, 3);
+		p.OnBatchStart(step * 3, 3);
+		CHECK(!p.skipBatch);
+		(void)p.ComputePresentWaitNs(step * 3 + 500'000ull, false);
+		const uint64_t normalWait = p.ComputePresentWaitNs(step * 3 + 1'000'000ull, false);
+		CHECK(normalWait > 0);
+		CHECK(!p.skipBatch);
+		const uint64_t staleWait = p.ComputePresentWaitNs(step * 3 + 20'000'000ull, false);
+		CHECK(staleWait == 0);
+		CHECK(p.skipBatch);
+		const uint64_t followWait = p.ComputePresentWaitNs(step * 3 + 20'500'000ull, false);
+		CHECK(followWait == 0);
+	}
+
+	// Intel Arc Battlemage (0x8086) 4 KiB alignment guard for pooled compute buffers in [4 KiB, 64 KiB]
+	{
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0xE20Bu, 4096ull, 64ull) == 4096ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0xE20Bu, 32768ull, 256ull) == 4096ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0xE20Bu, 65536ull, 64ull) == 4096ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0xE20Bu, 65536ull, 65536ull) == 65536ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0xE20Bu, 2048ull, 64ull) == 64ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0xE20Bu, 131072ull, 64ull) == 64ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x1002u, 0xE20Bu, 16384ull, 64ull) == 64ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x10DEu, 0xE20Bu, 16384ull, 64ull) == 64ull);
+		CHECK(VulkanPolicy::SafeBufferAlignment(0x8086u, 0x56A0u, 8192ull, 64ull) == 64ull);
+	}
+
+	// Coarse optical-flow 4K+ recommendation policy
+	{
+		CHECK(VulkanPolicy::ShouldUseCoarseFlow(3840u, 2160u));
+		CHECK(VulkanPolicy::ShouldUseCoarseFlow(5120u, 2160u));
+		CHECK(!VulkanPolicy::ShouldUseCoarseFlow(2560u, 1440u));
+		CHECK(!VulkanPolicy::ShouldUseCoarseFlow(1920u, 1080u));
+	}
+
+	// CameraTurnGuard: sustained same-direction yaw flick suppresses false GhostBuster reset; instant cut still resets
+	{
+		XeFgEnabler::CameraTurnGuard guard;
+		const float f0[3] = { 0.0f, 0.0f, 1.0f };
+		const float f1[3] = { 0.766044f, 0.0f, 0.642788f }; // +50 deg yaw (cos=0.643 < 0.707)
+		const float f2[3] = { 0.984808f, 0.0f, -0.173648f }; // +50 deg more yaw in same direction
+		const bool t1 = guard.ObserveAndCheckSustainedTurn(f1, f0, 0.642788f);
+		CHECK(!t1); // first frame of turn isn't yet a sustained streak
+		const bool t2 = guard.ObserveAndCheckSustainedTurn(f2, f1, 0.642788f);
+		CHECK(t2);  // second consecutive same-axis frame IS a sustained mouse turn
+		// With sustainedTurn=true, 50 deg flick (cos=0.643 >= 0.342) does NOT false-reset GhostBuster:
+		CHECK(!XeFgEnabler::ShouldGhostBusterReset(true, true, true, 0.642788f, 1.0f, 1.0f, true, true, 0.0f, 4.0f, t2));
+		// Instant >70 deg cut (cos=0.20 < 0.342) STILL resets even if sustainedTurn=true:
+		CHECK(XeFgEnabler::ShouldGhostBusterReset(true, true, true, 0.20f, 1.0f, 1.0f, true, true, 0.0f, 4.0f, true));
+		// FOV jump STILL resets even during a sustained turn:
+		CHECK(XeFgEnabler::ShouldGhostBusterReset(true, true, true, 0.642788f, 1.4f, 1.0f, true, true, 0.0f, 4.0f, true));
+		// Camera finiteness & FOV ULP boundary (UniversalScalers-Vulkan temporal lifecycle hardening)
+		const float qnan = std::numeric_limits<float>::quiet_NaN();
+		const float pinf = std::numeric_limits<float>::infinity();
+		CHECK(XeFgEnabler::IsFiniteCameraPose(1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 1.0f));
+		CHECK(!XeFgEnabler::IsFiniteCameraPose(qnan, 2.0f, 3.0f, 0.0f, 0.0f, 1.0f));
+		CHECK(!XeFgEnabler::IsFiniteCameraPose(1.0f, 2.0f, 3.0f, 0.0f, pinf, 1.0f));
+		CHECK(XeFgEnabler::ShouldGhostBusterReset(true, true, true, qnan, 1.0f, 1.0f, true, true, 0.0f, 4.0f, false));
+		CHECK(XeFgEnabler::ShouldGhostBusterReset(true, true, true, 1.0f, 1.0f, 1.0f, true, true, pinf, 4.0f, false));
+		// Nominal +0.25f FOV delta rounded 1 ULP upward must not false-trigger a reset
+		const float fovBase = 1.0f;
+		const float fovExactPlus1Ulp = std::nextafter(fovBase + 0.25f, 2.0f);
+		CHECK(!XeFgEnabler::ShouldGhostBusterReset(true, true, true, 1.0f, fovExactPlus1Ulp, fovBase, true, true, 0.0f, 4.0f, false));
+		CHECK(XeFgEnabler::ShouldGhostBusterReset(true, true, true, 1.0f, fovBase + 0.26f, fovBase, true, true, 0.0f, 4.0f, false));
+		CHECK(!XeFgEnabler::ShouldGhostBusterReset(true, true, true, 1.0f, qnan, fovBase, true, true, 0.0f, 4.0f, false));
+		// Sustained NaN camera coordinates (e.g. 20 frames of cutscene/menu): must reset strictly once, not every 5 frames
+		{
+			bool hasPrevCam = true;
+			uint32_t quietFrames = 0u;
+			uint32_t resetCount = 0u;
+			for (int frame = 0; frame < 20; ++frame)
+			{
+				bool frameReset = false;
+				if (quietFrames > 0u)
+					--quietFrames;
+				XeFgEnabler::HandleNonFiniteCameraPose(true, frameReset, hasPrevCam, quietFrames, 4u);
+				if (frameReset)
+					++resetCount;
+			}
+			CHECK(resetCount == 1u);
+			CHECK(!hasPrevCam);
+		}
+	}
+
+	// HwFlipQueue state helper
+	{
+		CHECK(std::string_view(HwFlipQueue::StateName(HwFlipQueue::State::Enabled)) == "enabled");
+		CHECK(std::string_view(HwFlipQueue::StateName(HwFlipQueue::State::Disabled)) == "disabled");
+		CHECK(std::string_view(HwFlipQueue::StateName(HwFlipQueue::State::Unknown)) == "unknown");
+	}
+
+	// DRED stage attribution (before / inside / after / no_xefg)
+	{
+		using namespace DredAttribution;
+		const auto r0 = Classify(5, 10, nullptr, 0);
+		CHECK(r0.location == Location::NoXefg && !r0.hasXefgSpan);
+
+		const ContextEntry gameOnly[] = {
+			{ 2, L"Game: ShadowPass", nullptr },
+			{ 7, L"Game: PostProcess", nullptr },
+		};
+		const auto r1 = Classify(5, 10, gameOnly, 2);
+		CHECK(r1.location == Location::NoXefg && !r1.hasXefgSpan);
+
+		const ContextEntry entries[] = {
+			{ 1,  L"Game: GBuffer", nullptr },
+			{ 5,  L"dlssg-to-xefg: wmma-batch", nullptr },
+			{ 9,  L"dlssg-to-xefg: execute", nullptr },
+			{ 15, L"Game: PresentUI", nullptr },
+		};
+
+		const auto before = Classify(3, 20, entries, 4);
+		CHECK(before.location == Location::BeforeXefg);
+		CHECK(before.hasXefgSpan && before.xefgBegin == 5 && before.xefgEnd == 14);
+		CHECK(before.activeStageW == nullptr);
+
+		const auto inside1 = Classify(6, 20, entries, 4);
+		CHECK(inside1.location == Location::InsideXefg);
+		CHECK(inside1.activeStageW != nullptr && std::wstring_view(inside1.activeStageW) == L"dlssg-to-xefg: wmma-batch");
+		CHECK(inside1.activeStageIndex == 5);
+
+		const auto inside2 = Classify(14, 20, entries, 4);
+		CHECK(inside2.location == Location::InsideXefg);
+		CHECK(inside2.activeStageW != nullptr && std::wstring_view(inside2.activeStageW) == L"dlssg-to-xefg: execute");
+		CHECK(inside2.activeStageIndex == 9);
+
+		const auto after = Classify(15, 20, entries, 4);
+		CHECK(after.location == Location::AfterXefg);
+		CHECK(after.xefgBegin == 5 && after.xefgEnd == 14);
+
+		const ContextEntry unsorted[] = {
+			{ 12, nullptr, "dlssg-to-xefg: wmma-copy" },
+			{ 4,  nullptr, "" },
+			{ 8,  nullptr, "dlssg-to-xefg: execute-dot4" },
+		};
+		const auto rt = Classify(16, 20, unsorted, 3);
+		CHECK(rt.location == Location::InsideXefg);
+		CHECK(rt.xefgBegin == 8 && rt.xefgEnd == 19);
+		CHECK(rt.activeStageA != nullptr && std::string_view(rt.activeStageA) == "dlssg-to-xefg: wmma-copy");
+		CHECK(std::string_view(LocationName(Location::InsideXefg)) == "inside_xefg");
+	}
+
+	// Vulkan HUD storage image view format resolution (BGRA8 -> RGBA8 zero-copy mutable alias fallback)
+	{
+		using namespace VulkanPolicy;
+		CHECK(ColorStorageViewFormat(Dxgi::R10G10B10A2Unorm, true) == Vk::A2B10G10R10UnormPack32);
+		CHECK(ColorStorageViewFormat(Dxgi::R10G10B10A2Unorm, false) == Vk::A2B10G10R10UnormPack32);
+		CHECK(ColorStorageViewFormat(Dxgi::R8G8B8A8Unorm, true) == Vk::R8G8B8A8Unorm);
+		CHECK(ColorStorageViewFormat(Dxgi::R8G8B8A8Unorm, false) == Vk::R8G8B8A8Unorm);
+		CHECK(ColorStorageViewFormat(Dxgi::B8G8R8A8Unorm, true) == Vk::B8G8R8A8Unorm);
+		CHECK(ColorStorageViewFormat(Dxgi::B8G8R8A8Unorm, false) == Vk::R8G8B8A8Unorm);
+		CHECK(ColorStorageViewFormat(Dxgi::Unknown, false) == Vk::R8G8B8A8Unorm);
+
+		// One-time HDR10 bootstrap reinit (1 -> maxFrames) policy
+		CHECK(NeedsHdrBootstrapReinit(Dxgi::R10G10B10A2Unorm, 5u, false));
+		CHECK(NeedsHdrBootstrapReinit(Dxgi::R10G10B10A2Unorm, 2u, false));
+		CHECK(!NeedsHdrBootstrapReinit(Dxgi::R10G10B10A2Unorm, 1u, false));
+		CHECK(!NeedsHdrBootstrapReinit(Dxgi::R10G10B10A2Unorm, 5u, true));
+		CHECK(!NeedsHdrBootstrapReinit(Dxgi::R8G8B8A8Unorm, 5u, false));
+		CHECK(!NeedsHdrBootstrapReinit(Dxgi::B8G8R8A8Unorm, 5u, false));
+		CHECK(!NeedsHdrBootstrapReinit(Dxgi::R16G16B16A16Float, 5u, false));
+
+		// Opt-in VK_AMD_anti_lag device-create guard (feature bit, single-GPU, game-owned ext/struct)
+		CHECK(CanEnableAmdAntiLag(true, 0x1002u, true, true, 1u, false, false));
+		CHECK(CanEnableAmdAntiLag(true, 0x1002u, true, true, 0u, false, false));
+		CHECK(!CanEnableAmdAntiLag(false, 0x1002u, true, true, 1u, false, false));
+		CHECK(!CanEnableAmdAntiLag(true, 0x10DEu, true, true, 1u, false, false));
+		CHECK(!CanEnableAmdAntiLag(true, 0x1002u, false, true, 1u, false, false));
+		CHECK(!CanEnableAmdAntiLag(true, 0x1002u, true, false, 1u, false, false));
+		CHECK(!CanEnableAmdAntiLag(true, 0x1002u, true, true, 2u, false, false));
+		CHECK(!CanEnableAmdAntiLag(true, 0x1002u, true, true, 1u, true, false));
+		CHECK(!CanEnableAmdAntiLag(true, 0x1002u, true, true, 1u, false, true));
+
+		// Opt-in VK_AMD_anti_lag dispatch policy (OFF by default, AMD only, skips if game already enabled it)
+		CHECK(ShouldDispatchAmdAntiLag(true, 0x1002u, true, false, false));
+		CHECK(!ShouldDispatchAmdAntiLag(false, 0x1002u, true, false, false));
+		CHECK(!ShouldDispatchAmdAntiLag(true, 0x10DEu, true, false, false));
+		CHECK(!ShouldDispatchAmdAntiLag(true, 0x8086u, true, false, false));
+		CHECK(!ShouldDispatchAmdAntiLag(true, 0x1002u, false, false, false));
+		CHECK(!ShouldDispatchAmdAntiLag(true, 0x1002u, true, true, false));
+		CHECK(!ShouldDispatchAmdAntiLag(true, 0x1002u, true, false, true));
+
+		// Anti-Lag swapchain ownership + MFG real-frame gating
+		CHECK(!IsRealFramePresentForAntiLag(false, 0u, 1u)); // unregistered / foreign swapchain: never fire
+		CHECK(!IsRealFramePresentForAntiLag(false, 2u, 3u)); // unregistered swapchain even on real frame: never fire
+		CHECK(IsRealFramePresentForAntiLag(true, 0u, 1u));   // FG paused/off: every present is a real frame
+		CHECK(!IsRealFramePresentForAntiLag(true, 1u, 1u));  // 2x MFG: 1st present is interpolated -> skip
+		CHECK(IsRealFramePresentForAntiLag(true, 1u, 2u));   // 2x MFG: 2nd present is real -> fire
+		CHECK(!IsRealFramePresentForAntiLag(true, 2u, 1u));  // 3x MFG: interp 1 -> skip
+		CHECK(!IsRealFramePresentForAntiLag(true, 2u, 2u));  // 3x MFG: interp 2 -> skip
+		CHECK(IsRealFramePresentForAntiLag(true, 2u, 3u));   // 3x MFG: real frame 3 -> fire once
+		CHECK(!IsRealFramePresentForAntiLag(true, 2u, 4u));  // 3x MFG: extra present before next batch -> skip
+		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 1u));  // 4x MFG: interp 1 -> skip
+		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 3u));  // 4x MFG: interp 3 -> skip
+		CHECK(IsRealFramePresentForAntiLag(true, 3u, 4u));   // 4x MFG: real frame 4 -> fire once
+		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 5u));  // 4x MFG: extra present before next batch -> skip
+
+		// D3D12->Vulkan WMMA context-init failure backoff & ResetContext preservation (FH6 menu toggle storm)
+		CHECK(!CanRetryFailedWmmaContext(1u, 0ull, true));       // same settings, <10s cooldown -> skip
+		CHECK(!CanRetryFailedWmmaContext(1u, 9999ull, true));    // still inside 10s cooldown -> skip
+		CHECK(CanRetryFailedWmmaContext(1u, 10000ull, true));    // cooldown elapsed, attempt < 3 -> retry
+		CHECK(CanRetryFailedWmmaContext(2u, 15000ull, true));    // cooldown elapsed, attempt < 3 -> retry
+		CHECK(!CanRetryFailedWmmaContext(3u, 60000ull, true));   // 3 failures reached -> stop retrying same settings
+		CHECK(CanRetryFailedWmmaContext(3u, 0ull, false));       // settings changed -> retry immediately
+		CHECK(!ShouldResetWmmaFailedState(false));               // menu toggle without live context -> keep backoff
+		CHECK(ShouldResetWmmaFailedState(true));                 // tearing down working context -> reset backoff
+
+		// Standalone SPIR-V override validation (splat_motion_aware*.spv)
+		CHECK(IsValidSpirvBlob(20u, 0x07230203u));
+		CHECK(IsValidSpirvBlob(4096u, 0x07230203u));
+		CHECK(!IsValidSpirvBlob(16u, 0x07230203u));              // truncated header
+		CHECK(!IsValidSpirvBlob(22u, 0x07230203u));              // not 4-byte word aligned
+		CHECK(!IsValidSpirvBlob(20u, 0x43425844u));              // DXBC magic, not SPIR-V
+		CHECK(!IsValidSpirvBlob(2u * 1024u * 1024u, 0x07230203u)); // > 1 MiB rejected
+
+		// Camera near/far normalization for BOTH depthInverted=true and depthInverted=false
+		{
+			float n = 0.15f, f = 10000.0f; bool inv = false;
+			CHECK(!NormalizeCameraPlanes(n, f, inv) && Near(n, 0.15f) && Near(f, 10000.0f) && !inv);
+			float nInf = 0.15f, fInf = 0.0f; bool invInf = true;
+			CHECK(!NormalizeCameraPlanes(nInf, fInf, invInf) && Near(nInf, 0.15f) && Near(fInf, 0.0f) && invInf);
+			float nSwapT = 10000.0f, fSwapT = 0.15f; bool invT = true;
+			CHECK(NormalizeCameraPlanes(nSwapT, fSwapT, invT) && Near(nSwapT, 0.15f) && Near(fSwapT, 10000.0f) && invT);
+			float nSwapF = 10000.0f, fSwapF = 0.15f; bool invF = false;
+			CHECK(NormalizeCameraPlanes(nSwapF, fSwapF, invF) && Near(nSwapF, 0.15f) && Near(fSwapF, 10000.0f) && invF);
+			float nMan = 10000.0f, fMan = 0.15f; bool invMan = false;
+			CHECK(NormalizeCameraPlanes(nMan, fMan, invMan, /*allowPromoteInverted=*/false) && Near(nMan, 0.15f) && Near(fMan, 10000.0f) && !invMan);
+
+			// DepthPolarityLatch: requires 8 consecutive mismatched frames before latching, holds latched value
+			// across menu/loading frames with no valid matrix, resists 1-frame glitches, and yields to manual override.
+			DepthPolarityLatch latch;
+			bool latchedNow = false;
+			for (int i = 0; i < 7; ++i)
+				CHECK(!latch.Resolve(false, true, true, true, &latchedNow) && !latchedNow && !latch.IsLatched());
+			CHECK(latch.Resolve(false, true, true, true, &latchedNow) && latchedNow && latch.IsLatched());
+			// Menu/loading frame (hasInferred == false) holds latched true instead of flipping back to false.
+			CHECK(latch.Resolve(false, true, false, false, &latchedNow) && !latchedNow);
+			// Single opposite-polarity glitch does not unlatch.
+			CHECK(latch.Resolve(false, true, true, false, &latchedNow) && !latchedNow);
+			CHECK(latch.Resolve(false, true, true, true, &latchedNow) && !latchedNow);
+			// Manual override immediately takes effect and clears the latch.
+			CHECK(!latch.Resolve(false, false, true, true, &latchedNow) && !latch.IsLatched());
+			float mRefInv[16], mSwappedT[16], mSwappedF[16];
+			Projection(2.0f, 1.0f, 101.0f, 1.5707964f, true, mRefInv);
+			Projection(2.0f, 101.0f, 1.0f, 1.5707964f, true, mSwappedT);
+			Projection(2.0f, 101.0f, 1.0f, 1.5707964f, false, mSwappedF);
+			CHECK(Near(mRefInv[10], mSwappedT[10], 1e-5f) && Near(mRefInv[14], mSwappedT[14], 1e-4f));
+			CHECK(Near(mRefInv[10], mSwappedF[10], 1e-5f) && Near(mRefInv[14], mSwappedF[14], 1e-4f));
+		}
+
+		// Hardened rolling VRAM drift diagnostic (120-frame warmup, 3 consecutive rising windows, budget-% threshold)
+		{
+			constexpr uint32_t kBudget16G = 16384u; // stepMin = 128 MiB, totalMin = 512 MiB
+			VramDriftTracker t;
+			CHECK(!t.Sample(0u, kBudget16G, 8u).ready);
+			// 15 polls * 8 = 120 warmup frames skipped (startup surge ignored)
+			for (int i = 0; i < 15; ++i)
+				CHECK(!t.Sample(6000u + uint32_t(i * 100), kBudget16G, 8u).ready);
+			// First post-warmup poll captures baseline = 8000 MiB
+			CHECK(!t.Sample(8000u, kBudget16G, 8u).ready);
+			// Window 1: rises +200 MiB (8200) -> logs baseline Info (not Warn: only 1 rising window)
+			VramDriftReport r1{};
+			for (int i = 0; i < 30; ++i)
+				r1 = t.Sample(8200u, kBudget16G, 8u);
+			CHECK(r1.ready && !r1.warn && r1.baselineMiB == 8000u && r1.deltaMiB == 200 && r1.risingStreak == 1u);
+			// Window 2: rises +200 MiB (8400) -> silent (only 2 rising windows)
+			VramDriftReport r2{};
+			for (int i = 0; i < 30; ++i)
+				r2 = t.Sample(8400u, kBudget16G, 8u);
+			CHECK(!r2.ready);
+			// Window 3: rises +200 MiB (8600, total +600 >= 512) -> 3 consecutive rising windows -> WARN
+			VramDriftReport r3{};
+			for (int i = 0; i < 30; ++i)
+				r3 = t.Sample(8600u, kBudget16G, 8u);
+			CHECK(r3.ready && r3.warn && r3.deltaMiB == 600 && r3.risingStreak == 3u);
+			t.Reset();
+			CHECK(t.baselineMiB == 0u && t.warmupFrames == 0u && !t.baselineLogged);
+		}
+
+		// Shared Adaptive VRAM Guard state machine (D3D12 + Vulkan: gradual step-down, dwell, budget-% margins)
+		{
+			constexpr uint64_t kMiB = 1024ull * 1024ull;
+			// 8 GB vs 24 GB margin scaling
+			CHECK(VramGuardState::SafetyMarginBytes(8192ull * kMiB) > 200ull * kMiB);
+			CHECK(VramGuardState::SafetyMarginBytes(24576ull * kMiB) > VramGuardState::SafetyMarginBytes(8192ull * kMiB));
+			CHECK(VramGuardState::ReleaseMarginBytes(24576ull * kMiB) == 1546188226ull); // 6% of 24 GiB
+			CHECK(VramGuardState::ReleaseMarginBytes(32768ull * kMiB) == 1536ull * kMiB); // upper clamp
+
+			VramGuardState g;
+			const uint64_t budget = 16384ull * kMiB;
+			const uint64_t tightUsage = budget - VramGuardState::SafetyMarginBytes(budget) + 16ull * kMiB;
+			const uint64_t comfortUsage = budget - VramGuardState::ReleaseMarginBytes(budget) - 64ull * kMiB;
+			// Requested 3 generated frames (4x): tight steps down 3 -> 2 immediately
+			CHECK(g.Update(tightUsage, budget, 3u, 1000ull) == VramGuardState::Transition::Engaged);
+			CHECK(g.active && g.stepDown == 1u && g.EffectiveCount(3u) == 2u);
+			// Crossing 2 -> 1 requires 2 consecutive tight polls (avoids 112 ms rebuild thrash)
+			CHECK(g.Update(tightUsage, budget, 3u, 2000ull) == VramGuardState::Transition::None);
+			CHECK(g.EffectiveCount(3u) == 2u);
+			CHECK(g.Update(tightUsage, budget, 3u, 3000ull) == VramGuardState::Transition::Engaged);
+			CHECK(g.EffectiveCount(3u) == 1u);
+			// Stepping back up 1 -> 2 requires 10s dwell
+			CHECK(g.Update(comfortUsage, budget, 3u, 4000ull) == VramGuardState::Transition::None);
+			CHECK(g.Update(comfortUsage, budget, 3u, 13000ull) == VramGuardState::Transition::None);
+			CHECK(g.Update(comfortUsage, budget, 3u, 14000ull) == VramGuardState::Transition::Easing);
+			CHECK(g.EffectiveCount(3u) == 2u);
+			// Stepping back up 2 -> 3 requires 3s dwell
+			CHECK(g.Update(comfortUsage, budget, 3u, 15000ull) == VramGuardState::Transition::None);
+			CHECK(g.Update(comfortUsage, budget, 3u, 18000ull) == VramGuardState::Transition::Released);
+			CHECK(!g.active && g.stepDown == 0u && g.EffectiveCount(3u) == 3u);
+			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
+			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms
+			CHECK(WmmaAdaptiveWaitTimeoutNs(4'000u) == 8'000'000ull);    // 250 fps -> 8 ms floor
+			CHECK(WmmaAdaptiveWaitTimeoutNs(16'667u) == 25'000'500ull);  // 60 fps -> 25 ms
+			CHECK(WmmaAdaptiveWaitTimeoutNs(25'000u) == 37'500'000ull);  // 40 fps -> 37.5 ms
+			CHECK(WmmaAdaptiveWaitTimeoutNs(40'000u) == 50'000'000ull);  // 25 fps -> 50 ms cap
+			CHECK(!ShouldReclaimClampedOutputs(false, 100u));
+			CHECK(!ShouldReclaimClampedOutputs(true, 23u));
+			CHECK(ShouldReclaimClampedOutputs(true, 24u));
+
+			// Slow-leak detection (10-window cumulative baseline check + warn cooldown)
+			VramDriftTracker slow;
+			for (int i = 0; i < 15; ++i) slow.Sample(8000u, 16384u, 8u);
+			slow.Sample(8000u, 16384u, 8u); // baseline = 8000 MiB
+			VramDriftReport slowRep{};
+			for (int w = 1; w <= 10; ++w)
+			{
+				for (int i = 0; i < 30; ++i)
+					slowRep = slow.Sample(8000u + uint32_t(w * 60), 16384u, 8u); // +60 MiB/window (<128 fast threshold, +600 total >= 512)
+				if (w < 10) CHECK(!slowRep.warn);
+			}
+			CHECK(slowRep.ready && slowRep.warn && slowRep.deltaMiB == 600 && slowRep.windowIndex == 10u);
+			// Cooldown prevents immediate re-warning on the next 3 windows
+			VramDriftReport cdRep{};
+			for (int w = 1; w <= 3; ++w)
+				for (int i = 0; i < 30; ++i)
+					cdRep = slow.Sample(8600u + uint32_t(w * 200), 16384u, 8u);
+			CHECK(!cdRep.warn);
+
+			// One-time +700 MiB (or +2253 MiB iGPU scene) map load then flat for 100 windows: must NOT warn at all
+			VramDriftTracker mapLoad;
+			for (int i = 0; i < 15; ++i) mapLoad.Sample(8000u, 16384u, 8u);
+			mapLoad.Sample(8000u, 16384u, 8u); // baseline = 8000 MiB
+			int warnCount = 0;
+			for (int w = 1; w <= 100; ++w)
+			{
+				VramDriftReport r{};
+				for (int i = 0; i < 30; ++i)
+					r = mapLoad.Sample(8700u, 16384u, 8u); // jumped +700 once (1 rising window < 3), then flat forever
+				if (r.warn)
+					++warnCount;
+			}
+			CHECK(warnCount == 0);
+
+			// Two-step level/zone load (+1500 MiB at window 1, +750 MiB at window 4, then flat): only 2 rising windows < 3 -> no warning
+			VramDriftTracker twoStepLoad;
+			for (int i = 0; i < 15; ++i) twoStepLoad.Sample(2700u, 16725u, 8u);
+			twoStepLoad.Sample(2700u, 16725u, 8u); // baseline = 2700 MiB
+			int twoStepWarns = 0;
+			for (int w = 1; w <= 20; ++w)
+			{
+				const uint32_t usage = (w < 4) ? 4200u : 4950u;
+				VramDriftReport r{};
+				for (int i = 0; i < 30; ++i)
+					r = twoStepLoad.Sample(usage, 16725u, 8u);
+				if (r.warn)
+					++twoStepWarns;
+			}
+			CHECK(twoStepWarns == 0);
+
+			// Non-consecutive scene-load steps (+200 MiB on windows 2, 5, 8 then flat on 9..10 -> 0 consecutive rising windows):
+			// v17r62: must NOT emit a false "possible VRAM leak" warning with 0 consecutive rising windows.
+			VramDriftTracker intermittentSlow;
+			for (int i = 0; i < 15; ++i) intermittentSlow.Sample(8000u, 16384u, 8u);
+			intermittentSlow.Sample(8000u, 16384u, 8u); // baseline = 8000 MiB
+			VramDriftReport interRep{};
+			uint32_t interUsage = 8000u;
+			for (int w = 1; w <= 10; ++w)
+			{
+				if (w == 2 || w == 5 || w == 8)
+					interUsage += 200u;
+				for (int i = 0; i < 30; ++i)
+					interRep = intermittentSlow.Sample(interUsage, 16384u, 8u);
+				CHECK(!interRep.warn);
+			}
+			CHECK(!interRep.warn && interRep.risingStreak == 0u);
+			intermittentSlow.Reset();
+			CHECK(intermittentSlow.slowRisingWindows == 0u && intermittentSlow.slowRisingStreak == 0u);
+		}
+	}
+
+	// Vulkan ICD direct-bypass policy helpers (v15r8)
+	{
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"amdvlk64.dll"));
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"C:\\Windows\\System32\\DriverStore\\FileRepository\\u0412\\AMDVLK64.DLL"));
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"C:/Windows/System32/nvoglv64.dll"));
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"igvk64.dll"));
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"xe_vk64.dll"));
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"igxelpicd64.dll"));
+		CHECK(VulkanPolicy::IsKnownVulkanIcdName(L"winevulkan.dll"));
+		CHECK(!VulkanPolicy::IsKnownVulkanIcdName(L""));
+		CHECK(!VulkanPolicy::IsKnownVulkanIcdName(L"vulkan-1.dll"));
+		CHECK(!VulkanPolicy::IsKnownVulkanIcdName(L"C:\\Games\\OptiScaler.dll"));
+		CHECK(!VulkanPolicy::IsKnownVulkanIcdName(L"RTSSHooks64.dll"));
+
+		CHECK(!VulkanPolicy::ShouldBypassWmmaDeviceProc(""));
+		CHECK(!VulkanPolicy::ShouldBypassWmmaDeviceProc("vkDestroyDevice"));
+		CHECK(VulkanPolicy::ShouldBypassWmmaDeviceProc("vkQueueSubmit2"));
+		CHECK(VulkanPolicy::ShouldBypassWmmaDeviceProc("vkCreateCommandPool"));
+		CHECK(VulkanPolicy::ShouldBypassWmmaDeviceProc("vkCmdDispatch"));
+
+		// Pure DirectIcdResolver::Init decision tests (v15r9): no layer, wrapping layer, unknown ICD, gdpa wrong module
+		int dummyIcdMod = 0, dummyOtherMod = 0, dummyLoaderFn = 0, dummyLayerFn = 0, dummyGdpaFn = 0;
+		VulkanPolicy::DirectIcdInitProbe validProbe{};
+		validProbe.allowBypass = true;
+		validProbe.loaderProbeFn = &dummyLoaderFn;
+		validProbe.probeModule = &dummyIcdMod;
+		validProbe.probeModulePath = L"C:\\Windows\\System32\\amdvlk64.dll";
+		validProbe.icdGdpaFn = &dummyGdpaFn;
+		validProbe.icdGdpaModule = &dummyIcdMod;
+		validProbe.icdProbeFn = &dummyLoaderFn;
+		CHECK(VulkanPolicy::ShouldEnableDirectIcdBypass(validProbe));
+
+		// Wrapping layer present: loader vkGetImageMemoryRequirements != ICD vkGetImageMemoryRequirements
+		auto layerProbe = validProbe;
+		layerProbe.icdProbeFn = &dummyLayerFn;
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(layerProbe));
+
+		// Unknown ICD DLL name
+		auto unknownIcdProbe = validProbe;
+		unknownIcdProbe.probeModulePath = L"C:\\Program Files\\SomeLayer\\vk_layer_custom.dll";
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(unknownIcdProbe));
+
+		// icdGdpa points outside probeModule (wrong module / hooked gdpa)
+		auto wrongModProbe = validProbe;
+		wrongModProbe.icdGdpaModule = &dummyOtherMod;
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(wrongModProbe));
+
+		// Killswitch disabled and null-pointer guards
+		auto disabledProbe = validProbe;
+		disabledProbe.allowBypass = false;
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(disabledProbe));
+
+		auto nullLoaderProbe = validProbe;
+		nullLoaderProbe.loaderProbeFn = nullptr;
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(nullLoaderProbe));
+
+		auto nullGdpaProbe = validProbe;
+		nullGdpaProbe.icdGdpaFn = nullptr;
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(nullGdpaProbe));
+
+		auto nullIcdProbe = validProbe;
+		nullIcdProbe.icdProbeFn = nullptr;
+		CHECK(!VulkanPolicy::ShouldEnableDirectIcdBypass(nullIcdProbe));
+
+		// Pure DirectIcdResolver::Resolve decision tests
+		int dummyDirectFn = 0;
+		CHECK(VulkanPolicy::ShouldUseDirectIcdProc("vkQueueSubmit2", &dummyLayerFn, &dummyOtherMod, &dummyDirectFn, &dummyIcdMod, &dummyIcdMod));
+		CHECK(!VulkanPolicy::ShouldUseDirectIcdProc("vkQueueSubmit2", &dummyLoaderFn, &dummyIcdMod, &dummyDirectFn, &dummyIcdMod, &dummyIcdMod)); // already direct
+		CHECK(!VulkanPolicy::ShouldUseDirectIcdProc("vkDestroyDevice", &dummyLayerFn, &dummyOtherMod, &dummyDirectFn, &dummyIcdMod, &dummyIcdMod)); // always loader
+		CHECK(!VulkanPolicy::ShouldUseDirectIcdProc("vkQueueSubmit2", &dummyLayerFn, &dummyOtherMod, &dummyDirectFn, &dummyOtherMod, &dummyIcdMod)); // direct outside ICD
+		CHECK(!VulkanPolicy::ShouldUseDirectIcdProc("vkQueueSubmit2", &dummyLayerFn, &dummyOtherMod, nullptr, &dummyIcdMod, &dummyIcdMod)); // null direct
+		CHECK(VulkanPolicy::ShouldUseDirectIcdProc("vkCreateCommandPool", nullptr, nullptr, &dummyDirectFn, &dummyIcdMod, &dummyIcdMod)); // loader null, direct valid
+	}
+
+	// In-game WMMA GPU timestamp benchmark helpers (v15r10)
+	{
+		// Normal delta: 200,000 ticks * 10 ns/tick = 2.0 ms
+		const float ms1 = VulkanPolicy::ComputeGpuTimestampMs(1000000ull, 1200000ull, 64u, 10.0f);
+		CHECK(ms1 > 1.999f && ms1 < 2.001f);
+
+		// 36-bit wrap-around: (end - start) & ((1<<36)-1) = 100,000 ticks * 10 ns = 1.0 ms
+		const uint64_t start36 = (1ull << 36) - 40000ull;
+		const uint64_t end36 = 60000ull;
+		const float msWrap36 = VulkanPolicy::ComputeGpuTimestampMs(start36, end36, 36u, 10.0f);
+		CHECK(msWrap36 > 0.999f && msWrap36 < 1.001f);
+
+		// 64-bit wrap-around: 50,000 ticks * 40 ns = 2.0 ms
+		const float msWrap64 = VulkanPolicy::ComputeGpuTimestampMs(~0ull - 9999ull, 40000ull, 64u, 40.0f);
+		CHECK(msWrap64 > 1.999f && msWrap64 < 2.001f);
+
+		// Invalid inputs / outlier > 1000 ms rejected
+		CHECK(VulkanPolicy::ComputeGpuTimestampMs(0ull, 100ull, 0u, 10.0f) < 0.0f);
+		CHECK(VulkanPolicy::ComputeGpuTimestampMs(0ull, 100ull, 65u, 10.0f) < 0.0f);
+		CHECK(VulkanPolicy::ComputeGpuTimestampMs(0ull, 100ull, 64u, 0.0f) < 0.0f);
+		CHECK(VulkanPolicy::ComputeGpuTimestampMs(0ull, 200000000ull, 64u, 10.0f) < 0.0f); // 2000 ms > 1000 ms
+
+		// GpuBenchWindow: first report at 60 batches, second report at 300 batches
+		VulkanPolicy::GpuBenchWindow win;
+		VulkanPolicy::GpuBenchReport rep{};
+		for (uint32_t i = 1; i <= 59; ++i)
+		{
+			rep = win.Sample(1.5f, 3u);
+			CHECK(!rep.ready);
+		}
+		rep = win.Sample(1.5f, 3u);
+		CHECK(rep.ready);
+		CHECK(rep.batches == 60u);
+		CHECK(rep.genFrames == 3u);
+		CHECK(rep.batchAvgMs > 1.499f && rep.batchAvgMs < 1.501f);
+		CHECK(rep.perGenFrameAvgMs > 0.499f && rep.perGenFrameAvgMs < 0.501f);
+
+		// Invalid samples ignored
+		CHECK(!win.Sample(-1.0f, 3u).ready);
+		CHECK(!win.Sample(1.5f, 0u).ready);
+
+		// Second window requires 300 samples and computes percentiles accurately
+		for (uint32_t i = 1; i <= 299; ++i)
+		{
+			rep = win.Sample(static_cast<float>(i) * 0.01f, 2u);
+			CHECK(!rep.ready);
+		}
+		rep = win.Sample(3.00f, 2u);
+		CHECK(rep.ready);
+		CHECK(rep.batches == 300u);
+		CHECK(rep.batchMinMs > 0.009f && rep.batchMinMs < 0.011f);
+		CHECK(rep.batchMaxMs > 2.999f && rep.batchMaxMs < 3.001f);
+		CHECK(rep.batchP50Ms > 1.49f && rep.batchP50Ms < 1.51f);
+		CHECK(rep.batchP95Ms > 2.84f && rep.batchP95Ms < 2.86f);
+
+		// Live WMMA LDS stride mode selector (v15r12)
+		VulkanPolicy::SetWmmaLdsStrideMode(0);
+		CHECK(VulkanPolicy::GetWmmaLdsStrideMode() == 0);
+		CHECK(VulkanPolicy::WmmaLdsStrideValue(0) == 4);
+		VulkanPolicy::SetWmmaLdsStrideMode(1);
+		CHECK(VulkanPolicy::GetWmmaLdsStrideMode() == 1);
+		CHECK(VulkanPolicy::WmmaLdsStrideValue(1) == 5);
+		VulkanPolicy::SetWmmaLdsStrideMode(99); // clamps to default 0
+		CHECK(VulkanPolicy::GetWmmaLdsStrideMode() == 0);
+		CHECK(VulkanPolicy::WmmaLdsStrideValue(99) == 4);
+
+		// Actual executed per-batch stride classification (v15r14)
+		CHECK(VulkanPolicy::ClassifyBatchStride(0u, 0u) == VulkanPolicy::BatchStrideKind::None);
+		CHECK(VulkanPolicy::ClassifyBatchStride(17u, 0u) == VulkanPolicy::BatchStrideKind::Stride4);
+		CHECK(VulkanPolicy::ClassifyBatchStride(0u, 17u) == VulkanPolicy::BatchStrideKind::Stride5);
+		CHECK(VulkanPolicy::ClassifyBatchStride(10u, 7u) == VulkanPolicy::BatchStrideKind::Mixed);
+		CHECK(std::string(VulkanPolicy::BatchStrideTag(VulkanPolicy::BatchStrideKind::None)) == "none");
+		CHECK(std::string(VulkanPolicy::BatchStrideTag(VulkanPolicy::BatchStrideKind::Stride4)) == "4");
+		CHECK(std::string(VulkanPolicy::BatchStrideTag(VulkanPolicy::BatchStrideKind::Stride5)) == "5");
+		CHECK(std::string(VulkanPolicy::BatchStrideTag(VulkanPolicy::BatchStrideKind::Mixed)) == "mixed");
+		CHECK(VulkanPolicy::ClassifyBatchStride(16u, 0u, 1u) == VulkanPolicy::BatchStrideKind::Fallback);
+		CHECK(VulkanPolicy::ClassifyBatchStride(0u, 16u, 1u) == VulkanPolicy::BatchStrideKind::Fallback);
+		CHECK(VulkanPolicy::ClassifyBatchStride(8u, 8u, 1u) == VulkanPolicy::BatchStrideKind::Fallback);
+		CHECK(std::string(VulkanPolicy::BatchStrideTag(VulkanPolicy::BatchStrideKind::Fallback)) == "fallback");
+
+		// Unified AMD architecture classifier shared by D3D12 (wmma_route.cpp) and Vulkan (xvk_coopmat.cpp) (v15r16)
+		using VulkanPolicy::AmdArch;
+		using VulkanPolicy::ClassifyAmdArch;
+		// RDNA 4 discrete
+		CHECK(ClassifyAmdArch(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT") == AmdArch::Rdna4);
+		CHECK(ClassifyAmdArch(0x1002u, 0x7590u, "AMD Radeon RX 9060 XT") == AmdArch::Rdna4);
+		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Radeon AI PRO R9700") == AmdArch::Rdna4);
+		// RDNA 3 / 3.5 discrete & APUs (ROG Ally / Legion Go 780M, Strix Point 890M, Strix Halo 8060S, Krackan 860M)
+		CHECK(ClassifyAmdArch(0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x15BFu, "AMD Radeon 780M Graphics") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x15C8u, "AMD Radeon 760M Graphics") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x150Eu, "AMD Radeon 890M Graphics") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x1586u, "AMD Radeon 8060S Graphics") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x1114u, "AMD Radeon 860M Graphics") == AmdArch::Rdna3);
+		// RADV uppercase device strings (case-insensitive matching)
+		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Radeon Graphics (RADV GFX1103_R1)") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Radeon PRO W7900") == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Custom GPU 0932 (RADV VANGOGH)") == AmdArch::Rdna2);
+		// Legacy GCN 1 HD 7900 / HD 7700 must NOT misclassify as RDNA 3
+		CHECK(ClassifyAmdArch(0x1002u, 0x6798u, "AMD Radeon HD 7900 Series") == AmdArch::Unknown);
+		CHECK(ClassifyAmdArch(0x1002u, 0x683Du, "AMD Radeon HD 7700 Series") == AmdArch::Unknown);
+		// Capability fallback: unrecognized AMD device with int8 16x16x16 Wave32 coopmat is at least RDNA 3
+		CHECK(ClassifyAmdArch(0x1002u, 0x1999u, "Future AMD APU", true) == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x1999u, "Future AMD APU", false) == AmdArch::Unknown);
+		// RDNA 2 discrete (incl. Navi 24 RX 6500 XT / 6400 0x743F) & APUs (Steam Deck LCD 0x163F & OLED Sephiroth 0x1435)
+		CHECK(ClassifyAmdArch(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT") == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x73A5u, "AMD Radeon RX 6950 XT (RADV NAVI21)", false) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x73A5u, "AMD Radeon RX 6950 XT (RADV NAVI21)", true) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT (RADV NAVI22)", true) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x743Fu, "AMD Radeon RX 6500 XT", false) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x743Fu, "AMD Radeon RX 6500 XT", true) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x7422u, "AMD Radeon RX 6500M") == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x163Fu, "AMD Custom GPU 0405", true) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x1435u, "AMD Custom GPU 0405", true) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x1681u, "AMD Radeon 680M Graphics", true) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX (RADV NAVI31)", true) == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT (RADV NAVI48)", true) == AmdArch::Rdna4);
+		// Wide-string overload parity for D3D12 DXGI adapter descriptions
+		CHECK(ClassifyAmdArch(0x1002u, 0x15BFu, std::wstring_view(L"AMD Radeon 780M Graphics")) == AmdArch::Rdna3);
+		CHECK(ClassifyAmdArch(0x1002u, 0x743Fu, std::wstring_view(L"AMD Radeon RX 6500 XT")) == AmdArch::Rdna2);
+		CHECK(ClassifyAmdArch(0x1002u, 0x1435u, std::wstring_view(L"AMD Custom GPU 0405")) == AmdArch::Rdna2);
+		// Non-AMD vendors always return Unknown even if coopmat flag is set
+		CHECK(ClassifyAmdArch(0x10DEu, 0x2684u, "NVIDIA GeForce RTX 4090", true) == AmdArch::Unknown);
+		CHECK(ClassifyAmdArch(0x8086u, 0xE20Bu, "Intel Arc B580", true) == AmdArch::Unknown);
+	}
+
+	{
+		using VulkanPolicy::ClassifyDotProductTier;
+		using VulkanPolicy::DotProductCaps;
+		using VulkanPolicy::DotProductTier;
+		using VulkanPolicy::DotProductTierName;
+		CHECK(ClassifyDotProductTier({ false, true, true }) == DotProductTier::Unsupported);
+		CHECK(ClassifyDotProductTier({ true, false, false }) == DotProductTier::Emulated);
+		// RDNA 2 / Navi2 pattern: DotProductInput4x8BitPacked accelerated without native s8
+		CHECK(ClassifyDotProductTier({ true, false, true }) == DotProductTier::Packed4x8);
+		CHECK(ClassifyDotProductTier({ true, true, false }) == DotProductTier::Signed8Only);
+		CHECK(std::strcmp(DotProductTierName(DotProductTier::Signed8Only), "signed8") == 0);
+		CHECK(ClassifyDotProductTier({ true, true, true }) == DotProductTier::Native8BitAndPacked);
+		CHECK(std::strcmp(DotProductTierName(DotProductTier::Unsupported), "unsupported") == 0);
+		CHECK(std::strcmp(DotProductTierName(DotProductTier::Emulated), "emulated") == 0);
+		CHECK(std::strcmp(DotProductTierName(DotProductTier::Packed4x8), "packed4x8") == 0);
+		CHECK(std::strcmp(DotProductTierName(DotProductTier::Native8BitAndPacked), "native8+packed4x8") == 0);
+	}
+
+	// ---- per-layer cooperative-matrix timing window (XEFG_COOP_MATRIX_LAYER_BENCH)
+	{
+		using VulkanPolicy::CoopLayerBenchWindow;
+		CoopLayerBenchWindow w;
+		// Layer 3 runs twice per batch at 0.5 ms, layer 10 once at 0.25 ms, layer 15 once at 1.0 ms
+		for (uint32_t b = 0; b + 1u < CoopLayerBenchWindow::kReportBatches; ++b)
+		{
+			w.AddLaunch(3, 0.5f);
+			w.AddLaunch(3, 0.5f);
+			w.AddLaunch(10, 0.25f);
+			w.AddLaunch(15, 1.0f);
+			CHECK(!w.EndBatch(3, b == 0 ? 2u : 0u).ready);
+		}
+		w.AddLaunch(3, 0.5f);
+		w.AddLaunch(3, 0.5f);
+		w.AddLaunch(10, 0.25f);
+		w.AddLaunch(15, 1.0f);
+		// Ignored: layer 0, layer past the table, negative or absurd times
+		w.AddLaunch(0, 1.0f);
+		w.AddLaunch(18, 1.0f);
+		w.AddLaunch(5, -1.0f);
+		w.AddLaunch(5, 5000.0f);
+		w.AddLaunch(5, std::numeric_limits<float>::quiet_NaN());
+		const auto rep = w.EndBatch(3, 0u);
+		CHECK(rep.ready);
+		CHECK(rep.batches == CoopLayerBenchWindow::kReportBatches);
+		CHECK(rep.genFrames == 3u);
+		CHECK(rep.entryCount == 3u);
+		CHECK(std::fabs(rep.timedMsPerBatch - 2.25f) < 1e-4f);
+		CHECK(std::fabs(rep.droppedPerBatch - 2.0f / CoopLayerBenchWindow::kReportBatches) < 1e-6f);
+		// Sorted by ms per batch, largest first: layer 3 (1.0 ms, 2 launches) ties layer 15 (1.0 ms, 1 launch); stable
+		// order keeps the lower id first
+		CHECK(rep.entries[0].layer == 3u && std::fabs(rep.entries[0].msPerBatch - 1.0f) < 1e-4f);
+		CHECK(std::fabs(rep.entries[0].launchesPerBatch - 2.0f) < 1e-4f);
+		CHECK(rep.entries[1].layer == 15u && std::fabs(rep.entries[1].launchesPerBatch - 1.0f) < 1e-4f);
+		CHECK(rep.entries[2].layer == 10u && std::fabs(rep.entries[2].msPerBatch - 0.25f) < 1e-4f);
+		CHECK(std::fabs(rep.entries[0].sharePercent - 100.0f / 2.25f) < 1e-2f);
+		CHECK(std::fabs(rep.entries[0].sharePercent + rep.entries[1].sharePercent + rep.entries[2].sharePercent - 100.0f) < 1e-2f);
+		// The window starts over
+		CHECK(w.batches == 0u && w.launches[2] == 0u && w.dropped == 0u);
+		w.AddLaunch(7, 0.1f);
+		CHECK(!w.EndBatch(2, 0u).ready);
+		w.Reset();
+		CHECK(w.batches == 0u && w.launches[6] == 0u);
+		// A window with nothing timed still reports, empty
+		CoopLayerBenchWindow empty;
+		CoopLayerBenchWindow::Report last{};
+		for (uint32_t b = 0; b < CoopLayerBenchWindow::kReportBatches; ++b)
+			last = empty.EndBatch(0u, 1u);
+		CHECK(last.ready && last.entryCount == 0u && last.timedMsPerBatch == 0.0f && std::fabs(last.droppedPerBatch - 1.0f) < 1e-6f);
+	}
+
+	// ---- RDNA 4 default graphics queue, tri-state XEFG_D3D12_VULKAN_WMMA_GFX_QUEUE, and safe fallback
+	{
+		using VulkanPolicy::AmdArch;
+		using VulkanPolicy::ParseWmmaQueuePreference;
+		using VulkanPolicy::SelectWmmaQueueFamily;
+		using VulkanPolicy::ShouldPreferWmmaGraphicsQueue;
+		using VulkanPolicy::WmmaQueuePreference;
+
+		CHECK(ParseWmmaQueuePreference(L"") == WmmaQueuePreference::Auto);
+		CHECK(ParseWmmaQueuePreference(L"  auto  ") == WmmaQueuePreference::Auto);
+		CHECK(ParseWmmaQueuePreference(L"1") == WmmaQueuePreference::ForceGraphics);
+		CHECK(ParseWmmaQueuePreference(L" true ") == WmmaQueuePreference::ForceGraphics);
+		CHECK(ParseWmmaQueuePreference(L"ON") == WmmaQueuePreference::ForceGraphics);
+		CHECK(ParseWmmaQueuePreference(L"0") == WmmaQueuePreference::ForceCompute);
+		CHECK(ParseWmmaQueuePreference(L" off ") == WmmaQueuePreference::ForceCompute);
+		CHECK(ParseWmmaQueuePreference(L"FALSE") == WmmaQueuePreference::ForceCompute);
+
+		// Auto defaults to graphics queue only on RDNA 4 (gfx12); RDNA 3 / RDNA 2 / non-AMD stay on async compute
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna4));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna3));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna2));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Unknown));
+
+		// Bidirectional env override
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceCompute, AmdArch::Rdna4));
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceGraphics, AmdArch::Rdna3));
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceGraphics, AmdArch::Unknown));
+
+		constexpr uint32_t kGfx = 0x1u;
+		constexpr uint32_t kCmp = 0x2u;
+		constexpr uint32_t kXfer = 0x4u;
+
+		// Typical AMD queue layout: family 0 = GFX|CMP|XFER, family 1 = CMP|XFER, family 2 = XFER
+		const uint32_t amdFams[] = { kGfx | kCmp | kXfer, kCmp | kXfer, kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(amdFams, 3u, /*preferGraphics=*/true);
+			CHECK(c.family == 0u && c.hasGraphics && !c.fellBackFromPreferred);
+		}
+		{
+			const auto c = SelectWmmaQueueFamily(amdFams, 3u, /*preferGraphics=*/false);
+			CHECK(c.family == 1u && !c.hasGraphics && !c.fellBackFromPreferred);
+		}
+
+		// Fallback when family 0 has GRAPHICS only (no COMPUTE): falls back to family 1 with fellBackFromPreferred=true
+		const uint32_t gfxNoCompute[] = { kGfx | kXfer, kCmp | kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(gfxNoCompute, 2u, /*preferGraphics=*/true);
+			CHECK(c.family == 1u && !c.hasGraphics && c.fellBackFromPreferred);
+		}
+
+		// Fallback when no dedicated async compute family exists: async preference falls back to family 0
+		const uint32_t gfxOnly[] = { kGfx | kCmp | kXfer, kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(gfxOnly, 2u, /*preferGraphics=*/false);
+			CHECK(c.family == 0u && c.hasGraphics && c.fellBackFromPreferred);
+		}
+
+		// Cooperative matrix compute stage unsupported or no eligible family -> UINT32_MAX
+		{
+			const auto c = SelectWmmaQueueFamily(amdFams, 3u, /*preferGraphics=*/true, /*coopMatComputeSupported=*/false);
+			CHECK(c.family == UINT32_MAX);
+		}
+		const uint32_t xferOnly[] = { kXfer };
+		{
+			const auto c = SelectWmmaQueueFamily(xferOnly, 1u, /*preferGraphics=*/true);
+			CHECK(c.family == UINT32_MAX);
+		}
+	}
+
+	// ---- CadenceDiagnostics periodic log window
+	{
+		CadenceDiagnostics::Tracker tr;
+		CadenceDiagnostics::LogReport rep{};
+		uint64_t t = 1'000'000'000ull; // 1s
+		CHECK(!tr.Observe(t, 0, &rep) && !rep.ready);
+		// 60 frames at 12.0 ms total with 2.0 ms downstream wait -> 10.0 ms base (100.0 FPS)
+		for (uint32_t i = 0; i < CadenceDiagnostics::Tracker::kFirstLogWindowFrames; ++i)
+		{
+			t += 12'000'000ull;
+			tr.Observe(t, 2'000'000ull, &rep);
+			if (i + 1u < CadenceDiagnostics::Tracker::kFirstLogWindowFrames)
+				CHECK(!rep.ready);
+		}
+		CHECK(rep.ready);
+		CHECK(rep.frames == CadenceDiagnostics::Tracker::kFirstLogWindowFrames);
+		CHECK(std::fabs(rep.baseMs - 10.0f) < 1e-3f);
+		CHECK(std::fabs(rep.fps - 100.0f) < 1e-1f);
+		CHECK(std::fabs(rep.waitAvgMs - 2.0f) < 1e-3f);
+		CHECK(rep.reanchors == 0u);
+
+		// Interruption (>= 500 ms) re-anchors without polluting the next 300-frame window
+		t += 600'000'000ull;
+		CHECK(tr.Observe(t, 0, &rep) && !rep.ready);
+		for (uint32_t i = 0; i < CadenceDiagnostics::Tracker::kLogWindowFrames; ++i)
+		{
+			t += 16'000'000ull; // 16 ms base (62.5 FPS)
+			tr.Observe(t, 0, &rep);
+			if (i + 1u < CadenceDiagnostics::Tracker::kLogWindowFrames)
+				CHECK(!rep.ready);
+		}
+		CHECK(rep.ready);
+		CHECK(rep.frames == CadenceDiagnostics::Tracker::kLogWindowFrames);
+		CHECK(std::fabs(rep.baseMs - 16.0f) < 1e-3f);
+		CHECK(std::fabs(rep.fps - 62.5f) < 1e-1f);
+		CHECK(rep.reanchors == 1u);
+	}
+
+	// ---- Lazy D3D12 MfgPort install guard (do not patch libxess_fg.dll on Intel native XMX or Fallback DP4a)
+	{
+		using VulkanPolicy::NeedsD3D12PortInstall;
+		// 0=XmxPort, 1=Cuda, 2=Fallback, 3=XmxNative, 4=Wmma
+		CHECK(!NeedsD3D12PortInstall(3, /*xmxReady=*/true));   // Intel Arc XMX (native): keep stock libxess_fg.dll untouched
+		CHECK(NeedsD3D12PortInstall(3, /*xmxReady=*/false));   // Non-Intel with saved XMX (native): needs port for fallback
+		CHECK(!NeedsD3D12PortInstall(2, /*xmxReady=*/true));   // Fallback (DP4a) on Intel: no port patch needed
+		CHECK(!NeedsD3D12PortInstall(2, /*xmxReady=*/false));  // Fallback (DP4a) on AMD/NVIDIA: no port patch needed
+		CHECK(NeedsD3D12PortInstall(0, /*xmxReady=*/true));    // Explicit XMX Port on Intel: install port
+		CHECK(NeedsD3D12PortInstall(1, /*xmxReady=*/false));   // CUDA: install port
+		CHECK(NeedsD3D12PortInstall(4, /*xmxReady=*/false));   // WMMA: install port
+	}
+
+	// ---- UI + env precedence for WMMA queue mode & per-layer benchmark toggle
+	{
+		using VulkanPolicy::ResolveCoopLayerBench;
+		using VulkanPolicy::ResolveWmmaQueuePreference;
+		using VulkanPolicy::WmmaQueuePreference;
+
+		// Unset env delegates to UI mode (0=Auto, 1=Compute, 2=Graphics, out-of-range=Auto)
+		CHECK(ResolveWmmaQueuePreference(L"", 0) == WmmaQueuePreference::Auto);
+		CHECK(ResolveWmmaQueuePreference(L"", 1) == WmmaQueuePreference::ForceCompute);
+		CHECK(ResolveWmmaQueuePreference(L"", 2) == WmmaQueuePreference::ForceGraphics);
+		CHECK(ResolveWmmaQueuePreference(L"", 99) == WmmaQueuePreference::Auto);
+		CHECK(ResolveWmmaQueuePreference(L"", -1) == WmmaQueuePreference::Auto);
+		// Explicit env overrides UI mode in both directions
+		CHECK(ResolveWmmaQueuePreference(L"1", 1) == WmmaQueuePreference::ForceGraphics);
+		CHECK(ResolveWmmaQueuePreference(L"0", 2) == WmmaQueuePreference::ForceCompute);
+		CHECK(ResolveWmmaQueuePreference(L"on", 0) == WmmaQueuePreference::ForceGraphics);
+		CHECK(ResolveWmmaQueuePreference(L"off", 0) == WmmaQueuePreference::ForceCompute);
+
+		// Per-layer benchmark: unset env uses UI toggle; explicit env overrides UI
+		CHECK(!ResolveCoopLayerBench(L"", false));
+		CHECK(ResolveCoopLayerBench(L"", true));
+		CHECK(ResolveCoopLayerBench(L"1", false));
+		CHECK(ResolveCoopLayerBench(L"true", false));
+		CHECK(!ResolveCoopLayerBench(L"0", true));
+		CHECK(!ResolveCoopLayerBench(L"off", true));
+	}
+
+	// ---- RDNA 3 (Gfx11Reg) reg/sAcc A/B mode & per-layer CoopMatLayerWantsReg + crash filter re-arm policy
+	{
+		using VulkanPolicy::CoopMatLayerWantsReg;
+		using VulkanPolicy::Rdna3RegMode;
+		using VulkanPolicy::Rdna3RegModeName;
+		using VulkanPolicy::ResolveRdna3RegMode;
+		using VulkanPolicy::ShouldReinstallCrashFilter;
+
+		// Default / ini / env precedence for RDNA 3 reg mode
+		CHECK(ResolveRdna3RegMode(L"", 0, true) == Rdna3RegMode::AllReg);
+		CHECK(ResolveRdna3RegMode(L"", 1, true) == Rdna3RegMode::SAcc4);
+		CHECK(ResolveRdna3RegMode(L"", 2, true) == Rdna3RegMode::SAcc7);
+		CHECK(ResolveRdna3RegMode(L"", 3, true) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"", 99, true) == Rdna3RegMode::AllReg);
+		CHECK(ResolveRdna3RegMode(L"", -1, true) == Rdna3RegMode::AllReg);
+		// allowRegOnly=false (XEFG_COOP_MATRIX_RADV_REG=0) always forces AllSAcc
+		CHECK(ResolveRdna3RegMode(L"all_reg", 0, false) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"sacc4", 1, false) == Rdna3RegMode::AllSAcc);
+		// Env overrides ini mode (case-insensitive + trimmed)
+		CHECK(ResolveRdna3RegMode(L" sacc4 ", 0, true) == Rdna3RegMode::SAcc4);
+		CHECK(ResolveRdna3RegMode(L"SACC7", 0, true) == Rdna3RegMode::SAcc7);
+		CHECK(ResolveRdna3RegMode(L"all_reg", 2, true) == Rdna3RegMode::AllReg);
+		CHECK(ResolveRdna3RegMode(L"all_sacc", 0, true) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"off", 1, true) == Rdna3RegMode::AllSAcc);
+		CHECK(ResolveRdna3RegMode(L"invalid", 2, true) == Rdna3RegMode::SAcc7);
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::AllReg)) == "all_reg");
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::SAcc4)) == "sacc4");
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::SAcc7)) == "sacc7");
+		CHECK(std::string(Rdna3RegModeName(Rdna3RegMode::AllSAcc)) == "all_sacc");
+
+		// Verify all 17 layers across AllReg, SAcc4, SAcc7, AllSAcc, and Gfx12Reg
+		for (size_t i = 0; i < 17u; ++i)
+		{
+			const bool isFlow = (i >= 11u);
+			CHECK(!CoopMatLayerWantsReg(false, true, false, i, isFlow, Rdna3RegMode::AllReg));
+			CHECK(CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::AllReg));
+			CHECK(!CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::AllSAcc));
+
+			const bool isSAcc4 = (i == 5u || i == 6u || i == 8u || i == 10u);
+			CHECK(CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::SAcc4) == !isSAcc4);
+
+			const bool isSAcc7 = isSAcc4 || (i == 4u || i == 9u || i == 14u);
+			CHECK(CoopMatLayerWantsReg(true, true, false, i, isFlow, Rdna3RegMode::SAcc7) == !isSAcc7);
+
+			const bool expectedGfx12 = isFlow || (i == 0u || i == 1u || i == 2u || i == 3u || i == 5u);
+			CHECK(CoopMatLayerWantsReg(true, false, true, i, isFlow, Rdna3RegMode::AllReg) == expectedGfx12);
+		}
+
+		// Crash filter re-arm policy: active when logging OR minidump is enabled; off only when both are disabled
+		CHECK(!ShouldReinstallCrashFilter(false, false));
+		CHECK(ShouldReinstallCrashFilter(true, false));
+		CHECK(ShouldReinstallCrashFilter(false, true));
+		CHECK(ShouldReinstallCrashFilter(true, true));
+	}
+
+	// ClampSharedDepthMotionSize: small rounding mismatch clamped; large mismatch (e.g. half-res MV) left untouched
+	{
+		using R = XeFgEnabler::DepthMotionClampResult;
+		uint32_t dw = 1488u, dh = 836u, mw = 1485u, mh = 836u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dw, dh, mw, mh) == R::Clamped);
+		CHECK(dw == 1485u && dh == 836u && mw == 1485u && mh == 836u);
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dw, dh, mw, mh) == R::Unchanged);
+		// 1% tolerance on 4K (30 px <= 38 px) still clamps cleanly.
+		uint32_t dw4 = 3840u, dh4 = 2160u, mw4 = 3810u, mh4 = 2160u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dw4, dh4, mw4, mh4) == R::Clamped);
+		CHECK(dw4 == 3810u && mw4 == 3810u);
+		// Half-res MV (1280x720 vs 2560x1440) exceeds tolerance -> LargeMismatch, dimensions untouched.
+		uint32_t dwHalf = 2560u, dhHalf = 1440u, mwHalf = 1280u, mhHalf = 720u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(dwHalf, dhHalf, mwHalf, mhHalf) == R::LargeMismatch);
+		CHECK(dwHalf == 2560u && dhHalf == 1440u && mwHalf == 1280u && mhHalf == 720u);
+		// Zero extents are ignored safely.
+		uint32_t zw = 0u, zh = 836u, zmw = 1485u, zmh = 836u;
+		CHECK(XeFgEnabler::ClampSharedDepthMotionSize(zw, zh, zmw, zmh) == R::Unchanged);
+		CHECK(zw == 0u && zmw == 1485u);
+	}
+
+	// RDNA 4 default graphics queue 0 is scoped to Windows driver (Linux/Proton RADV stays async compute on Auto)
+	{
+		using namespace VulkanPolicy;
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna4, false));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::Auto, AmdArch::Rdna4, true));
+		CHECK(ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceGraphics, AmdArch::Rdna4, true));
+		CHECK(!ShouldPreferWmmaGraphicsQueue(WmmaQueuePreference::ForceCompute, AmdArch::Rdna4, false));
+	}
+
+	// ResolveQueueHookOriginal: exact vtable match vs overlay-cloned vtable fallback to entries[0].original
+	{
+		using namespace VulkanPolicy;
+		struct FakeEntry { void** vtable = nullptr; int (*original)(int) = nullptr; };
+		auto fn0 = +[](int x) { return x + 1; };
+		auto fn1 = +[](int x) { return x + 2; };
+		void* vt0[2]{};
+		void* vt1[2]{};
+		void* vtOverlay[2]{};
+		FakeEntry entries[2] = { { vt0, fn0 }, { vt1, fn1 } };
+
+		auto r0 = ResolveQueueHookOriginal(entries, 2, vt0);
+		CHECK(r0.fn == fn0 && !r0.usedFallback);
+		auto r1 = ResolveQueueHookOriginal(entries, 2, vt1);
+		CHECK(r1.fn == fn1 && !r1.usedFallback);
+		// Unrecognized vtable (e.g. ReShade/overlay cloned hook pointer) falls back to entries[0].original.
+		auto rFb = ResolveQueueHookOriginal(entries, 2, vtOverlay);
+		CHECK(rFb.fn == fn0 && rFb.usedFallback);
+		// Empty table returns nullptr cleanly.
+		auto rEmpty = ResolveQueueHookOriginal(entries, 0, vtOverlay);
+		CHECK(rEmpty.fn == nullptr && !rEmpty.usedFallback);
+	}
+
+	// 4-slot Vulkan HUD readback ring: polls oldest slot (about to be overwritten), never the just-written slot
+	{
+		using namespace VulkanPolicy;
+		CHECK(!CanPollVkHudReadback(0u));
+		CHECK(!CanPollVkHudReadback(3u));
+		CHECK(CanPollVkHudReadback(4u));
+		for (uint64_t f = 4u; f <= 20u; ++f)
+		{
+			const uint32_t pollSlot = VkHudReadbackPollSlot(f);
+			const uint32_t lastWrittenSlot = VkHudReadbackWriteSlot(f);
+			const uint32_t nextWriteSlot = VkHudReadbackWriteSlot(f + 1u);
+			CHECK(pollSlot == nextWriteSlot);
+			CHECK(pollSlot != lastWrittenSlot);
+		}
+	}
+
+	// ShouldEnableWmmaGpuBench: OFF by default; opt-in via env=1, WMMA GPU bench menu toggle, GPU Profiler, or Per-layer AI timing
+	{
+		using namespace VulkanPolicy;
+		CHECK(!ShouldEnableWmmaGpuBench(L"", false, false, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", true, false, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, true, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"1", false, false, L"", false));
+		CHECK(!ShouldEnableWmmaGpuBench(L"0", true, true, L"", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, false, L"1", false));
+		CHECK(ShouldEnableWmmaGpuBench(L"", false, false, L"", true));
+	}
+
+	
+	// xvk_device epoch target, monotonic host timeline signal, and ForgetWaits barrier
+	{
+		using namespace VulkanPolicy;
+		CHECK(DeferDestroyTargetEpoch(0, false) == 0);
+		CHECK(DeferDestroyTargetEpoch(0, true) == 1);
+		CHECK(DeferDestroyTargetEpoch(42, false) == 42);
+		CHECK(DeferDestroyTargetEpoch(42, true) == 43);
+		CHECK(DeferDestroyTargetEpoch(0, false, true) == 1);
+		CHECK(DeferDestroyTargetEpoch(42, false, true) == 43);
+		CHECK(DeferDestroyTargetEpoch(42, true, true) == 43);
+
+		uint64_t hostSignaled = 0;
+		CHECK(!ShouldSignalMonotonicTimeline(0, 0, hostSignaled));
+		CHECK(hostSignaled == 0);
+		CHECK(ShouldSignalMonotonicTimeline(5, 3, hostSignaled));
+		CHECK(hostSignaled == 5);
+		CHECK(!ShouldSignalMonotonicTimeline(5, 3, hostSignaled));
+		CHECK(!ShouldSignalMonotonicTimeline(4, 3, hostSignaled));
+		CHECK(!ShouldSignalMonotonicTimeline(6, 7, hostSignaled));
+		CHECK(hostSignaled == 5);
+		CHECK(ShouldSignalMonotonicTimeline(8, 7, hostSignaled));
+		CHECK(hostSignaled == 8);
+
+		CHECK(WaiterCycleCleared(false, 10, 10));
+		CHECK(!WaiterCycleCleared(true, 10, 10));
+		CHECK(WaiterCycleCleared(true, 11, 10));
+	}
+
+
+	// SelectCoopMatWorkgroupSize (tileH < 16 & Flow must never select 256) and BilateralGridSpan (64px edge seam fix)
+	{
+		using namespace VulkanPolicy;
+		CHECK(SelectCoopMatWorkgroupSize(false, 8u, 32u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 8u, 32u, true, false, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(true, 16u, 32u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 64u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 16u, false, true, false, 0u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, true, false, true, 6u) == 128u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, true, false, true, 0u) == 256u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, false, true, false, 6u) == 256u);
+		CHECK(SelectCoopMatWorkgroupSize(false, 16u, 32u, false, false, false, 0u) == 128u);
+
+		CHECK((BilateralGridSpan(-1, 15) == std::pair<int, int>{ 0, 0 }));
+		CHECK((BilateralGridSpan(0, 15) == std::pair<int, int>{ 0, 1 }));
+		CHECK((BilateralGridSpan(13, 15) == std::pair<int, int>{ 13, 14 }));
+		CHECK((BilateralGridSpan(14, 15) == std::pair<int, int>{ 14, 14 }));
+	}
+
+	// ClassifyIntelArch (Meteor Lake / Arrow Lake-U/S no-XMX, Arrow Lake-H Xe-LPG+ XMX, Alchemist DG2, Battlemage/Lunar Lake Xe2, Panther Lake Xe3)
+	{
+		using namespace VulkanPolicy;
+		CHECK(ClassifyIntelArch(0x10DEu, 0x2484u, "NVIDIA GeForce RTX 3070") == IntelArch::Unknown);
+		// Xe-LPG without XMX (Meteor Lake + Arrow Lake-U/S)
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D55u, "Intel(R) Arc(TM) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D45u, "Intel Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D60u, "Intel(R) Arc(TM) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D41u, "Intel(R) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D67u, "Intel(R) Graphics") == IntelArch::NoXmxIgpu);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Meteor Lake Graphics") == IntelArch::NoXmxIgpu);
+		// Arrow Lake-H (Xe-LPG+ WITH XMX: Arc 140T / 130T)
+		CHECK(ClassifyIntelArch(0x8086u, 0x7D51u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
+		CHECK(ClassifyIntelArch(0x8086u, 0x7DD1u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
+		// Alchemist DG2, Battlemage/Lunar Lake Xe2, Panther Lake Xe3 by PCI ID
+		CHECK(ClassifyIntelArch(0x8086u, 0x56A0u, "Intel(R) Arc(TM) A770 Graphics") == IntelArch::AlchemistDg2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x56A5u, "Intel(R) Arc(TM) A380 Graphics") == IntelArch::AlchemistDg2);
+		CHECK(ClassifyIntelArch(0x8086u, 0xE20Bu, "Intel(R) Arc(TM) B580 Graphics") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x64A0u, "Intel(R) Arc(TM) 140V GPU") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0xB080u, "Intel Panther Lake") == IntelArch::Xe3);
+		CHECK(ClassifyIntelArch(0x8086u, 0x4680u, "Intel(R) UHD Graphics 770") == IntelArch::Unknown);
+		// Name-only fallback (unknown PCI ID 0x0000) with real "(R)" / "(TM)" driver strings
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) A770 Graphics") == IntelArch::AlchemistDg2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) B580 Graphics") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140V GPU") == IntelArch::BattlemageXe2);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
+		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
+
+		CHECK(std::string_view(IntelArchName(IntelArch::NoXmxIgpu)) == "intel_no_xmx_igpu");
+		CHECK(std::string_view(IntelArchName(IntelArch::AlchemistDg2)) == "intel_dg2");
+		CHECK(std::string_view(IntelArchName(IntelArch::XeLpgPlus)) == "intel_xelpg_plus");
+		CHECK(std::string_view(IntelArchName(IntelArch::BattlemageXe2)) == "intel_xe2");
+		CHECK(std::string_view(IntelArchName(IntelArch::Xe3)) == "intel_xe3");
+		CHECK(std::string_view(IntelArchName(IntelArch::Unknown)) == "unknown");
+
+		CHECK(DescribeCoopMatrix("intel_no_xmx_igpu").find("XMX") != std::string::npos);
+		CHECK(DescribeCoopMatrix("no_subgroup_size_control").find("SIMD16") != std::string::npos);
+	}
+
+	// v16r1: Conditional DX12 command-list device-mismatch unwrap policy (ReShade 6.8 + RenoDX startup safety)
+	{
+		using namespace XeFgEnabler;
+		// Fast path: matching device never attempts unwrap
+		CHECK(!ShouldAttemptCmdListUnwrap(true, true, true, true));
+		// Missing pointers or failed GetDevice never attempt unwrap
+		CHECK(!ShouldAttemptCmdListUnwrap(false, true, true, false));
+		CHECK(!ShouldAttemptCmdListUnwrap(true, false, true, false));
+		CHECK(!ShouldAttemptCmdListUnwrap(true, true, false, false));
+		// Mismatched device with valid pointers and successful GetDevice attempts unwrap
+		CHECK(ShouldAttemptCmdListUnwrap(true, true, true, false));
+
+		// Adoption gate: adopt unwrapped list ONLY if non-null, GetDevice succeeded, and device matches
+		CHECK(ShouldUseUnwrappedCmdList(true, true, true));
+		CHECK(!ShouldUseUnwrappedCmdList(false, true, true));
+		CHECK(!ShouldUseUnwrappedCmdList(true, false, true));
+		CHECK(!ShouldUseUnwrappedCmdList(true, true, false));
+	}
+
+	// v16r1: Opt-in Vulkan-only MFG 3x+ source pacing (OFF by default, <= 4% budget, yields on FIFO/hitch/steady/X2)
+	{
+		using namespace VulkanPolicy;
+		const uint64_t ms = 1'000'000ull;
+		auto completeX3Presents = [&](PresentPacer& pacer, uint64_t batchT, bool fifo) {
+			for (uint32_t s = 0; s < 3u; ++s)
+				pacer.ComputePresentWaitNs(batchT + s * (4 * ms), fifo);
+		};
+
+		// 1) Default OFF: never emits source wait even under strong X3 alternation
+		{
+			PresentPacer p;
+			CHECK(!p.sourcePacingEnabled);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 6; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += 16 * ms;
+			}
+			for (int i = 0; i < 10; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += (i % 2 == 0) ? (14 * ms) : (19 * ms);
+			}
+			CHECK(p.alternationActive);
+		}
+
+		// 2) Enabled on steady cadence: stays completely idle (0 ns)
+		{
+			PresentPacer p;
+			p.SetSourcePacingEnabled(true);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 12; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += 16 * ms;
+			}
+		}
+
+		// 3) Enabled on X2 (count == 1) with alternation: stays completely idle (0 ns)
+		{
+			PresentPacer p;
+			p.SetSourcePacingEnabled(true);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 6; ++i)
+			{
+				p.OnBatchStart(t, 1u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				p.ComputePresentWaitNs(t, false);
+				p.ComputePresentWaitNs(t + 7 * ms, false);
+				t += 16 * ms;
+			}
+			for (int i = 0; i < 10; ++i)
+			{
+				p.OnBatchStart(t, 1u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				p.ComputePresentWaitNs(t, false);
+				p.ComputePresentWaitNs(t + 7 * ms, false);
+				t += (i % 2 == 0) ? (14 * ms) : (19 * ms);
+			}
+		}
+
+		// 4) Enabled on X3 (count == 2) with persistent 14ms/19ms alternation around 16ms baseline:
+		//    pads ONLY short frames, strictly <= 4% EMA and <= 2.5 ms, no runaway EMA drift, yields on FIFO/hitch, relaxes on steady
+		{
+			PresentPacer p;
+			p.SetSourcePacingEnabled(true);
+			uint64_t t = 4'000'000'000ull;
+			for (int i = 0; i < 6; ++i)
+			{
+				p.OnBatchStart(t, 2u);
+				CHECK(p.TakeSourceWaitNs() == 0);
+				completeX3Presents(p, t, false);
+				t += 16 * ms;
+			}
+			uint32_t shortPacedCount = 0;
+			uint32_t longPacedCount = 0;
+			for (int i = 0; i < 24; ++i)
+			{
+				const bool isShort = (i > 0) && ((i % 2) == 1);
+				p.OnBatchStart(t, 2u);
+				const uint64_t w = p.TakeSourceWaitNs();
+				CHECK(p.PendingSourceWaitNs() == 0); // consumed once
+				if (w > 0)
+				{
+					CHECK(w <= (p.emaBatchNs * PresentPacer::SourceMaxWaitNum) / PresentPacer::SourceMaxWaitDen);
+					CHECK(w <= PresentPacer::MaxSourceWaitNs);
+					if (isShort)
+						++shortPacedCount;
+					else
+						++longPacedCount;
+				}
+				completeX3Presents(p, t + w, false);
+				// Simulate real wall clock advancing by both the source wait and the next frame's render delta
+				t += w + ((i % 2 == 0) ? (14 * ms) : (19 * ms));
+			}
+			CHECK(shortPacedCount >= 6u);
+			CHECK(longPacedCount == 0u);
+			// Verify EMA stayed anchored near 16-17 ms (no runaway upward drift from our own sleep)
+			CHECK(p.emaBatchNs >= 14 * ms && p.emaBatchNs <= 18 * ms);
+
+			// 5) V-Sync FIFO immediately suppresses source pacing
+			completeX3Presents(p, t, true);
+			p.OnBatchStart(t, 2u);
+			CHECK(p.TakeSourceWaitNs() == 0);
+			t += 14 * ms;
+			p.OnBatchStart(t, 2u);
+			CHECK(p.TakeSourceWaitNs() == 0);
+
+			// 6) Turning FIFO back off and feeding steady 16ms frames relaxes source pacing back to 0
+			completeX3Presents(p, t, false);
+			for (int i = 0; i < 14; ++i)
+			{
+				t += 16 * ms;
+				p.OnBatchStart(t, 2u);
+				completeX3Presents(p, t, false);
+			}
+			CHECK(!p.alternationActive);
+			CHECK(p.TakeSourceWaitNs() == 0);
+
+			// 7) OnPaused clears pending source wait cleanly
+			p.OnPaused();
+			CHECK(p.PendingSourceWaitNs() == 0);
+			CHECK(p.lastSourceWaitNs == 0);
+		}
+	}
+
+	// Intel native XMX model selection: never force OverrideModel(17) so libxess_fg.dll can pick 2x vs MFG.
+	{
+		constexpr int32_t kNativeXmxModel = 17;
+		CHECK(!VulkanPolicy::ShouldOverrideXeFGModel(17, kNativeXmxModel));
+		CHECK(VulkanPolicy::ShouldOverrideXeFGModel(16, kNativeXmxModel));
+		CHECK(VulkanPolicy::ShouldOverrideXeFGModel(18, kNativeXmxModel));
+	}
+
+	// WMMA <-> XMX Port context replacement key: toggling the D3D12->Vulkan WMMA bridge must change Settings.
+	{
+		const bool wmmaActive = VulkanPolicy::ShouldUseWmmaBridgeForSettings(true, true);
+		const bool xmxPort = VulkanPolicy::ShouldUseWmmaBridgeForSettings(false, true);
+		const bool wmmaUnavailable = VulkanPolicy::ShouldUseWmmaBridgeForSettings(true, false);
+		const bool nativeD3d12 = VulkanPolicy::ShouldUseWmmaBridgeForSettings(false, false);
+		CHECK(wmmaActive);
+		CHECK(!xmxPort);
+		CHECK(!wmmaUnavailable);
+		CHECK(!nativeD3d12);
+		// WMMA -> XMX Port and XMX Port -> WMMA produce distinct Settings keys (triggering clean ResetContext + recreate)
+		CHECK(wmmaActive != xmxPort);
+		// Non-WMMA paths (e.g. XMX Port <-> CUDA) both stay false (no unnecessary context recreation)
+		CHECK(xmxPort == nativeD3d12);
+	}
+
+	// Intel native XMX (models 15/17) init cap & direct-output policy
+	{
+		constexpr int32_t kNativeXmxModel = 17;
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 0u) == 5u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 1u) == 1u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 3u) == 3u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 5u) == 5u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(17, kNativeXmxModel, 5u, 9u) == 5u);
+		// Effective frame-count clamp separation: context cap must NOT trigger vramClamped
+		{
+			const auto dCap = VulkanPolicy::ResolveEffectiveFrameCount(4u, 4u, 3u);
+			CHECK(dCap.effectiveCount == 3u);
+			CHECK(!dCap.vramClamped);
+			CHECK(dCap.contextCapClamped);
+
+			const auto dVram = VulkanPolicy::ResolveEffectiveFrameCount(4u, 1u, 5u);
+			CHECK(dVram.effectiveCount == 1u);
+			CHECK(dVram.vramClamped);
+			CHECK(!dVram.contextCapClamped);
+
+			const auto dBoth = VulkanPolicy::ResolveEffectiveFrameCount(5u, 2u, 3u);
+			CHECK(dBoth.effectiveCount == 2u);
+			CHECK(dBoth.vramClamped);
+			CHECK(!dBoth.contextCapClamped);
+
+			const auto dNone = VulkanPolicy::ResolveEffectiveFrameCount(5u, 5u, 5u);
+			CHECK(dNone.effectiveCount == 5u);
+			CHECK(!dNone.vramClamped);
+			CHECK(!dNone.contextCapClamped);
+		}
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(16, kNativeXmxModel, 5u, 0u) == 5u);
+		CHECK(VulkanPolicy::IntelNativeMaxInterpolatedFrames(18, kNativeXmxModel, 5u, 1u) == 5u);
+		CHECK(!VulkanPolicy::ShouldPatchMaxInterpolatedFrames(1u));
+		CHECK(!VulkanPolicy::ShouldPatchMaxInterpolatedFrames(3u));
+		CHECK(VulkanPolicy::ShouldPatchMaxInterpolatedFrames(4u));
+		CHECK(VulkanPolicy::ShouldPatchMaxInterpolatedFrames(5u));
+		CHECK(!VulkanPolicy::AllowDirectOutputForModel(17, kNativeXmxModel, false));
+		CHECK(VulkanPolicy::AllowDirectOutputForModel(17, kNativeXmxModel, true));
+		CHECK(VulkanPolicy::AllowDirectOutputForModel(16, kNativeXmxModel, false));
+		CHECK(VulkanPolicy::AllowDirectOutputForModel(18, kNativeXmxModel, false));
+	}
+
+	// Flow LDS buffering A/B mode (default off = double/double, 3 single-buffer levels)
+	{
+		using M = VulkanPolicy::FlowLdsMode;
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"0") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L" off ") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"DOUBLE") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"default") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"invalid") == M::Double);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"1") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L" sw ") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"SINGLE_WIN") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"win") == M::SingleWin);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"2") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"swgt") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"single_wsm") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"WEIGHT") == M::SingleWsm);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"3") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"ss") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"single_both") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"SINGLE") == M::SingleBoth);
+		CHECK(VulkanPolicy::ParseFlowLdsMode(L"both") == M::SingleBoth);
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::Double)) == "double");
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::SingleWin)) == "single_win");
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::SingleWsm)) == "single_wsm");
+		CHECK(std::string_view(VulkanPolicy::FlowLdsModeName(M::SingleBoth)) == "single_both");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::Double)) == L"");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::SingleWin)) == L"flow_sw");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::SingleWsm)) == L"flow_swgt");
+		CHECK(std::wstring_view(VulkanPolicy::FlowLdsSubdir(M::SingleBoth)) == L"flow_ss");
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::Double);
+		VulkanPolicy::SetFlowLdsMode(M::SingleWin);
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::SingleWin);
+		VulkanPolicy::SetFlowLdsMode(M::SingleWsm);
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::SingleWsm);
+		VulkanPolicy::SetFlowLdsMode(M::SingleBoth);
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::SingleBoth);
+		VulkanPolicy::SetFlowLdsMode(static_cast<M>(99));
+		CHECK(VulkanPolicy::GetFlowLdsMode() == M::Double);
+	}
+
+	// v17r6/v17r12: two-phase WMMA -> native D3D12 exit (exitWaitFrames + createDelayFrames + timeout) & full queue+ring drain gate.
+	{
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false) == VulkanPolicy::kWmmaExitMinWaitFrames);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, false, true) == 0u); // XEFG_WMMA_EXIT_SYNC=1 A/B toggle
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(true, true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, false) == 0u);
+		CHECK(VulkanPolicy::WmmaExitWaitFrames(false, false, true) == 0u);
+
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, false) == VulkanPolicy::kWmmaExitCreateDelayFrames);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitCreateDelayFrames(false, false) == 0u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, false) == 2u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(false, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(true, true) == 0u);
+		CHECK(VulkanPolicy::WmmaExitContextCreateDelayFrames(false, false) == 0u);
+
+		// Phase 1 quiescence wait decisions (mandatory 2s timeout + min 2 frames when quiescent):
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(0u, 0ull, true) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(1u, 16ull, true) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(2u, 32ull, false) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(2u, 32ull, true) == VulkanPolicy::WmmaExitWaitAction::ProceedQuiescent);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(5u, 100ull, true) == VulkanPolicy::WmmaExitWaitAction::ProceedQuiescent);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(1u, 1999ull, false) == VulkanPolicy::WmmaExitWaitAction::Wait);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(1u, 2000ull, false) == VulkanPolicy::WmmaExitWaitAction::ProceedTimeout);
+		CHECK(VulkanPolicy::EvaluateWmmaExitWait(0u, 2500ull, false) == VulkanPolicy::WmmaExitWaitAction::ProceedTimeout);
+
+		CHECK(VulkanPolicy::CanDestroyWmmaContextOnReset(true, true));
+		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(true, false));
+		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(false, true));
+		CHECK(!VulkanPolicy::CanDestroyWmmaContextOnReset(false, false));
+
+		// v17r13: D3D12 dot4/Wave64 requires Shader Model 6.6 (0x66).
+		CHECK(!VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x00u));
+		CHECK(!VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x65u));
+		CHECK(VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x66u));
+		CHECK(VulkanPolicy::SupportsD3D12Dot4ShaderModel(0x68u));
+
+		// v17r13: 90% minimum spacing floor prevents catch-up burst compression after mild delay.
+		{
+			VulkanPolicy::PresentPacer p;
+			const uint64_t ms = 1'000'000ull;
+			// Establish clean 30ms real-frame cadence with 2 generated frames (3 presents/batch).
+			p.OnBatchStart(100 * ms, 2);
+			(void)p.ComputePresentWaitNs(100 * ms, false);
+			(void)p.ComputePresentWaitNs(110 * ms, false);
+			(void)p.ComputePresentWaitNs(120 * ms, false);
+			p.OnBatchStart(130 * ms, 2);
+			(void)p.ComputePresentWaitNs(130 * ms, false);
+			(void)p.ComputePresentWaitNs(140 * ms, false);
+			(void)p.ComputePresentWaitNs(150 * ms, false);
+			p.OnBatchStart(160 * ms, 2);
+			CHECK(!p.skipBatch);
+			CHECK(p.targetStepNs >= 8 * ms);
+			const uint64_t step = p.targetStepNs;
+			const uint64_t minSpacing = (step * 9ull) / 10ull;
+			// Slot 0 presents at 160ms; slot 1 arrives 5ms late (wait == 0, re-anchors lastPresentNs).
+			CHECK(p.ComputePresentWaitNs(160 * ms, false) == 0ull);
+			const uint64_t slot1LateNs = 160 * ms + step + 5 * ms;
+			CHECK(p.ComputePresentWaitNs(slot1LateNs, false) == 0ull);
+			// Slot 2 arrives 1ms later: raw slotDeadline (160ms + 2*step) is only (step - 6ms) away,
+			// but the 90% floor enforces minSpacing - 1ms so output is never compressed into a burst.
+			const uint64_t w2 = p.ComputePresentWaitNs(slot1LateNs + 1 * ms, false);
+			CHECK(w2 == minSpacing - 1 * ms);
+			CHECK(w2 > step - 6 * ms);
+		}
+	}
+
+	// v17r7: Intel native XMX (model 17) routes COMPUTE command lists through fence-synchronized DIRECT queue
+	{
+		CHECK(VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, false, false, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, false, false, false, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, false, false, true, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, true, false, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(17, 17, true, false, true, false, false));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(16, 17, true, false, false, false, false));
+		CHECK(VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(16, 17, true, false, false, false, true));
+		CHECK(!VulkanPolicy::ShouldUseIntelNativeDirectQueueBridge(16, 17, false, false, false, false, true));
+	}
+
+	// v17r8: D3D12 cs_6_6 dot4 Wave64 override selection (RDNA 3 default Wave64, RDNA 2 Wave32/Split/Wave64, RDNA 4 opt-in)
+	{
+		using M = VulkanPolicy::Dot4OverrideMode;
+		using A = VulkanPolicy::AmdArch;
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, false, false) == M::Wave32);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, true, false, false, false) == M::None);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, true, false, false) == M::Wave32Split);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, true, false) == M::Wave64);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, true, true) == M::Wave32);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna3, false, false, false, false) == M::Wave64);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna3, false, false, false, true) == M::None);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna4, false, false, false, false) == M::None);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna4, false, false, true, false) == M::Wave64);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Unknown, false, false, true, false) == M::None);
+
+		// RDNA 3 iGPU detection and D3D12 dot4 preference over Vulkan WMMA bridge
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15BFu, "AMD Radeon 780M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15BFu, "AMD Radeon 780M Graphics (RADV PHOENIX)", true));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15C8u, "AMD Radeon 760M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x150Eu, "AMD Radeon 890M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1586u, "AMD Radeon 8060S Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1114u, "AMD Radeon 860M Graphics", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x0000u, "AMD Radeon Graphics (RADV GFX1103_R1)", false));
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x15BFu, std::wstring_view(L"AMD Radeon 780M Graphics"), true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX", false));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX", true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT", false));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x1681u, "AMD Radeon 680M Graphics", true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT", false));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x8086u, 0x15BFu, "Intel Arc", true));
+		CHECK(!VulkanPolicy::IsRdna3Igpu(0x10DEu, 0x2684u, "NVIDIA GeForce RTX 4090", false));
+
+		CHECK(VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna2, false, false));
+		CHECK(VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna2, false, true));
+		CHECK(VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, true, false));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, true, true));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna3, false, false));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Rdna4, false, false));
+		CHECK(!VulkanPolicy::PreferD3D12Dot4OverVulkanBridge(A::Unknown, true, false));
+
+		// v17r15: D3D12 64-DWORD Root Signature ceiling (62-DWORD safe budget; 63 can fail on RTX 3070)
+		CHECK(VulkanPolicy::CalcD3D12RootSignatureDwords(4u, 1u) == 5u);
+		CHECK(VulkanPolicy::CalcD3D12RootSignatureDwords(61u, 1u) == 62u);
+		CHECK(VulkanPolicy::CalcD3D12RootSignatureDwords(60u, 1u, 1u) == 63u);
+		CHECK(VulkanPolicy::IsSafeD3D12RootSignatureBudget(61u, 1u));
+		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(62u, 1u));
+		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(63u, 1u));
+		CHECK(!VulkanPolicy::IsSafeD3D12RootSignatureBudget(60u, 1u, 1u));
+
+		// v17r29: Native D3D12 WMMA backend selection & cascade ordering
+		// RDNA 4: SM 6.10 LinAlg (Wave64) -> AMD Driver Ext -> None (Vulkan bridge)
+		// RDNA 3: AMD Driver Ext (RDNA 3 layout) -> None (Vulkan bridge)
+		using NB = VulkanPolicy::D3D12NativeWmmaBackend;
+		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x66u));
+		CHECK(!VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x69u));
+		CHECK(VulkanPolicy::SupportsD3D12LinAlgShaderModel(0x6Au));
+		// v17r38: native D3D12 wmma_gpu_bench slot summing (1 MHz ticks -> 1 tick = 0.001 ms)
+		{
+			const uint64_t ok2[4] = { 1000u, 1500u, 9000u, 9700u };
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 0u, 1000000u) > 1.199f);
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 0u, 1000000u) < 1.201f);
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 1u, 2u, 0u, 1000000u) < 0.0f);   // incomplete batch
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 9700u, 1000000u) < 0.0f); // stale (already consumed)
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(ok2, 2u, 2u, 0u, 0u) < 0.0f);          // no frequency
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(nullptr, 1u, 1u, 0u, 1000000u) < 0.0f);
+			const uint64_t unresolved[2] = { 0u, 0u };
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(unresolved, 1u, 1u, 0u, 1000000u) < 0.0f);
+			const uint64_t backwards[2] = { 5000u, 4000u };
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(backwards, 1u, 1u, 0u, 1000000u) < 0.0f);
+			const uint64_t mixedAge[4] = { 9000u, 9700u, 1000u, 1500u };                       // pair 1 left from an older batch
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(mixedAge, 2u, 2u, 0u, 1000000u) < 0.0f);
+			const uint64_t huge[2] = { 1u, 2000000000u };                                       // 2000 s -> implausible
+			CHECK(VulkanPolicy::SumNativeExecBenchSlotMs(huge, 1u, 1u, 0u, 1000000u) < 0.0f);
+		}
+		// v17r52: Auto (-1) = RDNA 3 & RDNA 4 ON (primary under WMMA); UI 0/1 explicit; env off beats everything, env on / _LINALG / _AMD_EXT force on
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, -1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 1, false, true, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, -1, true, true, true, true));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, true, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, true, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna4, 0, false, false, false, true));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 0, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 1, false, false, false, false));
+		CHECK(VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, -1, true, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna3, 1, false, true, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Rdna2, -1, false, false, false, false));
+		CHECK(!VulkanPolicy::ResolveD3D12NativeWmmaEnabled(A::Unknown, -1, false, false, false, false));
+		// RDNA 4 candidates no longer need the opt-in flag (the caller gates via envOff): AmdDriverExt -> Sm610LinAlg
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, true, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false, true) == NB::AmdDriverExt);
+		{
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, false, true);
+			CHECK(c.count == 2u);
+			CHECK(c.order[0] == NB::AmdDriverExt);
+			CHECK(c.order[1] == NB::Sm610LinAlg);
+		}
+		// RDNA 4 with preferAmdExt=true opts in and flips priority to AmdDriverExt -> Sm610LinAlg
+		{
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna4, true, true, 0x6Au, true, true, false, false, true, true);
+			CHECK(c.count == 2u);
+			CHECK(c.order[0] == NB::AmdDriverExt);
+			CHECK(c.order[1] == NB::Sm610LinAlg);
+		}
+		// RDNA 4 opted-in without Agility SDK 1.621 (SM 6.8) or with emulated LinAlg flags falls back cleanly to AmdDriverExt
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x68u, true, true, false, false, false, false, true) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, false, false, false, true) == NB::AmdDriverExt);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false, true, false, true) == NB::Sm610LinAlg);
+		// Non-WMMA pass bench: keys by (program, kind), sorts by time, keeps the heaviest grid and counts grid variants
+		{
+			using PK = VulkanPolicy::PassKind;
+			VulkanPolicy::PassBenchWindow win;
+			VulkanPolicy::PassBenchWindow::Report rep{};
+			for (uint32_t b = 0; b < VulkanPolicy::PassBenchWindow::kReportBatches; ++b)
+			{
+				win.AddLaunch(0xAAAAull, PK::Dispatch, 0.30f, 160u, 90u, 1u);
+				win.AddLaunch(0xAAAAull, PK::Dispatch, 0.10f, 80u, 45u, 1u);
+				win.AddLaunch(0xBBBBull, PK::Dispatch, 0.05f, 40u, 23u, 1u);
+				win.AddLaunch(0ull, PK::CopyTexture, 0.02f, 0u, 0u, 0u);
+				win.AddLaunch(0xAAAAull, PK::WmmaFallback, 0.01f, 1u, 1u, 1u);
+				rep = win.EndBatch(3u, 1u);
+			}
+			CHECK(rep.ready);
+			CHECK(rep.batches == VulkanPolicy::PassBenchWindow::kReportBatches);
+			CHECK(rep.genFrames == 3u);
+			CHECK(rep.programs == 4u);
+			CHECK(rep.entryCount == 4u);
+			CHECK(rep.entries[0].key == 0xAAAAull && rep.entries[0].kind == PK::Dispatch);
+			CHECK(std::fabs(rep.entries[0].msPerBatch - 0.40f) < 1e-3f);
+			CHECK(std::fabs(rep.entries[0].launchesPerBatch - 2.0f) < 1e-4f);
+			CHECK(rep.entries[0].gridX == 160u && rep.entries[0].gridY == 90u && rep.entries[0].gridVariants == 2u);
+			CHECK(rep.entries[1].key == 0xBBBBull);
+			CHECK(rep.entries[2].kind == PK::CopyTexture);
+			CHECK(rep.entries[3].kind == PK::WmmaFallback);
+			CHECK(std::fabs(rep.timedMsPerBatch - 0.48f) < 1e-3f);
+			CHECK(std::fabs(rep.droppedPerBatch - 1.0f) < 1e-4f);
+			CHECK(std::fabs(rep.otherMsPerBatch) < 1e-4f);
+			CHECK(!win.EndBatch(3u, 0u).ready);
+			CHECK(std::string(VulkanPolicy::PassKindName(PK::ClearUav)) == "clear_uav");
+			CHECK(VulkanPolicy::ResolveNonWmmaPassBench(L"", true));
+			CHECK(!VulkanPolicy::ResolveNonWmmaPassBench(L"", false));
+			CHECK(VulkanPolicy::ResolveNonWmmaPassBench(L"1", false));
+			CHECK(!VulkanPolicy::ResolveNonWmmaPassBench(L"0", true));
+		}
+		// v17r31: CoopLayerBenchWindow captures output UAV dims and dispatch grid per layer
+		{
+			VulkanPolicy::CoopLayerBenchWindow win;
+			VulkanPolicy::CoopLayerBenchWindow::Report rep{};
+			for (uint32_t b = 0; b < VulkanPolicy::CoopLayerBenchWindow::kReportBatches; ++b)
+			{
+				win.AddLaunch(14u, 0.020f, 160u, 90u, 8u, 10u, 12u, 7u);
+				rep = win.EndBatch(2u, 0u);
+			}
+			CHECK(rep.ready);
+			CHECK(rep.entryCount == 1u);
+			CHECK(rep.entries[0].outW == 160u && rep.entries[0].outH == 90u && rep.entries[0].outSlices == 8u);
+			CHECK(rep.entries[0].gridX == 10u && rep.entries[0].gridY == 12u && rep.entries[0].gridZ == 7u);
+		}
+		// v17r52: RDNA 3 is ON by default (AmdDriverExt via amd_ext_rdna3), never LinAlg unless forced; envOff disables it
+		{
+			const auto c0 = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false);
+			CHECK(c0.count == 1u);
+			CHECK(c0.order[0] == NB::AmdDriverExt);
+			const auto cOff = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, true, false, true, false);
+			CHECK(cOff.count == 0u);
+			const auto c = VulkanPolicy::OrderD3D12NativeWmmaBackends(A::Rdna3, true, true, 0x6Au, true, true, false, false, true, false, true);
+			CHECK(c.count == 1u);
+			CHECK(c.order[0] == NB::AmdDriverExt);
+		}
+		// v17r52: unified WMMA backend resolution (D3D12 native primary -> Vulkan bridge fallback; RDNA 2 dot4 under WMMA; XMX Port stock DXIL)
+		{
+			using WB = VulkanPolicy::WmmaD3D12Backend;
+			// XMX Port (useWmmaModel = false) never activates WMMA native, Vulkan bridge, or dot4
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(false, true, true, true) == WB::None);
+			CHECK(!VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::None));
+			CHECK(!VulkanPolicy::ShouldUseWmmaVulkanBridge(false, false, false, true));
+			// RDNA 3 & 4 primary: D3D12 Native WMMA wins even if bridgeAvailable is true (CoopMat = YES, bridge = false)
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, true, true, true) == WB::NativeWmma);
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, true, true, false) == WB::NativeWmma);
+			CHECK(VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::NativeWmma));
+			CHECK(!VulkanPolicy::ShouldUseWmmaVulkanBridge(true, true, true, true));
+			// RDNA 3 & 4 fallback: when D3D12 Native WMMA is unavailable/degraded, Vulkan bridge activates (CoopMat = YES, bridge = true)
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, false, false, true) == WB::VulkanBridge);
+			CHECK(VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::VulkanBridge));
+			CHECK(VulkanPolicy::ShouldUseWmmaVulkanBridge(true, false, false, true));
+			// RDNA 2 & RDNA 3 iGPU under WMMA: D3D12 DP4a / dot4 (CoopMat = NO, bridge = false)
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, false, true, false) == WB::Dot4);
+			CHECK(!VulkanPolicy::WmmaBackendUsesCoopMatrix(WB::Dot4));
+			CHECK(!VulkanPolicy::ShouldUseWmmaVulkanBridge(true, false, true, false));
+			// Nothing available -> None
+			CHECK(VulkanPolicy::ResolveWmmaD3D12Backend(true, false, false, false) == WB::None);
+		}
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, false, 0x6Au, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, true, true, 0x6Au, true, true, false, true) == NB::Sm610LinAlg);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna3, false, false, 0x68u, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, false, true, false, true) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, true, true, 0x6Au, true, true, true, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna2, true, true, 0x6Au, true, true, false, false) == NB::None);
+		CHECK(VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x1u));
+		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x0u));
+		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x3u)); // emulated inputs
+		CHECK(!VulkanPolicy::IsNativeLinAlgWaveMmaFlags(0x5u)); // emulated outputs
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, false, false) == NB::None);
+		CHECK(VulkanPolicy::SelectD3D12NativeWmmaBackend(A::Rdna4, false, false, 0x6Au, true, true, false, true, false) == NB::None);
+		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna4, false, false));
+		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, false, false));
+		CHECK(!VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, true, false));
+		CHECK(VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna3, true, true));
+		CHECK(!VulkanPolicy::ShouldActivateVulkanBridgeOnNativeDegraded(A::Rdna2, false, false));
+
+		// v17r21: HwSpin geometric nap + ShutdownAdmission lock-free close/drain
+		CHECK(HwSpin::CalcGeometricNapNs(0ull, HwSpin::kMaxMwaitxNapNs) == 0ull);
+		CHECK(HwSpin::CalcGeometricNapNs(20'000ull, HwSpin::kMaxMwaitxNapNs) == 0ull);
+		CHECK(HwSpin::CalcGeometricNapNs(60'000ull, HwSpin::kMaxMwaitxNapNs) == 30'000ull);
+		CHECK(HwSpin::CalcGeometricNapNs(500'000ull, HwSpin::kMaxMwaitxNapNs) == HwSpin::kMaxMwaitxNapNs);
+		CHECK(HwSpin::CalcGeometricNapNs(500'000ull, HwSpin::kMaxTpauseNapNs) == HwSpin::kMaxTpauseNapNs);
+		{
+			ShutdownAdmission adm;
+			CHECK(adm.IsClosed());
+			CHECK(adm.IsDrained());
+			CHECK(!adm.TryEnter());
+			CHECK(adm.Open());
+			CHECK(!adm.IsClosed());
+			CHECK(!adm.Open()); // cannot re-open while already open
+			{
+				ShutdownAdmission::Guard g1(adm);
+				ShutdownAdmission::Guard g2(adm);
+				CHECK(static_cast<bool>(g1));
+				CHECK(static_cast<bool>(g2));
+				CHECK(adm.ActiveCount() == 2u);
+				adm.Close();
+				CHECK(adm.IsClosed());
+				CHECK(!adm.IsDrained());
+				CHECK(!adm.TryEnter());
+				CHECK(!adm.Open()); // cannot re-open until fully drained
+			}
+			CHECK(adm.IsDrained());
+			CHECK(adm.ActiveCount() == 0u);
+			CHECK(adm.WaitDrained(10u));
+			CHECK(adm.Open()); // re-open allowed after full drain
+		}
+
+		// v17r15: Live A/B hotkey & target parsing
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"0") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"off") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"F9") == 0x78u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"f1") == 0x70u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"F24") == 0x87u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"F25") == 0u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"Insert") == 0x2Du);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"a") == 0x41u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"0x78") == 0x78u);
+		CHECK(VulkanPolicy::ParseVirtualKeyCode(L"120") == 120u);
+		CHECK(VulkanPolicy::ParseAbToggleTarget(L"route") == VulkanPolicy::AbToggleTarget::Route);
+		CHECK(VulkanPolicy::ParseAbToggleTarget(L"upskip") == VulkanPolicy::AbToggleTarget::UpSkipCache);
+		CHECK(VulkanPolicy::ParseAbToggleTarget(L"flow_lds") == VulkanPolicy::AbToggleTarget::FlowLds);
+	}
+
+	// v17r9: Intel DIRECT bridge unconsumed-job watchdog (4 jobs before first execution, 8 jobs after)
+	{
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(0u, 0u));
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(3u, 0u));
+		CHECK(VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(4u, 0u));
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(4u, 1u));
+		CHECK(!VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(7u, 10u));
+		CHECK(VulkanPolicy::ShouldTripIntelDirectBridgeWatchdog(8u, 10u));
+	}
+
+	// v17r10: RDNA 3 dGPU Auto per-IN Flow LDS split & UpSkip 10x10 LDS cache A/B toggle
+	{
+		using F = VulkanPolicy::FlowLdsMode;
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, true, true) == F::SingleBoth);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, true, false) == F::Double);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, false, true) == F::Double);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::Double, false, false) == F::Double);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::SingleWin, true, true) == F::SingleWin);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::SingleWsm, true, false) == F::SingleWsm);
+		CHECK(VulkanPolicy::ResolveEffectiveFlowLdsMode(F::SingleBoth, false, false) == F::SingleBoth);
+
+		CHECK(!VulkanPolicy::GetUpSkipCacheEnabled());
+		CHECK(VulkanPolicy::ParseUpSkipCacheEnv(L"1"));
+		CHECK(VulkanPolicy::ParseUpSkipCacheEnv(L"true"));
+		CHECK(VulkanPolicy::ParseUpSkipCacheEnv(L"on"));
+		CHECK(!VulkanPolicy::ParseUpSkipCacheEnv(L"0"));
+		CHECK(!VulkanPolicy::ParseUpSkipCacheEnv(L"off"));
+		VulkanPolicy::SetUpSkipCacheEnabled(true);
+		CHECK(VulkanPolicy::GetUpSkipCacheEnabled());
+		VulkanPolicy::SetUpSkipCacheEnabled(false);
+		CHECK(!VulkanPolicy::GetUpSkipCacheEnabled());
+	}
+
+	// v17r18: BenchRegressionMonitor (skip 60-batch warmup, 300-batch baseline, >20% trigger, gen_frames/context reset, rate limit)
+	{
+		VulkanPolicy::BenchRegressionMonitor mon{};
+		// 1. First 60-batch window must be ignored even if slow (e.g. NTE 1.660 ms)
+		CHECK(!mon.Observe(60u, 1u, 1.660).shouldLog);
+		CHECK(mon.activeGenFrames == 0u);
+		CHECK(mon.bestAvgMs == 0.0);
+
+		// 2. First full 300-batch window sets baseline (NTE 1.421 ms)
+		CHECK(!mon.Observe(300u, 1u, 1.421).shouldLog);
+		CHECK(mon.activeGenFrames == 1u);
+		CHECK(mon.bestAvgMs == 1.421);
+
+		// 3. +15.9% slowdown (1.647 ms) stays below >20% threshold
+		CHECK(!mon.Observe(300u, 1u, 1.647).shouldLog);
+
+		// 4. +31.1% slowdown (1.863 ms) triggers regression snapshot once
+		const auto d1 = mon.Observe(300u, 1u, 1.863);
+		CHECK(d1.shouldLog);
+		CHECK(d1.bestAvgMs == 1.421);
+		CHECK(d1.ratio > 1.30 && d1.ratio < 1.32);
+
+		// 5. Subsequent flat slow windows do not spam
+		CHECK(!mon.Observe(300u, 1u, 1.866).shouldLog);
+		CHECK(!mon.Observe(300u, 1u, 1.848).shouldLog);
+		CHECK(!mon.Observe(300u, 1u, 2.000).shouldLog);
+
+		// 6. Further >=15% worsening re-arms once (up to cap=2)
+		const auto d2 = mon.Observe(300u, 1u, 2.200);
+		CHECK(d2.shouldLog);
+		CHECK(!mon.Observe(300u, 1u, 3.000).shouldLog); // cap=2 reached
+
+		// 7. Live 2x -> 3x switch (gen_frames 1 -> 2) resets baseline with zero false trigger
+		CHECK(!mon.Observe(300u, 2u, 2.097).shouldLog);
+		CHECK(mon.activeGenFrames == 2u);
+		CHECK(mon.bestAvgMs == 2.097);
+		CHECK(mon.logsEmitted == 0u);
+		CHECK(!mon.Observe(300u, 2u, 2.095).shouldLog);
+		CHECK(mon.bestAvgMs == 2.095);
+
+		// 8. Explicit Reset() (context/resolution/format recreation) clears all state
+		mon.Reset();
+		CHECK(mon.activeGenFrames == 0u);
+		CHECK(mon.bestAvgMs == 0.0);
+		CHECK(mon.logsEmitted == 0u);
+		CHECK(!mon.Observe(60u, 2u, 2.620).shouldLog);
+		CHECK(!mon.Observe(300u, 2u, 2.135).shouldLog);
+		CHECK(mon.Observe(300u, 2u, 2.600).shouldLog);
+	}
+
+	{
+		// v17r28: GPU-vendor & API UI feature visibility policy
+		// NVIDIA D3D12: hides all Vulkan pacing, AMD Anti-Lag, AMD WMMA/tuning, and AMD FlipMeter; keeps DX12 DRED
+		const auto nvDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x10DEu, true, false, true);
+		CHECK(!nvDx12.showVulkanPacing);
+		CHECK(!nvDx12.showVulkanAmdAntiLag);
+		CHECK(nvDx12.showD3D12Diagnostics);
+		CHECK(!nvDx12.showAmdWmmaD3D12);
+		CHECK(!nvDx12.showAmdWmmaTuning);
+		CHECK(!nvDx12.showAmdFlipMeter);
+
+		// Intel Arc D3D12: hides all AMD WMMA/tuning, AMD Anti-Lag, Vulkan pacing, AMD FlipMeter; keeps DX12 DRED
+		const auto intelDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x8086u, true, false, true);
+		CHECK(!intelDx12.showVulkanPacing);
+		CHECK(!intelDx12.showVulkanAmdAntiLag);
+		CHECK(intelDx12.showD3D12Diagnostics);
+		CHECK(!intelDx12.showAmdWmmaD3D12);
+		CHECK(!intelDx12.showAmdWmmaTuning);
+		CHECK(!intelDx12.showAmdFlipMeter);
+
+		// AMD RDNA 3/4 D3D12 (WMMA supported): shows AMD D3D12 WMMA, tuning, FlipMeter, DRED; hides Vulkan pacing & Anti-Lag
+		const auto amdDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, false);
+		CHECK(!amdDx12.showVulkanPacing);
+		CHECK(!amdDx12.showVulkanAmdAntiLag);
+		CHECK(amdDx12.showD3D12Diagnostics);
+		CHECK(amdDx12.showAmdWmmaD3D12);
+		CHECK(amdDx12.showAmdWmmaTuning);
+		CHECK(amdDx12.showAmdFlipMeter);
+
+		// AMD RDNA 3/4 Vulkan (WMMA supported): shows Vulkan pacing, AMD Anti-Lag, WMMA tuning; hides DX12-only controls
+		const auto amdVk = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, false, true, false);
+		CHECK(amdVk.showVulkanPacing);
+		CHECK(amdVk.showVulkanAmdAntiLag);
+		CHECK(!amdVk.showD3D12Diagnostics);
+		CHECK(!amdVk.showAmdWmmaD3D12);
+		CHECK(amdVk.showAmdWmmaTuning);
+		CHECK(!amdVk.showAmdFlipMeter);
+
+		// AMD non-WMMA GPU (e.g. RDNA 1 / Vega, wmmaDisabled=true) on D3D12: hides WMMA controls
+		const auto amdNoWmma = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, true);
+		CHECK(!amdNoWmma.showAmdWmmaD3D12);
+		CHECK(!amdNoWmma.showAmdWmmaTuning);
+
+		// Unknown vendor before probe (vendorId=0, API unknown): keeps all controls visible
+		const auto unk = VulkanPolicy::ComputeUiFeatureVisibility(0u, false, false, false);
+		CHECK(unk.showVulkanPacing && unk.showVulkanAmdAntiLag && unk.showD3D12Diagnostics &&
+		      unk.showAmdWmmaD3D12 && unk.showAmdWmmaTuning && unk.showAmdFlipMeter);
+
+		// Wine/Proton + vkd3d-proton (D3D12 on Linux): hides Force DRED and Windows FlipMeter
+		const auto wineDx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, true, true);
+		CHECK(!wineDx12.showD3D12Diagnostics);
+		CHECK(!wineDx12.showAmdFlipMeter);
+		CHECK(!wineDx12.showAmdWmmaD3D12);
+		CHECK(!wineDx12.showNvFlipMeter);
+
+		// AMD RDNA 2 on D3D12/Linux (wmmaDisabled=false, isRdna2=true): hides RDNA 3/4 CoopMat controls & NVIDIA FlipMeter
+		const auto amdRdna2Dx12 = VulkanPolicy::ComputeUiFeatureVisibility(0x1002u, true, false, false, true, true);
+		CHECK(!amdRdna2Dx12.showVulkanPacing);
+		CHECK(!amdRdna2Dx12.showVulkanAmdAntiLag);
+		CHECK(!amdRdna2Dx12.showD3D12Diagnostics);
+		CHECK(!amdRdna2Dx12.showAmdWmmaD3D12);
+		CHECK(!amdRdna2Dx12.showAmdWmmaTuning);
+		CHECK(!amdRdna2Dx12.showAmdFlipMeter);
+		CHECK(!amdRdna2Dx12.showNvFlipMeter);
+		CHECK(nvDx12.showNvFlipMeter);
+		CHECK(!intelDx12.showNvFlipMeter);
+	}
+
+	{
+		// v17r46: Model 16 Fusion U-Net chain policy (12 steps, 3 size classes, dimension & order validation)
+		using namespace xefg_unet_chain;
+		CHECK(kUNetSteps == 12u);
+		CHECK(UNetSizeClass(960, 540) == 0);   // 1080p half-res (518,400 px <= 700,000)
+		CHECK(UNetSizeClass(1280, 720) == 1);  // 1440p half-res (921,600 px <= 1,500,000)
+		CHECK(UNetSizeClass(1920, 1080) == 2); // 4K half-res (2,073,600 px > 1,500,000)
+
+		// Verify 1080p half-res (960x540) exact pyramid dimensions (including odd height 135 -> 68 -> 34)
+		uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
+		CHECK(ComputeUNetDims(960, 540, outW, outH));
+		CHECK(outW[0] == 480 && outH[0] == 270);
+		CHECK(outW[1] == 240 && outH[1] == 135);
+		CHECK(outW[2] == 120 && outH[2] == 68);
+		CHECK(outW[3] == 60  && outH[3] == 34);
+		CHECK(outW[4] == 60  && outH[4] == 34);
+		CHECK(outW[5] == 120 && outH[5] == 68);  // Up skip=2
+		CHECK(outW[6] == 120 && outH[6] == 68);
+		CHECK(outW[7] == 240 && outH[7] == 135); // Up skip=1
+		CHECK(outW[8] == 240 && outH[8] == 135);
+		CHECK(outW[9] == 480 && outH[9] == 270); // Up skip=0
+		CHECK(outW[10] == 480 && outH[10] == 270);
+		CHECK(outW[11] == 960 && outH[11] == 540); // Up skip=-1 (XeFG InTex)
+
+		// Verify the three signed low-res Conv layers (LO=-128) match a3c3caa1, 06e97933, 9481d452
+		CHECK(kUNetDefs[6].lo == -128 && kUNetDefs[8].lo == -128 && kUNetDefs[10].lo == -128);
+		CHECK(kUNetDefs[0].lo == 0 && kUNetDefs[4].lo == 0 && kUNetDefs[11].lo == 0);
+		CHECK(kUNetDefs[9].layerIdx == 9 && kUNetDefs[11].layerIdx == 9); // 3ed03daf appears twice
+
+		// ValidateUNetChain accepts a valid 12-dispatch capture
+		uint8_t idx[kUNetSteps]{};
+		uint32_t cw[kUNetSteps]{}, ch[kUNetSteps]{};
+		uint32_t curW = 960, curH = 540;
+		for (uint32_t i = 0; i < kUNetSteps; ++i)
+		{
+			idx[i] = kUNetDefs[i].layerIdx;
+			if (kUNetDefs[i].kind == UNetKind::Pool)
+			{
+				cw[i] = curW; ch[i] = curH;
+				curW = (curW + 1u) / 2u; curH = (curH + 1u) / 2u;
+			}
+			else
+			{
+				cw[i] = outW[i]; ch[i] = outH[i];
+				curW = outW[i]; curH = outH[i];
+			}
+		}
+		uint32_t vW[kUNetSteps]{}, vH[kUNetSteps]{};
+		CHECK(ValidateUNetChain(idx, cw, ch, vW, vH));
+		CHECK(vW[11] == 960 && vH[11] == 540);
+
+		// Rejects wrong layer order, wrong dimension, wrong length, or zero/oversize dims
+		idx[5] = 11;
+		CHECK(!ValidateUNetChain(idx, cw, ch, vW, vH));
+		idx[5] = kUNetDefs[5].layerIdx;
+		cw[3] = 999;
+		CHECK(!ValidateUNetChain(idx, cw, ch, vW, vH));
+		CHECK(!ComputeUNetDims(0, 540, outW, outH));
+		CHECK(!ComputeUNetDims(9000, 540, outW, outH));
+	}
+
+	// Opt-in Vulkan 3D Ghost Clamp gating & interpolation time
+	{
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(false, true, true, true, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, false, true, true, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, false, true, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, false, 1u));
+		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 0u));
+		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 1u));
+		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 3u));
+
+		CHECK(VulkanPolicy::GhostClampInterpT(0u, 0u) == 0.5f);
+		CHECK(VulkanPolicy::GhostClampInterpT(0u, 1u) == 0.5f);
+		CHECK(VulkanPolicy::GhostClampInterpT(0u, 3u) == 0.25f);
+		CHECK(VulkanPolicy::GhostClampInterpT(1u, 3u) == 0.50f);
+		CHECK(VulkanPolicy::GhostClampInterpT(2u, 3u) == 0.75f);
+		CHECK(VulkanPolicy::GhostClampInterpT(9u, 3u) == 0.75f);
+	}
+
+	// Idle-FG VRAM reclamation policy (360-frame dwell + recorded-frame deadlock guard)
+	{
+		uint32_t idle = 0u;
+		for (uint32_t i = 0; i < VulkanPolicy::kIdleReclaimFrames - 1u; ++i)
+		{
+			idle = VulkanPolicy::NextIdleOffFrames(idle, false, false);
+			CHECK(!VulkanPolicy::ShouldReclaimIdleOutputs(idle, true));
+		}
+		idle = VulkanPolicy::NextIdleOffFrames(idle, false, false);
+		CHECK(idle == VulkanPolicy::kIdleReclaimFrames);
+		CHECK(VulkanPolicy::ShouldReclaimIdleOutputs(idle, true));
+		CHECK(!VulkanPolicy::ShouldReclaimIdleOutputs(idle, false));
+		// Saturation prevents wraparound on long pauses
+		CHECK(VulkanPolicy::NextIdleOffFrames(idle, false, false) == VulkanPolicy::kIdleReclaimFrames);
+		// Recorded FG on this frame resets counter even if interpEnabled just turned off (#1158 deadlock guard)
+		CHECK(VulkanPolicy::NextIdleOffFrames(idle, false, true) == 0u);
+		// Re-enabling interpolation resets counter immediately
+		CHECK(VulkanPolicy::NextIdleOffFrames(idle, true, false) == 0u);
+	}
+
+	// v17r48 U-Net chain runtime gate: RDNA 4 default-on, RDNA 3 opt-in (XEFG_NATIVE_CHAIN=1),
+	// strict layout/arch match, native amd_driver_ext only (excludes RDNA 3 iGPU dot4), 256/256 self-test.
+	{
+		using namespace xefg_unet_chain;
+		// RDNA 4: enabled on Default & ForceOn, disabled on ForceOff
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, true));
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOff, true));
+		// RDNA 4 failure / mismatch guards
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, false, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, true));  // bridge / dot4 blocked
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna3, 256, UNetChainEnvMode::Default, true));   // RDNA4 with rdna3 self-test/layout must stay OFF
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));   // layout mismatch blocked even with =1
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::None, 256, UNetChainEnvMode::Default, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 255, UNetChainEnvMode::Default, true));   // self-test must be 256/256
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, -1, UNetChainEnvMode::ForceOn, true));    // failed self-test blocked
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna4, true, UNetArch::Rdna4, 256, UNetChainEnvMode::Default, false));  // missing shaders blocked
+
+		// v17r54: RDNA 3 enabled by default (RX 7800 XT verified EXACT + 1.03-1.23x), disabled on ForceOff (XEFG_NATIVE_CHAIN=0)
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::Default, true));
+		CHECK(ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOff, true));
+		// RDNA 3 iGPU (runs D3D12 dot4, isNativeAmdDriverExt == false) must stay OFF even with XEFG_NATIVE_CHAIN=1
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, false, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, false, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
+		// RDNA 3 failure / mismatch guards
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));   // RDNA3 with rdna4 layout blocked
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 255, UNetChainEnvMode::ForceOn, true));   // self-test must be 256/256
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, -1, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::Rdna3, true, UNetArch::Rdna3, 256, UNetChainEnvMode::ForceOn, false));
+
+		// Non-RDNA3/4 (e.g. RDNA 2 / unknown) always OFF
+		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
+		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
+
+		// Weight-table churn guard (<= 3 repacks allowed; > 3 disables chain)
+		CHECK(!IsWeightRepackExcessive(0u));
+		CHECK(!IsWeightRepackExcessive(1u));
+		CHECK(!IsWeightRepackExcessive(kMaxRepacksPerContext));
+		CHECK(IsWeightRepackExcessive(kMaxRepacksPerContext + 1u));
+
+		// Weight repack key (context, model): rotating descriptor pointer on same (context, model) never repacks.
+		constexpr UNetWeightKey kCtx1M16{ 0x1000u, 16 };
+		constexpr UNetWeightKey kCtx1M18{ 0x1000u, 18 };
+		constexpr UNetWeightKey kCtx2M16{ 0x2000u, 16 };
+		CHECK(ShouldRepackUNetWeights(false, {}, kCtx1M16));
+		CHECK(!ShouldRepackUNetWeights(true, kCtx1M16, kCtx1M16));
+		CHECK(ShouldRepackUNetWeights(true, kCtx1M16, kCtx1M18));
+		CHECK(ShouldRepackUNetWeights(true, kCtx1M16, kCtx2M16));
+	}
+
+	// v17r49 RealVendor policy: expose AMD VendorId (0x1002) to XeFG ONLY for DP4a model 18
+	// when the real GPU is AMD, DXGI reports a spoofed non-AMD vendor, and env override is not off.
+	{
+		using namespace RealVendorPolicy;
+		constexpr int32_t kModel16 = 16;
+		constexpr int32_t kModel17 = 17;
+		constexpr int32_t kModel18 = kDp4aModel;
+		constexpr uint32_t kAmd = 0x1002u;
+		constexpr uint32_t kNvidia = 0x10DEu;
+		constexpr uint32_t kIntel = 0x8086u;
+
+		// Model 18 + real AMD + spoofed DXGI (NVIDIA or Intel) + env enabled => true
+		CHECK(ShouldShowRealVendorToXeFG(kModel18, kAmd, kNvidia, false));
+		CHECK(ShouldShowRealVendorToXeFG(kModel18, kAmd, kIntel, false));
+		// Env disabled (XEFG_REAL_VENDOR=0 / DLSSG_TO_XEFG_REAL_VENDOR=0) => false
+		CHECK(!ShouldShowRealVendorToXeFG(kModel18, kAmd, kNvidia, true));
+		// Unspoofed AMD (DXGI already reports 0x1002) => false (zero-risk no-op)
+		CHECK(!ShouldShowRealVendorToXeFG(kModel18, kAmd, kAmd, false));
+		// Model 16 (XMX Port / WMMA) NEVER enables RealVendor, even on spoofed AMD
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kNvidia, false));
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kIntel, false));
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kAmd, false));
+		CHECK(!ShouldShowRealVendorToXeFG(kModel16, kAmd, kNvidia, true));
+		// Model 17 (Intel native XMX) / unknown model => false
+		CHECK(!ShouldShowRealVendorToXeFG(kModel17, kAmd, kNvidia, false));
+		CHECK(!ShouldShowRealVendorToXeFG(0, kAmd, kNvidia, false));
+		// Non-AMD real GPUs (NVIDIA, Intel, unknown) => always false (spoofed or not)
+		for (int32_t model : { kModel16, kModel18 })
+		{
+			for (uint32_t realVen : { kNvidia, kIntel, 0u })
+			{
+				for (uint32_t dxgiVen : { kAmd, kNvidia, kIntel, 0u })
+				{
+					for (bool envOff : { false, true })
+					{
+						CHECK(!ShouldShowRealVendorToXeFG(model, realVen, dxgiVen, envOff));
+					}
+				}
+			}
+		}
+	}
+
+	// v17r50 U-Net chain async compile + non-blocking self-test state machine & readback evaluation.
+	{
+		using namespace xefg_unet_chain;
+		constexpr int32_t kSentinel = static_cast<int32_t>(kSelfTestSentinel);
+		// Sentinel must lie outside reachable self-test output range (|sum| <= 5000 + 16*128*128 = 267144)
+		CHECK(kSentinel < -267144 || kSentinel > 267144);
+
+		// EvaluateSelfTestReadback: null / empty -> Fail; any sentinel -> Pending; all match -> Pass; mismatch -> Fail
+		int32_t expected[256]{};
+		int32_t got[256]{};
+		for (int i = 0; i < 256; ++i)
+		{
+			expected[i] = (i * 37) - 4000;
+			got[i] = kSentinel;
+		}
+		CHECK(EvaluateSelfTestReadback(nullptr, expected, 256) == SelfTestOutcome::Fail);
+		CHECK(EvaluateSelfTestReadback(got, nullptr, 256) == SelfTestOutcome::Fail);
+		CHECK(EvaluateSelfTestReadback(got, expected, 0) == SelfTestOutcome::Fail);
+		// All sentinel -> Pending
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Pending);
+		// Partial write (first 255 written, even with a mismatch at 0, last still sentinel) -> Pending
+		for (int i = 0; i < 255; ++i) got[i] = expected[i];
+		got[0] = expected[0] + 1;
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Pending);
+		// All 256 written, 1 mismatch -> Fail
+		got[255] = expected[255];
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Fail);
+		// All 256 exact match -> Pass
+		got[0] = expected[0];
+		CHECK(EvaluateSelfTestReadback(got, expected, 256) == SelfTestOutcome::Pass);
+
+		// Generation check (stale background compile job after Disable/Reset/re-Install must be rejected)
+		CHECK(!IsChainGenerationCurrent(0u, 0u));
+		CHECK(!IsChainGenerationCurrent(0u, 1u));
+		CHECK(IsChainGenerationCurrent(1u, 1u));
+		CHECK(!IsChainGenerationCurrent(1u, 2u));
+		CHECK(IsChainGenerationCurrent(5u, 5u));
+
+		// ShouldRecordSelfTest: only once when Compiling/SelfTestPending, PSO ready, not yet recorded, Pending
+		CHECK(ShouldRecordSelfTest(ChainInstallState::Compiling, true, false, SelfTestOutcome::Pending));
+		CHECK(ShouldRecordSelfTest(ChainInstallState::SelfTestPending, true, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Compiling, false, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Compiling, true, true, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Compiling, true, false, SelfTestOutcome::Pass));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Ready, true, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Unavailable, true, false, SelfTestOutcome::Pending));
+		CHECK(!ShouldRecordSelfTest(ChainInstallState::Idle, true, false, SelfTestOutcome::Pending));
+
+		// RDNA 4 (Default): self-test finishes before kernels -> stays Compiling -> hits total -> Ready
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Compiling);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Compiling);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
+
+		// RDNA 4 (Default): kernels finish before self-test -> SelfTestPending -> Pass -> Ready
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::SelfTestPending);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::SelfTestPending);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
+
+		// Self-test failure or 120-frame timeout or compile failure -> Unavailable
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Fail,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Fail,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4, /*selfTestTimedOut=*/true) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 10, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4, /*selfTestTimedOut=*/false, /*compileFailed=*/true) == ChainInstallState::Unavailable);
+
+		// RDNA 3 (Default, v17r54: on by default): kernels + self-test Pass -> Ready, like RDNA 4
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::SelfTestPending);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Ready);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna3) == ChainInstallState::Ready);
+
+		// RDNA 3 (ForceOn / XEFG_NATIVE_CHAIN=1): reaches Ready once kernels + self-test Pass
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOn, UNetArch::Rdna3) == ChainInstallState::Ready);
+		CHECK(NextChainInstallState(ChainInstallState::SelfTestPending, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOn, UNetArch::Rdna3) == ChainInstallState::Ready);
+
+		// ForceOff or UNetArch::None always Unavailable; terminal states stay put
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOff, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Compiling, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::ForceOn, UNetArch::None) == ChainInstallState::Unavailable);
+		CHECK(NextChainInstallState(ChainInstallState::Idle, 0, 0, SelfTestOutcome::Pending,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Idle);
+		CHECK(NextChainInstallState(ChainInstallState::Ready, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Ready);
+		CHECK(NextChainInstallState(ChainInstallState::Unavailable, 35, 35, SelfTestOutcome::Pass,
+		    UNetChainEnvMode::Default, UNetArch::Rdna4) == ChainInstallState::Unavailable);
+	}
+
+	// v17r51 Dispatch graph dump policy: tick->us, FNV-1a tagging, group totals, producer->consumer edges, TSV format.
+	{
+		using namespace xefg_dispatch_dump;
+
+		// ClassifyLayerGroup: 1..11 = U-Net, 12..17 = Flow, 0 / >17 = Stock
+		CHECK(ClassifyLayerGroup(0) == DispatchGroup::Stock);
+		CHECK(ClassifyLayerGroup(1) == DispatchGroup::Unet);
+		CHECK(ClassifyLayerGroup(11) == DispatchGroup::Unet);
+		CHECK(ClassifyLayerGroup(12) == DispatchGroup::Flow);
+		CHECK(ClassifyLayerGroup(17) == DispatchGroup::Flow);
+		CHECK(ClassifyLayerGroup(18) == DispatchGroup::Stock);
+
+		// FNV-1a 64-bit deterministic hash & stock PSO tag formatting
+		const char sampleA[] = "DXBC_FLOW_TEST_A";
+		const char sampleB[] = "DXBC_FLOW_TEST_B";
+		const uint64_t hA = Fnv1a64(sampleA, sizeof(sampleA) - 1);
+		const uint64_t hB = Fnv1a64(sampleB, sizeof(sampleB) - 1);
+		CHECK(hA != hB);
+		CHECK(hA == Fnv1a64(sampleA, sizeof(sampleA) - 1));
+		const std::string tagA = FormatStockPsoTag(15948u, hA);
+		CHECK(tagA.rfind("stock:15948:", 0) == 0);
+		CHECK(tagA.size() == std::string("stock:15948:").size() + 16u);
+
+		// TicksToMicros & AreTimestampsReady sentinel handling
+		CHECK(std::fabs(TicksToMicros(1000ull, 1100ull, 100000000ull) - 1.0) < 1e-9);
+		CHECK(std::fabs(TicksToMicros(500ull, 200ull, 100000000ull) - 0.0) < 1e-9);
+		CHECK(std::fabs(TicksToMicros(100ull, 200ull, 0ull) - 0.0) < 1e-9);
+		const uint64_t pendingTicks[4] = { 10ull, 20ull, 30ull, kTimestampSentinel };
+		const uint64_t readyTicks[4] = { 10ull, 20ull, 30ull, 40ull };
+		CHECK(!AreTimestampsReady(nullptr, 4));
+		CHECK(!AreTimestampsReady(readyTicks, 0));
+		CHECK(!AreTimestampsReady(pendingTicks, 4));
+		CHECK(AreTimestampsReady(readyTicks, 4));
+
+		// ComputeGroupTotals + BuildProducerConsumerEdges + FormatDispatchGraphTsv
+		std::vector<DispatchRecord> recs;
+		// 0: flow layer 12 (fc1b8a04) writes res 0x1000, reads input 0x900
+		{
+			DispatchRecord r{};
+			r.index = 0; r.layer1Based = 12; r.group = ClassifyLayerGroup(12); r.mode = DispatchMode::Native;
+			r.name = "fc1b8a04"; r.gx = 80; r.gy = 90; r.gz = 7; r.barriersBefore = 2;
+			r.rootConsts = { 640u, 360u };
+			r.resources.push_back({ 0, 0, ResourceAccess::Srv, 0x900u, "input_feat", 640, 360, 28 });
+			r.resources.push_back({ 0, 1, ResourceAccess::Uav, 0x1000u, "flow_mid", 640, 360, 10 });
+			r.startTick = 1000ull; r.endTick = 11000ull; // 100 us at 100 MHz
+			recs.push_back(std::move(r));
+		}
+		// 1: stock XeFG dispatch reads 0x1000, writes 0x2000
+		{
+			DispatchRecord r{};
+			r.index = 1; r.layer1Based = 0; r.group = ClassifyLayerGroup(0); r.mode = DispatchMode::Stock;
+			r.name = "stock:4096:0123456789abcdef"; r.gx = 40; r.gy = 45; r.gz = 1; r.barriersBefore = 1;
+			r.resources.push_back({ 0, 0, ResourceAccess::Srv, 0x1000u, "flow_mid", 640, 360, 10 });
+			r.resources.push_back({ 0, 1, ResourceAccess::Uav, 0x2000u, "stock_out", 640, 360, 10 });
+			r.startTick = 12000ull; r.endTick = 17000ull; // 50 us at 100 MHz
+			recs.push_back(std::move(r));
+		}
+		// 2: U-Net chain step 11 reads 0x2000, writes 0x3000
+		{
+			DispatchRecord r{};
+			r.index = 2; r.layer1Based = 9; r.group = ClassifyLayerGroup(9); r.mode = DispatchMode::Chain;
+			r.name = "3ed03daf"; r.gx = 80; r.gy = 45; r.gz = 1; r.barriersBefore = 1;
+			r.resources.push_back({ 0, 0, ResourceAccess::Srv, 0x2000u, "stock_out", 640, 360, 10 });
+			r.resources.push_back({ 0, 1, ResourceAccess::Uav, 0x3000u, "unet_out", 1280, 720, 10 });
+			r.startTick = 18000ull; r.endTick = 43000ull; // 250 us at 100 MHz
+			recs.push_back(std::move(r));
+		}
+
+		const auto totals = ComputeGroupTotals(recs, 100000000ull);
+		CHECK(totals.totalCount == 3u && totals.unetCount == 1u && totals.flowCount == 1u && totals.stockCount == 1u);
+		CHECK(std::fabs(totals.totalUs - 400.0) < 1e-6);
+		CHECK(std::fabs(totals.flowUs - 100.0) < 1e-6);
+		CHECK(std::fabs(totals.stockUs - 50.0) < 1e-6);
+		CHECK(std::fabs(totals.unetUs - 250.0) < 1e-6);
+
+		const auto edges = BuildProducerConsumerEdges(recs);
+		CHECK(edges.size() == 4u);
+		// 0x900: external input (reader 0 only -> not intermediate)
+		CHECK(edges[0].resourcePtr == 0x900u && !edges[0].IsIntermediate() && edges[0].writers.empty() && edges[0].readers.size() == 1u);
+		// 0x1000: intermediate (writer 0 -> reader 1)
+		CHECK(edges[1].resourcePtr == 0x1000u && edges[1].IsIntermediate() && edges[1].writers.size() == 1u && edges[1].writers[0] == 0u && edges[1].readers.size() == 1u && edges[1].readers[0] == 1u);
+		// 0x2000: intermediate (writer 1 -> reader 2)
+		CHECK(edges[2].resourcePtr == 0x2000u && edges[2].IsIntermediate() && edges[2].writers[0] == 1u && edges[2].readers[0] == 2u);
+		// 0x3000: output (writer 2 only -> not intermediate)
+		CHECK(edges[3].resourcePtr == 0x3000u && !edges[3].IsIntermediate() && edges[3].writers.size() == 1u && edges[3].readers.empty());
+
+		const std::string tsv = FormatDispatchGraphTsv(recs, 100000000ull, "test_header");
+		CHECK(tsv.find("# test_header") != std::string::npos);
+		CHECK(tsv.find("ticks	us	p90_us	root_consts") != std::string::npos);
+		CHECK(tsv.find("fc1b8a04	flow	native") != std::string::npos);
+		CHECK(tsv.find("# SUMMARY") != std::string::npos);
+		CHECK(tsv.find("# PRODUCER_CONSUMER_EDGES") != std::string::npos);
+		CHECK(tsv.find("0x1000	flow_mid	640	360	10	yes	0	1") != std::string::npos);
+
+		CHECK(tsv.find("\tframe_index\tframe_count\n") != std::string::npos);
+
+		// v17r58b: multi-frame consecutive dump trigger (starts strictly on frameIndex==1) & filename formatting
+		CHECK(!ShouldStartMultiDump(120u, 121u, 1u, 0u, 3u));
+		CHECK(!ShouldStartMultiDump(121u, 121u, 2u, 0u, 3u));
+		CHECK(!ShouldStartMultiDump(122u, 121u, 3u, 0u, 3u));
+		CHECK(ShouldStartMultiDump(123u, 121u, 1u, 0u, 3u));
+		CHECK(ShouldStartMultiDump(124u, 121u, 2u, 1u, 3u));
+		CHECK(ShouldStartMultiDump(125u, 121u, 3u, 2u, 3u));
+		CHECK(!ShouldStartMultiDump(126u, 121u, 1u, 3u, 3u));
+		CHECK(ShouldStartMultiDump(121u, 121u, 0u, 0u, 1u));
+		CHECK(FormatDumpFilename(2560u, 1440u, 16, "rdna3", 0u, 0u, 0u, 1u) == "dispatch_graph_2560x1440_m16_rdna3.tsv");
+		CHECK(FormatDumpFilename(2560u, 1440u, 16, "rdna3", 1u, 3u, 0u, 3u) == "dispatch_graph_2560x1440_m16_rdna3_f3_i1_s0.tsv");
+		CHECK(FormatDumpFilename(2560u, 1440u, 16, "rdna3", 2u, 3u, 1u, 3u) == "dispatch_graph_2560x1440_m16_rdna3_f3_i2_s1.tsv");
+
+		// v17r54: ComputePercentileUs (p50 median + p90)
+		CHECK(ComputePercentileUs({}, 0.5) == 0.0);
+		CHECK(ComputePercentileUs({ 42.0 }, 0.9) == 42.0);
+		{
+			const double p50 = ComputePercentileUs({ 50.0, 10.0, 30.0, 20.0, 40.0 }, 0.5);
+			const double p90 = ComputePercentileUs({ 50.0, 10.0, 30.0, 20.0, 40.0 }, 0.9);
+			CHECK(p50 > 29.99 && p50 < 30.01);
+			CHECK(p90 > 45.99 && p90 < 46.01);
+		}
+	}
+
+	// v17r54: VariantSelectionPolicy (empty production table preserves behavior; sample table & ResClass)
+	{
+		using namespace xefg_wmma_variant;
+		using A = VulkanPolicy::AmdArch;
+		CHECK(ClassifyResolution(1920u, 1080u) == ResClass::Le1080p);
+		CHECK(ClassifyResolution(1280u, 720u) == ResClass::Le1080p);
+		CHECK(ClassifyResolution(2560u, 1440u) == ResClass::Le1440p);
+		CHECK(ClassifyResolution(3840u, 2160u) == ResClass::Gt1440p);
+
+		CHECK(!ShouldAdoptOverrideVariant(false, 1.50));
+		CHECK(!ShouldAdoptOverrideVariant(true, 1.029));
+		CHECK(ShouldAdoptOverrideVariant(true, 1.03));
+		CHECK(ShouldAdoptOverrideVariant(true, 1.15));
+
+		// Empty production table -> always LayerVariant::Default
+		CHECK(SelectVariant(A::Rdna4, "aa016078", ResClass::Le1440p) == LayerVariant::Default);
+		CHECK(SelectVariant(A::Rdna3, "3452733", ResClass::Gt1440p) == LayerVariant::Default);
+		CHECK(SelectVariant(A::Rdna2, "fc1b8a04", ResClass::Le1080p) == LayerVariant::Default);
+
+		// Sample table lookup
+		constexpr VariantOverrideEntry kSample[] = {
+			{ A::Rdna3, "748b0baf", ResClass::Le1080p, LayerVariant::Dot4Wave64 },
+			{ A::Rdna4, "3452733",  ResClass::Gt1440p, LayerVariant::LinAlg },
+		};
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna3, "748b0baf", ResClass::Le1080p) == LayerVariant::Dot4Wave64);
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna3, "748b0baf", ResClass::Le1440p) == LayerVariant::Default);
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna4, "3452733",  ResClass::Gt1440p) == LayerVariant::LinAlg);
+		CHECK(SelectVariantFromTable(kSample, 2u, A::Rdna4, "aa016078", ResClass::Gt1440p) == LayerVariant::Default);
+	}
+
+	// v17r55: LayerBenchPolicy (--shapes graph_*.tsv parsing -> gx*intelW, gy*intelH, gz + layer_bench TSV)
+	{
+		using namespace xefg_layer_bench;
+		const std::string sampleGraph =
+			"# v17r54 XeFgGraphProbe 2560x1440 f1 frame_idx=0 model=16 arch=rdna3\n"
+			"# timestamp_freq_hz=100000000	dispatches=3\n"
+			"idx	name	group	mode	gx	gy	gz	barriers_before	ticks	us	p90_us	root_consts	srv	uav\n"
+			"0	aa016078	unet	stock	80	45	1	1	1000	10.000	11.000	-	-	-\n"
+			"1	3ed03daf	unet	stock	160	45	1	1	2000	20.000	21.000	-	-	-\n"
+			"2	3452733	flow	stock	80	45	28	1	3000	30.000	32.000	-	-	-\n"
+			"3	stock:1234:abcdef	stock	stock	10	10	1	0	500	5.000	5.500	-	-	-\n"
+			"\n# SUMMARY\n";
+		const auto parsed = ParseGraphTsvShapes(sampleGraph);
+		CHECK(parsed.resLabel == "2560x1440");
+		CHECK(parsed.byProgram.size() == 3u);
+		// aa016078: intelW=16, intelH=16 -> 80*16=1280, 45*16=720
+		CHECK(parsed.byProgram.at("aa016078").outW == 1280u && parsed.byProgram.at("aa016078").outH == 720u && parsed.byProgram.at("aa016078").outZ == 1u);
+		// 3ed03daf: intelW=16, intelH=32 -> 160*16=2560, 45*32=1440
+		CHECK(parsed.byProgram.at("3ed03daf").outW == 2560u && parsed.byProgram.at("3ed03daf").outH == 1440u);
+		// 3452733: intelW=8, intelH=8 -> 80*8=640, 45*8=360, z=28
+		CHECK(parsed.byProgram.at("3452733").outW == 640u && parsed.byProgram.at("3452733").outH == 360u && parsed.byProgram.at("3452733").outZ == 28u);
+
+		const std::string btsv = FormatLayerBenchTsv({
+			{ "aa016078", "2560x1440", "dot4", 330.5, 340.0, 0.5200, true },
+			{ "aa016078", "2560x1440", "dot4_w64", 210.0, 215.0, 0.8185, true },
+			{ "aa016078", "2560x1440", "amd_ext_rdna3", 171.9, 175.0, 1.0000, true },
+		}, "test_bench");
+		CHECK(btsv.find("layer	res	variant	p50_us	p90_us	ratio_vs_default	exact") != std::string::npos);
+		CHECK(btsv.find("aa016078	2560x1440	dot4_w64	210.000	215.000	0.8185	EXACT") != std::string::npos);
+	}
+
+	{
+		// v17r58h: ValidateUNetChainDetailed failure diagnosis + UNetChainDiagTracker dedup/counters/300-exec summary.
+		using namespace xefg_unet_chain;
+		std::array<uint8_t, kUNetSteps> layers{};
+		std::array<uint32_t, kUNetSteps> cw{};
+		std::array<uint32_t, kUNetSteps> ch{};
+		uint32_t outW[kUNetSteps]{};
+		uint32_t outH[kUNetSteps]{};
+
+		// Build valid 2560x1440 chain dimensions.
+		uint32_t expectedOutW[kUNetSteps]{};
+		uint32_t expectedOutH[kUNetSteps]{};
+		CHECK(ComputeUNetDims(2560u, 1440u, expectedOutW, expectedOutH));
+		for (uint32_t i = 0; i < kUNetSteps; ++i)
+		{
+			layers[i] = kUNetDefs[i].layerIdx;
+			if (kUNetDefs[i].kind == UNetKind::Pool)
+			{
+				cw[i] = (i == 0u) ? 2560u : expectedOutW[i - 1u];
+				ch[i] = (i == 0u) ? 1440u : expectedOutH[i - 1u];
+			}
+			else
+			{
+				cw[i] = expectedOutW[i];
+				ch[i] = expectedOutH[i];
+			}
+		}
+		const auto okRes = ValidateUNetChainDetailed(layers, cw, ch, outW, outH);
+		CHECK(okRes.ok);
+		CHECK(okRes.reason == UNetValidateReason::Ok);
+		CHECK(std::string_view(UNetValidateReasonName(okRes.reason)) == "ok");
+
+		// BadSize
+		const auto badSize = ValidateUNetChainDetailed(std::span<const uint8_t>(layers.data(), kUNetSteps - 1u), cw, ch, outW, outH);
+		CHECK(!badSize.ok);
+		CHECK(badSize.reason == UNetValidateReason::BadSize);
+
+		// v17r58l: Real #394 graph-probe constants for 1080p, 1440p, 4K (padded encoder + true half-res decoder)
+		{
+			struct RealCase { uint32_t w[kUNetSteps]; uint32_t h[kUNetSteps]; };
+			const RealCase kRealCases[] = {
+				// 1080p: base 1024x544, target 960x540
+				{{1024,512,256,128,64, 120,120, 240,240, 480,480, 960},
+				 { 544,272,136, 68,34,  68, 68, 135,135, 270,270, 540}},
+				// 1440p: base 1280x736, target 1280x720
+				{{1280,640,320,160,80, 160,160, 320,320, 640,640, 1280},
+				 { 736,368,184, 92,46,  90, 90, 180,180, 360,360,  720}},
+				// 4K: base 2048x1088, target 1920x1080
+				{{2048,1024,512,256,128, 240,240, 480,480, 960,960, 1920},
+				 {1088, 544,272,136, 68, 135,135, 270,270, 540,540, 1080}},
+			};
+			for (const auto& rc : kRealCases)
+			{
+				uint32_t rw[kUNetSteps]{}, rh[kUNetSteps]{};
+				const auto vr = ValidateUNetChainDetailed(layers, rc.w, rc.h, rw, rh);
+				CHECK(vr.ok && vr.reason == UNetValidateReason::Ok);
+				CHECK(rw[11] == rc.w[11] && rh[11] == rc.h[11]);
+				uint32_t dw[kUNetSteps]{}, dh[kUNetSteps]{};
+				CHECK(ComputeUNetDims(rc.w[0], rc.h[0], rc.w[11], rc.h[11], dw, dh));
+				for (uint32_t i = 0; i < kUNetSteps; ++i)
+					CHECK(rw[i] == dw[i] && rh[i] == dh[i]);
+			}
+			// 1-unit mismatch at step 7 (cb391582) on 1440p must be rejected
+			auto bad1440H = std::array<uint32_t, kUNetSteps>{736,368,184,92,46, 90,90, 181,180, 360,360, 720};
+			uint32_t bw[kUNetSteps]{}, bh[kUNetSteps]{};
+			const auto vBad7 = ValidateUNetChainDetailed(layers, kRealCases[1].w, bad1440H, bw, bh);
+			CHECK(!vBad7.ok && vBad7.reason == UNetValidateReason::ShapeMismatch);
+			CHECK(vBad7.step == 7u && vBad7.gotH == 181u && vBad7.wantH == 180u);
+			// Target larger than padded base must be rejected
+			auto badTargetW = std::array<uint32_t, kUNetSteps>{1280,640,320,160,80, 160,160, 320,320, 640,640, 1281};
+			const auto vBadTgt = ValidateUNetChainDetailed(layers, badTargetW, kRealCases[1].h, bw, bh);
+			CHECK(!vBadTgt.ok && vBadTgt.reason == UNetValidateReason::ShapeMismatch && vBadTgt.step == 11u);
+		}
+
+		// BadBaseExtent
+		auto cwZero = cw;
+		cwZero[0] = 0u;
+		const auto badBase = ValidateUNetChainDetailed(layers, cwZero, ch, outW, outH);
+		CHECK(!badBase.ok);
+		CHECK(badBase.reason == UNetValidateReason::BadBaseExtent);
+		CHECK(badBase.step == 0u);
+
+		// LayerMismatch at step 5
+		auto badLayers = layers;
+		badLayers[5] = 99u;
+		const auto lm = ValidateUNetChainDetailed(badLayers, cw, ch, outW, outH);
+		CHECK(!lm.ok);
+		CHECK(lm.reason == UNetValidateReason::LayerMismatch);
+		CHECK(lm.step == 5u);
+		CHECK(lm.gotLayer == 99u);
+		CHECK(lm.wantLayer == kUNetDefs[5].layerIdx);
+
+		// ShapeMismatch at step 7
+		auto badCw = cw;
+		badCw[7] = 123u;
+		const auto sm = ValidateUNetChainDetailed(layers, badCw, ch, outW, outH);
+		CHECK(!sm.ok);
+		CHECK(sm.reason == UNetValidateReason::ShapeMismatch);
+		CHECK(sm.step == 7u);
+		CHECK(sm.gotW == 123u);
+		CHECK(sm.wantW == cw[7]);
+
+		// UNetChainDiagTracker: one-shot dedup per reject reason, counters, and 300-execute periodic summary.
+		UNetChainDiagTracker tr;
+		for (uint8_t r = 0; r < static_cast<uint8_t>(UNetDiagReject::Count); ++r)
+		{
+			const auto reason = static_cast<UNetDiagReject>(r);
+			CHECK(tr.ShouldLogReject(reason));
+			CHECK(!tr.ShouldLogReject(reason));
+			CHECK(UNetDiagRejectName(reason)[0] != '\0');
+		}
+		tr.NoteCaptureStart();
+		tr.NoteCaptureStart();
+		tr.NoteCaptureCompleted();
+		tr.NoteValidatePassed();
+		CHECK(tr.captureStarts == 2u);
+		CHECK(tr.captureCompleted == 1u);
+		CHECK(tr.validatePassed == 1u);
+
+		// Periodic summary fires strictly at multiples of 300 while inactive, and stops once active.
+		int summaries = 0;
+		for (uint32_t e = 1; e <= 600; ++e)
+		{
+			const bool fire = tr.NoteExecute(false);
+			CHECK(fire == (e == 300u || e == 600u));
+			if (fire) ++summaries;
+		}
+		CHECK(summaries == 2);
+		CHECK(tr.executesSeen == 600u);
+		for (uint32_t e = 0; e < 400; ++e)
+			CHECK(!tr.NoteExecute(true));
+		CHECK(tr.executesSeen == 600u);
+
+		tr.Reset();
+		CHECK(tr.executesSeen == 0u);
+		CHECK(tr.captureStarts == 0u);
+		CHECK(tr.ShouldLogReject(UNetDiagReject::NoRootSig));
+	}
+
+	// v17r58i: RDNA 2 default stock route policy (A/B wins over env & default; RDNA 3/4 unchanged).
+	{
+		using VulkanPolicy::AmdArch;
+		using VulkanPolicy::EffectiveD3D12ExecRoute;
+		using VulkanPolicy::ResolveEffectiveD3D12ExecRoute;
+
+		// RDNA 2 default -> Stock
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, false, false, 2u) == EffectiveD3D12ExecRoute::Stock);
+		// RDNA 2 with XEFG_RDNA2_DOT4=1 -> Dot4
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, true, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		// RDNA 2 with active A/B route=dot4 overrides default Stock
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, false, true, 1u) == EffectiveD3D12ExecRoute::Dot4);
+		// RDNA 2 with active A/B route=stock overrides XEFG_RDNA2_DOT4=1
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna2, false, true, true, 0u) == EffectiveD3D12ExecRoute::Stock);
+		// RDNA 3 unchanged: native -> Native, non-native -> Dot4 regardless of rdna2Dot4EnvOn
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, true, false, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, true, true, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, false, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, true, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		// RDNA 4 unchanged: native -> Native, non-native -> Dot4 regardless of rdna2Dot4EnvOn
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, true, false, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, false, false, false, 2u) == EffectiveD3D12ExecRoute::Dot4);
+		// A/B on RDNA 3/4 still selects Stock / Dot4 / Native cleanly
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, true, 0u) == EffectiveD3D12ExecRoute::Stock);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, true, 1u) == EffectiveD3D12ExecRoute::Dot4);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna4, true, false, true, 2u) == EffectiveD3D12ExecRoute::Native);
+		CHECK(ResolveEffectiveD3D12ExecRoute(AmdArch::Rdna3, false, false, true, 2u) == EffectiveD3D12ExecRoute::Dot4);
+	}
+
+	// v17r58j: U-Net capture survival across per-layer stock fallback + shape_reject bitmask dedup.
+	{
+		using xefg_unet_chain::ShouldPreserveUNetCaptureOnStockFallback;
+		using xefg_unet_chain::ShapeRejectLayerBit;
+
+		CHECK(ShouldPreserveUNetCaptureOnStockFallback(true, true));
+		CHECK(!ShouldPreserveUNetCaptureOnStockFallback(true, false));
+		CHECK(!ShouldPreserveUNetCaptureOnStockFallback(false, true));
+		CHECK(!ShouldPreserveUNetCaptureOnStockFallback(false, false));
+
+		CHECK(ShapeRejectLayerBit(0u) == 0u);
+		CHECK(ShapeRejectLayerBit(1u) == 1u);
+		CHECK(ShapeRejectLayerBit(17u) == (1u << 16u));
+		CHECK(ShapeRejectLayerBit(32u) == (1u << 31u));
+		CHECK(ShapeRejectLayerBit(33u) == 0u);
+	}
+
+	// v17r58m: Live per-layer WMMA disable mask policy (ParseWmmaLayerOff, WmmaLayerNativeEnabled, FormatWmmaLayerOffJson).
+	{
+		using namespace xefg_wmma_mask;
+		std::vector<std::string> unk;
+		CHECK(ParseWmmaLayerOff("34517926, 55e5d6b9 ,3453044", &unk) == 0x1C000u);
+		CHECK(unk.empty());
+		CHECK(ParseWmmaLayerOff("off=34517926, 55e5d6b9 ,3453044\n", &unk) == 0x1C000u);
+		CHECK(unk.empty());
+		CHECK(ParseWmmaLayerOff("flow", &unk) == 0x1F800u && unk.empty());
+		CHECK(ParseWmmaLayerOff("unet", &unk) == 0x7FFu && unk.empty());
+		CHECK(ParseWmmaLayerOff("suspect", &unk) == 0x1C000u && unk.empty());
+		CHECK(ParseWmmaLayerOff("all", &unk) == 0x1FFFFu && unk.empty());
+		CHECK(ParseWmmaLayerOff("none", &unk) == 0u && unk.empty());
+		CHECK(ParseWmmaLayerOff("# comment\noff=SUSPECT # inline", &unk) == 0x1C000u && unk.empty());
+		CHECK(ParseWmmaLayerOff("\xEF\xBB\xBFoff=suspect\r\n", &unk) == 0x1C000u && unk.empty());
+		CHECK(ParseWmmaLayerOff("zz,12345678", &unk) == 0u);
+		CHECK(unk.size() == 2u && unk[0] == "zz" && unk[1] == "12345678");
+		// Boundary checks: layer 0 and 18 must return false safely
+		CHECK(!WmmaLayerNativeEnabled(0u, 0u));
+		CHECK(!WmmaLayerNativeEnabled(0u, 18u));
+		CHECK(WmmaLayerNativeEnabled(0u, 1u));
+		CHECK(WmmaLayerNativeEnabled(0u, 17u));
+		CHECK(!WmmaLayerNativeEnabled(0x1C000u, 15u));
+		CHECK(!WmmaLayerNativeEnabled(0x1C000u, 16u));
+		CHECK(!WmmaLayerNativeEnabled(0x1C000u, 17u));
+		CHECK(WmmaLayerNativeEnabled(0x1C000u, 14u));
+		CHECK(WmmaLayerNativeEnabled(0x1C000u, 1u));
+		const auto js = FormatWmmaLayerOffJson(0x1C000u, "file", {});
+		CHECK(js == "\"off\":\"0x1C000\",\"layers\":[\"55e5d6b9\",\"34517926\",\"3453044\"],\"source\":\"file\",\"unknown\":[]");
+	}
+
+	// v17r58o (Part C): LayerBenchPolicy real-shape graph verification helpers.
+	{
+		using namespace xefg_layer_bench;
+		VerifyDataMode dm{};
+		CHECK(ParseVerifyDataMode("random", dm) && dm == VerifyDataMode::Random);
+		CHECK(ParseVerifyDataMode("saturate", dm) && dm == VerifyDataMode::Saturate);
+		CHECK(ParseVerifyDataMode("edge", dm) && dm == VerifyDataMode::Edge);
+		CHECK(!ParseVerifyDataMode("invalid", dm));
+		CHECK(std::string(VerifyDataModeName(VerifyDataMode::Saturate)) == "saturate");
+
+		// ParseResourceSlotToken including commas inside debugName and fmt
+		uint32_t tp = 99, sl = 99, w = 0, h = 0, fmt = 99;
+		CHECK(ParseResourceSlotToken("p0[2]=0xABCDEF(my,weird,name,320x184,fmt=61)", tp, sl, w, h, fmt));
+		CHECK(tp == 0u && sl == 2u && w == 320u && h == 184u && fmt == 61u);
+		CHECK(ParseResourceSlotToken("p0[2]=0x1(flow_buf,2688x1,fmt=0)", tp, sl, w, h, fmt));
+		CHECK(tp == 0u && sl == 2u && w == 2688u && h == 1u && fmt == 0u);
+		CHECK(!ParseResourceSlotToken("bad_token", tp, sl, w, h, fmt));
+		CHECK(!ParseResourceSlotToken("p0[0]=0x1(name,0x180,fmt=10)", tp, sl, w, h, fmt));
+
+		// ParseGraphVerifyCases:
+		// - U-Net Pool 198d6bf8 uses p0[2] for UAV (320x184, not 320x192)
+		// - Flow 3459485 uses p0[0] fmt=17, p0[1] UAV, p0[2] buffer 2688x1 fmt=0
+		// - Decoder 748b0baf uses p0[0]=in, p0[1]=skip, p0[2]=UAV
+		const std::string fakeGraph =
+			"# XeFgGraphProbe 2560x1440 f=1\n"
+			"idx\tname\tgroup\tmode\tgx\tgy\tgz\tbarriers\tticks\tus\tp90\troot_consts\tsrv\tuav\n"
+			"0\t198d6bf8\tPool\tstock\t80\t12\t1\t-\t0\t10.0\t11.0\t320,184,0,0\tp0[0]=0x1(in,640x368,fmt=61);p0[1]=0x1(in,640x368,fmt=61)\tp0[2]=0x2(out,320x184,fmt=61)\n"
+			"1\t3459485\tFlow\tstock\t20\t12\t7\t-\t0\t10.0\t11.0\t160,90,0,0\tp0[0]=0x3(in,160x90,fmt=17);p0[2]=0x4(buf,2688x1,fmt=0);p1[0]=0x5(w,1024x1,fmt=0)\tp0[1]=0x6(out,160x90,fmt=17)\n"
+			"2\t3459485\tFlow\tstock\t20\t12\t7\t-\t0\t10.0\t11.0\t160,90,0,0\tp0[0]=0x3(in,160x90,fmt=17);p0[2]=0x4(buf,2688x1,fmt=0);p1[0]=0x5(w,1024x1,fmt=0)\tp0[1]=0x6(out,160x90,fmt=17)\n"
+			"3\t748b0baf\tDecoder\tstock\t10\t12\t1\t-\t0\t20.0\t22.0\t160,90,0,0\tp0[0]=0x7(in,80x46,fmt=61);p0[1]=0x8(skip,160x92,fmt=61)\tp0[2]=0x9(out,160x90,fmt=61)\n"
+			"\n"
+			"# SUMMARY\n";
+		const auto cases = ParseGraphVerifyCases(fakeGraph);
+		CHECK(cases.size() == 3u);
+		CHECK(cases[0].program == "198d6bf8" && cases[0].inW == 640u && cases[0].inH == 368u && cases[0].outW == 320u && cases[0].outH == 184u);
+		CHECK(cases[1].program == "3459485" && cases[1].inW == 160u && cases[1].inH == 90u && cases[1].outW == 160u && cases[1].outH == 90u);
+		CHECK(cases[1].bindings.size() == 4u);
+		CHECK(cases[1].bindings[0].tableParam == 0u && cases[1].bindings[0].slotIndex == 0u && cases[1].bindings[0].fmt == 17u && !cases[1].bindings[0].isBuffer);
+		CHECK(cases[1].bindings[1].tableParam == 0u && cases[1].bindings[1].slotIndex == 2u && cases[1].bindings[1].w == 2688u && cases[1].bindings[1].isBuffer);
+		CHECK(cases[1].bindings[3].tableParam == 0u && cases[1].bindings[3].slotIndex == 1u && cases[1].bindings[3].isUav && cases[1].bindings[3].fmt == 17u);
+		CHECK(cases[2].program == "748b0baf" && cases[2].inW == 80u && cases[2].inH == 46u && cases[2].skipW == 160u && cases[2].skipH == 92u && cases[2].outW == 160u && cases[2].outH == 90u);
+
+		// EvaluateVerifyTexelDiff: exact match, interior mismatch (edge_only=0), and final-tile mismatch (edge_only=1)
+		const uint32_t W = 20u, H = 20u, S = 1u, BPT = 4u;
+		const uint64_t offs[1]{ 0u };
+		const uint32_t pitches[1]{ W * BPT };
+		std::vector<uint8_t> ref(W * H * BPT, 10u);
+		std::vector<uint8_t> cand = ref;
+		auto d0 = EvaluateVerifyTexelDiff(ref.data(), offs, pitches, cand.data(), offs, pitches, W, H, S, BPT, 8u, 8u);
+		CHECK(d0.match && d0.diffTexels == 0u && d0.totalTexels == 400u && d0.maxAbs == 0u && !d0.edgeOnly);
+
+		cand[(5u * W + 18u) * BPT + 1u] = 25u;
+		auto dEdge = EvaluateVerifyTexelDiff(ref.data(), offs, pitches, cand.data(), offs, pitches, W, H, S, BPT, 8u, 8u);
+		CHECK(!dEdge.match && dEdge.diffTexels == 1u && dEdge.maxAbs == 15u);
+		CHECK(dEdge.firstX == 18u && dEdge.firstY == 5u && dEdge.firstZ == 0u && dEdge.edgeOnly);
+
+		cand[(3u * W + 2u) * BPT + 0u] = 50u;
+		auto dInt = EvaluateVerifyTexelDiff(ref.data(), offs, pitches, cand.data(), offs, pitches, W, H, S, BPT, 8u, 8u);
+		CHECK(!dInt.match && dInt.diffTexels == 2u && dInt.maxAbs == 40u);
+		CHECK(dInt.firstX == 2u && dInt.firstY == 3u && dInt.firstZ == 0u && !dInt.edgeOnly);
+
+		// FormatLayerVerifyTsv: ok vs skipped_reject
+		const std::string tsv = FormatLayerVerifyTsv({
+			{ "34517926", "320x181", 20u, 12u, 4u, "amd_ext", "random", "ok", true, 0u, 231680u, 0u, "-", false },
+			{ "748b0baf", "160x90", 10u, 12u, 1u, "amd_ext", "edge", "skipped_reject", false, 0u, 14400u, 0u, "-", false },
+		}, "hdr");
+		CHECK(tsv.find("# hdr\n") == 0u);
+		CHECK(tsv.find("34517926\t320x181\t20\t12\t4\tamd_ext\trandom\tok\t1\t0\t231680\t0\t-\t-\n") != std::string::npos);
+		CHECK(tsv.find("748b0baf\t160x90\t10\t12\t1\tamd_ext\tedge\tskipped_reject\t-\t0\t14400\t0\t-\t-\n") != std::string::npos);
+	}
+
+	// v17r58p: ExtractRts0 from DXBC container vs raw serialized RS vs missing/truncated DXBC.
+	{
+		using xefg_layer_bench::ExtractRts0;
+		auto pushU32 = [](std::vector<uint8_t>& v, uint32_t x) {
+			v.push_back(uint8_t(x & 0xFFu));
+			v.push_back(uint8_t((x >> 8u) & 0xFFu));
+			v.push_back(uint8_t((x >> 16u) & 0xFFu));
+			v.push_back(uint8_t((x >> 24u) & 0xFFu));
+		};
+
+		// Valid DXBC with 2 chunks: SFI0 (4B) + RTS0 (12B payload)
+		std::vector<uint8_t> dxbc{ 'D','X','B','C' };
+		dxbc.resize(28u, 0u);
+		pushU32(dxbc, 2u); // numChunks at 28
+		const uint32_t off0 = 32u + 8u;       // 40
+		const uint32_t off1 = off0 + 8u + 4u; // 52
+		pushU32(dxbc, off0);
+		pushU32(dxbc, off1);
+		// Chunk 0: SFI0
+		dxbc.insert(dxbc.end(), { 'S','F','I','0' });
+		pushU32(dxbc, 4u);
+		pushU32(dxbc, 0x11223344u);
+		// Chunk 1: RTS0 (12-byte payload)
+		dxbc.insert(dxbc.end(), { 'R','T','S','0' });
+		pushU32(dxbc, 12u);
+		const std::vector<uint8_t> payload{ 2,0,0,0, 3,0,0,0, 24,0,0,0 };
+		dxbc.insert(dxbc.end(), payload.begin(), payload.end());
+
+		const auto got = ExtractRts0(dxbc);
+		CHECK(got.size() == payload.size());
+		CHECK(std::equal(got.begin(), got.end(), payload.begin(), payload.end()));
+
+		// Truncated DXBC (missing last byte of RTS0 payload) -> empty
+		std::vector<uint8_t> trunc = dxbc;
+		trunc.pop_back();
+		CHECK(ExtractRts0(trunc).empty());
+
+		// DXBC without RTS0 chunk -> empty
+		std::vector<uint8_t> noRts{ 'D','X','B','C' };
+		noRts.resize(28u, 0u);
+		pushU32(noRts, 1u);
+		pushU32(noRts, 36u);
+		noRts.insert(noRts.end(), { 'S','F','I','0' });
+		pushU32(noRts, 4u);
+		pushU32(noRts, 0u);
+		CHECK(ExtractRts0(noRts).empty());
+
+		// Raw serialized RS (non-DXBC) -> returned unchanged
+		CHECK(ExtractRts0(payload).size() == payload.size());
+		CHECK(ExtractRts0(payload).data() == payload.data());
+	}
+
+	// v17r58q: UpstreamParityFlags, NeedsHdrBootstrapReinit disable toggle, and FormatUpstreamParityLog.
+	{
+		using VulkanPolicy::UpstreamParityFlags;
+		using VulkanPolicy::FormatUpstreamParityLog;
+		using VulkanPolicy::NeedsHdrBootstrapReinit;
+		using VulkanPolicy::Dxgi::R10G10B10A2Unorm;
+
+		UpstreamParityFlags def{};
+		CHECK(!def.AnyDisabled());
+		CHECK(FormatUpstreamParityLog(def) == "upstream_parity \"hdr_bootstrap\":true,\"model_port\":true,\"input_clamp\":true,\"residency_patch\":true");
+
+		UpstreamParityFlags one{ true, false, false, false };
+		CHECK(one.AnyDisabled());
+		CHECK(FormatUpstreamParityLog(one) == "upstream_parity \"hdr_bootstrap\":false,\"model_port\":true,\"input_clamp\":true,\"residency_patch\":true");
+
+		UpstreamParityFlags all{ true, true, true, true };
+		CHECK(all.AnyDisabled());
+		CHECK(FormatUpstreamParityLog(all) == "upstream_parity \"hdr_bootstrap\":false,\"model_port\":false,\"input_clamp\":false,\"residency_patch\":false");
+
+		CHECK(NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, false, false));
+		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, false, true));
+		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 1u, false, false));
+		CHECK(!NeedsHdrBootstrapReinit(R10G10B10A2Unorm, 5u, true, false));
+	}
+
+	// v17r58r: ModelPortPolicy skip mask, address range overlap, and shared-edit formatting.
+	{
+		using namespace xefg_model_port;
+		std::vector<std::string> unk;
+		const uint32_t m1 = ParseModelPortSkip("tensor_fmt, sched", &unk);
+		CHECK(unk.empty());
+		CHECK(IsGroupSkipped(m1, EditGroup::TensorFmt));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT4));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT5));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT6));
+		CHECK(IsGroupSkipped(m1, EditGroup::SchedT7));
+		CHECK(!IsGroupSkipped(m1, EditGroup::StrideT6));
+		CHECK(!IsGroupSkipped(m1, EditGroup::Graph));
+
+		{
+			std::vector<std::string> unkAll;
+			CHECK(ParseModelPortSkip("all", &unkAll) == AllEditGroupsMask && unkAll.empty());
+			CHECK(AllEditGroupsMask == 0x3FFu);
+			CHECK(IsGroupSkipped(ParseModelPortSkip("ALL"), EditGroup::Graph) && IsGroupSkipped(ParseModelPortSkip("all"), EditGroup::Id));
+		}
+		const uint32_t m2 = ParseModelPortSkip(" ID , recon_tex , bad_tok , stride_t6 ", &unk);
+		CHECK(unk.size() == 1u && unk[0] == "bad_tok");
+		CHECK(IsGroupSkipped(m2, EditGroup::Id));
+		CHECK(IsGroupSkipped(m2, EditGroup::ReconTex));
+		CHECK(IsGroupSkipped(m2, EditGroup::StrideT6));
+		CHECK(!IsGroupSkipped(m2, EditGroup::Tables12));
+
+		CHECK(SchedGroupForTable(4u) == EditGroup::SchedT4);
+		CHECK(SchedGroupForTable(5u) == EditGroup::SchedT5);
+		CHECK(SchedGroupForTable(6u) == EditGroup::SchedT6);
+		CHECK(SchedGroupForTable(7u) == EditGroup::SchedT7);
+
+		const std::vector<AddressRange> ranges{
+			{ 0x1000u, 0x1080u, "fallback_tensor_vec_t5" },
+			{ 0x2000u, 0x2110u, "fallback_node_t6" },
+		};
+		CHECK(FindOverlappingRange(ranges, 0x0FFCu, 4u) == nullptr);
+		CHECK(FindOverlappingRange(ranges, 0x1080u, 4u) == nullptr);
+		const auto* ov1 = FindOverlappingRange(ranges, 0x1020u, 4u);
+		CHECK(ov1 != nullptr && ov1->tag == "fallback_tensor_vec_t5");
+		const auto* ov2 = FindOverlappingRange(ranges, 0x1FFEu, 4u);
+		CHECK(ov2 != nullptr && ov2->tag == "fallback_node_t6");
+
+		const auto ev = FormatSharedEditEvent(EditGroup::TensorFmt, 5u, "i17", 32u, "fallback_tensor_vec_t5", true);
+		CHECK(ev == "\"group\":\"tensor_fmt\",\"table\":5,\"key\":\"i17\",\"field\":32,\"owner\":\"fallback_tensor_vec_t5\",\"cow\":true");
+	}
+
+	// v17r58s: ShouldOverrideRootSignature gate (must return false when routeEnabled=false, e.g. DP4a model 18).
+	{
+		CHECK(VulkanPolicy::ShouldOverrideRootSignature(true, true, true, 1u));
+		CHECK(VulkanPolicy::ShouldOverrideRootSignature(true, true, true, 17u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, true, false, 1u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, true, false, 17u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(false, true, true, 1u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, false, true, 1u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(true, true, true, 0u));
+		CHECK(!VulkanPolicy::ShouldOverrideRootSignature(false, false, false, 0u));
+	}
+
+	// v17r58u: ColorFormatClass, CheckHudlessCompatibility, ResolveOutputInterpolatedSubrect, IsStrictSubrect
+	{
+		using C = VulkanPolicy::ColorFormatClass;
+		using R = VulkanPolicy::HudlessMismatchReason;
+
+		// DXGI: R8G8B8A8 and B8G8R8A8 (including SRGB/TYPELESS/X8) share Sdr8 class
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(28u) == C::Sdr8);  // R8G8B8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(29u) == C::Sdr8);  // R8G8B8A8_UNORM_SRGB
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(87u) == C::Sdr8);  // B8G8R8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(91u) == C::Sdr8);  // B8G8R8A8_UNORM_SRGB
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(88u) == C::Sdr8);  // B8G8R8X8_UNORM
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(24u, false) == C::Sdr10);
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(24u, true) == C::Hdr10);
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(10u) == C::Fp16);
+		CHECK(VulkanPolicy::ClassifyDxgiColorFormat(0u) == C::Unknown);
+
+		// Vulkan: R8G8B8A8 and B8G8R8A8 share Sdr8 class
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(37u) == C::Sdr8);    // VK_FORMAT_R8G8B8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(43u) == C::Sdr8);    // VK_FORMAT_R8G8B8A8_SRGB
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(44u) == C::Sdr8);    // VK_FORMAT_B8G8R8A8_UNORM
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(50u) == C::Sdr8);    // VK_FORMAT_B8G8R8A8_SRGB
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(51u) == C::Sdr8);    // VK_FORMAT_A8B8G8R8_UNORM_PACK32
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(57u) == C::Sdr8);    // VK_FORMAT_A8B8G8R8_SRGB_PACK32
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(58u, false) == C::Sdr10);
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(64u, true) == C::Hdr10);
+		CHECK(VulkanPolicy::ClassifyVkColorFormat(97u) == C::Fp16);
+
+		// Compatibility matrix
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(
+			VulkanPolicy::ClassifyDxgiColorFormat(28u), 28u, 2560u, 1440u,
+			VulkanPolicy::ClassifyDxgiColorFormat(87u), 87u, 2560u, 1440u) == R::None);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(
+			VulkanPolicy::ClassifyVkColorFormat(37u), 37u, 1920u, 1080u,
+			VulkanPolicy::ClassifyVkColorFormat(51u), 51u, 1920u, 1080u) == R::None);
+		// Identical Unknown raw formats (e.g. DXGI R11G11B10_FLOAT=26 or R16G16B16A16_UNORM=11) stay compatible
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Unknown, 26u, 2560u, 1440u, C::Unknown, 26u, 2560u, 1440u) == R::None);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Unknown, 26u, 2560u, 1440u, C::Sdr8, 28u, 2560u, 1440u) == R::FormatClass);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Fp16, 10u, 2560u, 1440u, C::Hdr10, 24u, 2560u, 1440u) == R::FormatClass);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Sdr8, 28u, 1280u, 720u, C::Sdr8, 28u, 2560u, 1440u) == R::Size);
+		CHECK(VulkanPolicy::CheckHudlessCompatibility(C::Fp16, 10u, 1280u, 720u, C::Sdr8, 28u, 2560u, 1440u) == R::FormatClassAndSize);
+		CHECK(std::string_view(VulkanPolicy::HudlessMismatchReasonName(R::FormatClassAndSize)) == "format_class|size");
+
+		// OutputInterpolatedSubrect fallback & clamping
+		const VulkanPolicy::Subrect2D bb{ 16u, 32u, 1920u, 1080u };
+		const auto rFallback = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			0u, 0u, 0u, 0u, false, false, false, false, bb, 2560u, 1440u);
+		CHECK(rFallback == bb);
+		CHECK(VulkanPolicy::IsStrictSubrect(rFallback, 2560u, 1440u));
+
+		// Explicit OutputInterpolatedSubrect overrides BackbufferSubrect
+		const auto rExplicit = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			0u, 100u, 2560u, 1240u, true, true, true, true, bb, 2560u, 1440u);
+		CHECK((rExplicit == VulkanPolicy::Subrect2D{ 0u, 100u, 2560u, 1240u }));
+		CHECK(VulkanPolicy::IsStrictSubrect(rExplicit, 2560u, 1440u));
+
+		// Full-screen subrect is not strict
+		const VulkanPolicy::Subrect2D full{ 0u, 0u, 2560u, 1440u };
+		CHECK(!VulkanPolicy::IsStrictSubrect(full, 2560u, 1440u));
+
+		// Out-of-bounds base clamps cleanly to full output resource
+		const auto rOob = VulkanPolicy::ResolveOutputInterpolatedSubrect(
+			3000u, 0u, 100u, 100u, true, true, true, true, bb, 2560u, 1440u);
+		CHECK(rOob == full);
+	}
+
+	// v17r59a: NGXHandle shared IDs (< 1,000,000 + wrap), ShareFlowsMode selection, foreign FG mod matching
+	{
+		std::set<uint32_t> seenIds;
+		std::atomic_uint32_t counter{ 0u };
+		for (int i = 0; i < 64; ++i)
+		{
+			const uint32_t id = NextNGXHandleId(counter);
+			const NGXHandleApi api = (i % 2 == 0) ? NGXHandleApi::D3D12 : NGXHandleApi::Vulkan;
+			const NGXHandle h{ id, api };
+			CHECK(h.Id >= 1u && h.Id < NGX_HANDLE_MAX_ID);
+			CHECK(seenIds.insert(h.Id).second);
+			CHECK(IsVulkanHandle(&h) == (api == NGXHandleApi::Vulkan));
+		}
+		CHECK(!IsVulkanHandle(nullptr));
+
+		// Wraparound check: 999,998 -> 999,999 -> 1 (always strictly < 1,000,000)
+		std::atomic_uint32_t wrapCounter{ NGX_HANDLE_MAX_ID - 3u };
+		CHECK(NextNGXHandleId(wrapCounter) == NGX_HANDLE_MAX_ID - 2u);
+		CHECK(NextNGXHandleId(wrapCounter) == NGX_HANDLE_MAX_ID - 1u);
+		CHECK(NextNGXHandleId(wrapCounter) == 1u);
+		CHECK(NextNGXHandleId(wrapCounter) == 2u);
+
+		// Shared allocator across D3D12 and Vulkan
+		const uint32_t s1 = AllocateSharedNGXHandleId();
+		const uint32_t s2 = AllocateSharedNGXHandleId();
+		CHECK(s1 >= 1u && s1 < NGX_HANDLE_MAX_ID);
+		CHECK(s2 >= 1u && s2 < NGX_HANDLE_MAX_ID);
+		CHECK(s2 == (s1 % (NGX_HANDLE_MAX_ID - 1u)) + 1u);
+
+		// ShareFlowsMode selection: PerFrame on DX12 nvngx, PerBatch on Vulkan and DX12 host
+		CHECK(ExecuteGuard::SelectShareFlowsMode(false, false) == ExecuteGuard::ShareFlowsMode::PerFrame);
+		CHECK(ExecuteGuard::SelectShareFlowsMode(true, false) == ExecuteGuard::ShareFlowsMode::PerBatch);
+		CHECK(ExecuteGuard::SelectShareFlowsMode(false, true) == ExecuteGuard::ShareFlowsMode::PerBatch);
+		CHECK(ExecuteGuard::SelectShareFlowsMode(true, true) == ExecuteGuard::ShareFlowsMode::PerBatch);
+
+		// Foreign FG mod detection
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"MFGUnlocker.dll"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"C:\\Games\\mods\\RTXMFG_v2.dll"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"mfgunlock-standalone.addon64"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"rtx-encore.dll"));
+		CHECK(ExecuteGuard::MatchForeignMfgModule(L"DLSSG-Transfusion.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"dlssg_to_xefg_intel_is_better.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"libxess_fg.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L"nvngx_dlssg.dll"));
+		CHECK(!ExecuteGuard::MatchForeignMfgModule(L""));
+	}
+
+	// v17r59c-1: PacingPolicy::SelectPacingMode & CadenceClock
+	{
+		using namespace Pacing;
+		const DriverCaps allCaps{ true, true, true };
+		const DriverCaps noCaps{ false, false, false };
+		const UserSettings autoUser{};
+
+		// 1. VSync on: Streamline (NvngxDx12), XefgNative (Host), CpuPacer (Vulkan - never XefgNative)
+		for (uint32_t vendor : { kVendorNvidia, kVendorAmd, kVendorIntel })
+		{
+			for (uint32_t fg : { 2u, 3u, 4u })
+			{
+				CHECK(SelectPacingMode(PacingRoute::NvngxDx12, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::Streamline);
+				CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::XefgNative);
+				CHECK(SelectPacingMode(PacingRoute::Vulkan, vendor, GpuArch::Rdna4, fg, true, allCaps, autoUser) == PacingMode::CpuPacer);
+			}
+		}
+
+		// 2. Host DX12: NVIDIA with flip metering -> FlipQueueNvMetered; AMD -> FlipQueue; Intel -> XefgNative unless FlipQueue forced
+		// v17r59c-2: DX12 host defaults to HostPresentWait at 3x+ on NVIDIA & AMD, and XefgNative at 2x
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 2u, false, allCaps, autoUser) == PacingMode::XefgNative);
+		UserSettings noNvMeter = autoUser;
+		noNvMeter.disableNvFlipMetering = true;
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noNvMeter) == PacingMode::HostPresentWait);
+		CHECK(ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, allCaps, autoUser));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, noCaps, autoUser));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, allCaps, noNvMeter));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, true, allCaps, autoUser));
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorAmd, false, allCaps, autoUser));
+		UserSettings fmOff = autoUser;
+		fmOff.flipMetering = FlipMeteringUserMode::Off;
+		CHECK(!ShouldUseNvFlipMetering(PacingMode::HostPresentWait, kVendorNvidia, false, allCaps, fmOff));
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::XefgNative);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, autoUser) == PacingMode::HostPresentWait);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, autoUser) == PacingMode::XefgNative);
+		UserSettings forceFlip = autoUser;
+		forceFlip.mode = PacingUserMode::FlipQueue;
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorIntel, GpuArch::Intel, 3u, false, allCaps, forceFlip) == PacingMode::FlipQueue);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, forceFlip) == PacingMode::FlipQueueNvMetered);
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, fmOff) == PacingMode::HostPresentWait);
+
+		// 3. NvngxDx12: always Streamline regardless of vendor/arch/fg/userMode
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 2u, false, allCaps, autoUser) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna4, 4u, false, allCaps, forceFlip) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorAmd, GpuArch::Rdna3, 2u, false, allCaps, autoUser) == PacingMode::Streamline);
+		CHECK(SelectPacingMode(PacingRoute::NvngxDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::Streamline);
+
+		// 4. Vulkan: NVIDIA with VK_NV_present_metering -> VkPresentMetering; otherwise CpuPacer (never XefgNative)
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, autoUser) == PacingMode::VkPresentMetering);
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, noCaps, autoUser) == PacingMode::CpuPacer);
+		UserSettings noVkMeter = autoUser;
+		noVkMeter.disableVkPresentMetering = true;
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, noVkMeter) == PacingMode::CpuPacer);
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorAmd, GpuArch::Rdna4, 3u, false, allCaps, autoUser) == PacingMode::CpuPacer);
+
+		// 5. User Xefg mode & XeFGNativeLatency gating (never with FlipQueue)
+		UserSettings xefgMode = autoUser;
+		xefgMode.mode = PacingUserMode::Xefg;
+		CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::XefgNative);
+		CHECK(SelectPacingMode(PacingRoute::Vulkan, kVendorNvidia, GpuArch::Nvidia, 3u, false, allCaps, xefgMode) == PacingMode::CpuPacer);
+		CHECK(AllowXeFGNativeLatency(PacingMode::XefgNative, 4u));
+		CHECK(AllowXeFGNativeLatency(PacingMode::Streamline, 4u));
+		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueue, 4u));
+		CHECK(!AllowXeFGNativeLatency(PacingMode::FlipQueueNvMetered, 4u));
+		CHECK(!AllowXeFGNativeLatency(PacingMode::XefgNative, 0u));
+
+		// 6. CadenceClock: 120 FPS -> 28 FPS scene transition (raises on 2nd slow frame)
+		CadenceClock clock;
+		clock.SetFgFactor(3u);
+		for (int i = 0; i < 10; ++i)
+			clock.ObserveSourceFrame(8.333);
+		CHECK(clock.IsStable());
+		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
+		CHECK(Near(clock.OutputIntervalMs(), 8.333 / 3.0, 1e-2f));
+
+		// 1st slow frame (28 FPS = 35.714 ms): must NOT raise yet (protects against isolated spikes)
+		clock.ObserveSourceFrame(35.714);
+		CHECK(clock.TargetFrameMs() < 12.0);
+		// 2nd consecutive slow frame: must raise immediately
+		clock.ObserveSourceFrame(35.714);
+		CHECK(Near(clock.TargetFrameMs(), 35.714, 1e-2f));
+
+		// 7. Recovery 28 FPS -> 120 FPS: only lowers on 3rd consecutive fast frame
+		clock.ObserveSourceFrame(8.333);
+		CHECK(clock.TargetFrameMs() > 30.0);
+		clock.ObserveSourceFrame(8.333);
+		CHECK(clock.TargetFrameMs() > 30.0);
+		clock.ObserveSourceFrame(8.333);
+		CHECK(Near(clock.TargetFrameMs(), 8.333, 1e-2f));
+
+		// 8. Isolated single spikes (both slow and fast): target must remain untouched on the spike itself
+		for (int i = 0; i < 8; ++i)
+			clock.ObserveSourceFrame(8.333);
+		const double beforeSlowSpike = clock.TargetFrameMs();
+		clock.ObserveSourceFrame(45.0);
+		CHECK(Near(clock.TargetFrameMs(), beforeSlowSpike, 1e-6f));
+		clock.ObserveSourceFrame(8.333);
+		CHECK(Near(clock.TargetFrameMs(), beforeSlowSpike, 1e-2f));
+		const double beforeFastSpike = clock.TargetFrameMs();
+		clock.ObserveSourceFrame(2.0);
+		CHECK(Near(clock.TargetFrameMs(), beforeFastSpike, 1e-6f));
+
+		// 9. Bimodal (two-peak) cadence: alternating 6.0 ms and 11.0 ms stays near ~8.5 ms
+		clock.Reset();
+		clock.ObserveSourceFrame(8.5);
+		for (int i = 0; i < 20; ++i)
+			clock.ObserveSourceFrame((i % 2 == 0) ? 6.0 : 11.0);
+		CHECK(clock.TargetFrameMs() > 7.5 && clock.TargetFrameMs() < 9.5);
+
+		// 10. Continuous FG factor changes preserve TargetFrameMs and recompute OutputIntervalMs
+		const double savedTarget = clock.TargetFrameMs();
+		clock.SetFgFactor(2u);
+		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+		CHECK(Near(clock.OutputIntervalMs(), savedTarget / 2.0, 1e-6f));
+		clock.SetFgFactor(6u);
+		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+		CHECK(Near(clock.OutputIntervalMs(), savedTarget / 6.0, 1e-6f));
+
+		// 11. Held or slept batches are never fed into the learning set
+		const uint32_t prevSamples = clock.SampleCount();
+		clock.ObserveSourceFrame(50.0, /*batchHeldOrSlept=*/true);
+		clock.ObserveSourceFrame(60.0, /*batchHeldOrSlept=*/true);
+		CHECK(clock.SampleCount() == prevSamples);
+		CHECK(clock.IgnoredSampleCount() == 2u);
+		CHECK(Near(clock.TargetFrameMs(), savedTarget, 1e-6f));
+	}
+
+
+	// ---- v17r59b: DX12 XeFG output host route policy, transactional patcher & unlock bytes ----
+	{
+		using namespace XeFgHost;
+
+		// 1. SelectHostRoute matrix
+		{
+			HostRouteInput in{};
+			in.userMode = HostMode::Auto;
+			in.vendorId = kVendorAmd;
+			in.versionSupported = true;
+			in.fgOutputIsXeFg = true;
+
+			auto d = SelectHostRoute(in);
+			CHECK(d.active && d.applyMfgPort && d.applyUnlock && std::string(d.reason) == "ok");
+
+			// NVIDIA non-Intel
+			in.vendorId = kVendorNvidia;
+			d = SelectHostRoute(in);
+			CHECK(d.active && d.applyMfgPort && d.applyUnlock && std::string(d.reason) == "ok");
+
+			// Intel native: pass-through without MfgPort or unlock
+			in.vendorId = kVendorIntel;
+			d = SelectHostRoute(in);
+			CHECK(d.active && !d.applyMfgPort && !d.applyUnlock && std::string(d.reason) == "intel_native");
+
+			// Foreign mod yields
+			in.vendorId = kVendorAmd;
+			in.hasForeignMod = true;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && !d.applyMfgPort && !d.applyUnlock && std::string(d.reason) == "foreign_mod");
+			in.hasForeignMod = false;
+
+			// Unsupported version: pass-through without MfgPort or unlock
+			in.versionSupported = false;
+			d = SelectHostRoute(in);
+			CHECK(d.active && !d.applyMfgPort && !d.applyUnlock && std::string(d.reason) == "unsupported_version");
+			in.versionSupported = true;
+
+			// User Off vs Env override (env wins over menu)
+			in.userMode = HostMode::Off;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "user_disabled");
+
+			in.envForceOn = true;
+			d = SelectHostRoute(in);
+			CHECK(d.active && d.applyMfgPort && d.applyUnlock && std::string(d.reason) == "ok");
+
+			in.envForceOff = true;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "env_disabled");
+			in.envForceOff = false;
+			in.envForceOn = false;
+			in.userMode = HostMode::Auto;
+
+			// Poisoned process permanently disables host route
+			in.poisoned = true;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "poisoned");
+			in.poisoned = false;
+
+			// Not XeFG output
+			in.fgOutputIsXeFg = false;
+			d = SelectHostRoute(in);
+			CHECK(!d.active && std::string(d.reason) == "not_host");
+		}
+
+		// 2. Pre-Init WMMA gate invariant (model 18 must NEVER enable WMMA / RS override)
+		CHECK(ShouldEnableWmmaForHostModel(16, true, true));
+		CHECK(!ShouldEnableWmmaForHostModel(18, true, true));
+		CHECK(!ShouldEnableWmmaForHostModel(17, true, true));
+		CHECK(!ShouldEnableWmmaForHostModel(16, false, true));
+		CHECK(!ShouldEnableWmmaForHostModel(16, true, false));
+
+		// 3. FindVendorGateSite: 1.3.1.78 exact match (0x20DA4F, disp 0xCC -> E9 CD 00 00 00 90)
+		{
+			std::vector<uint8_t> code(64, 0x90);
+			// Place pattern at offset 16 so patchRva = sectionRva + 23 == 0x20DA4F
+			const uint32_t sectionRva = 0x20DA4Fu - 23u;
+			const uint8_t pat[22] = {
+				0xE8, 0x11, 0x22, 0x33, 0x44,       // call is_intel
+				0x84, 0xC0,                         // test al, al
+				0x0F, 0x85, 0xCC, 0x00, 0x00, 0x00, // jne +0xCC (exit = +13 + 0xCC)
+				0x83, 0xFB, 0x01,                   // cmp ebx, 1
+				0x0F, 0x86, 0xC3, 0x00, 0x00, 0x00, // jbe +0xC3 (exit = +22 + 0xC3 == +13 + 0xCC)
+			};
+			std::memcpy(code.data() + 16, pat, sizeof(pat));
+			const auto m = FindVendorGateSite(code, sectionRva);
+			CHECK(m.found && !m.ambiguous);
+			CHECK(m.patchRva == kRefVendorGate13178);
+			CHECK(m.branchDisp == 0xCC);
+			const std::array<uint8_t, 6> expOrig = { 0x0F, 0x85, 0xCC, 0x00, 0x00, 0x00 };
+			const std::array<uint8_t, 6> expRepl = { 0xE9, 0xCD, 0x00, 0x00, 0x00, 0x90 };
+			CHECK(m.original == expOrig);
+			CHECK(m.replacement == expRepl);
+
+			// Non-converging branch target must be rejected
+			code[16 + 18] = 0xC4;
+			const auto bad = FindVendorGateSite(code, sectionRva);
+			CHECK(!bad.found && !bad.ambiguous);
+
+			// Duplicate match must be flagged ambiguous
+			code[16 + 18] = 0xC3;
+			std::memcpy(code.data() + 40, pat, sizeof(pat));
+			const auto dup = FindVendorGateSite(code, sectionRva);
+			CHECK(!dup.found && dup.ambiguous);
+		}
+
+		// 4. BuildXeFgUnlockPatches: 1.3.1.78 (4x, no libxell) and 1.3.4.95 (6x, with libxell 0xD1C9), NEVER 0x1A5DE4
+		{
+			VendorGateMatch vg{};
+			vg.found = true;
+			vg.patchRva = kRefVendorGate13178;
+			vg.original = { 0x0F, 0x85, 0xCC, 0x00, 0x00, 0x00 };
+			vg.replacement = { 0xE9, 0xCD, 0x00, 0x00, 0x00, 0x90 };
+
+			UnlockRvas rvas{ kRefOverrideClamp, kRefDefaultCeiling, kRefReportedMax, kRefLiveCountNoReinit, kRefLlGate };
+			std::vector<Patch> fgPatches;
+			std::vector<Patch> llPatches;
+
+			// 1.3.1.78 at 4x (3 generated): 5 FG sites, 0 LL sites, 0x1A5DE4 absent
+			CHECK(BuildXeFgUnlockPatches(3u, 0x16Cu, rvas, vg, true, fgPatches, llPatches));
+			CHECK(fgPatches.size() == 5u);
+			CHECK(llPatches.empty());
+			for (const auto& patch : fgPatches)
+				CHECK(patch.rva != kRefKeep2xModel);
+			CHECK(fgPatches[0].rva == kRefVendorGate13178 && fgPatches[0].size == 6u);
+			CHECK(fgPatches[1].rva == kRefDefaultCeiling && fgPatches[1].replacement[1] == 3u);
+			CHECK(fgPatches[2].rva == kRefOverrideClamp && fgPatches[2].original[2] == 0x6Cu && fgPatches[2].replacement[6] == 3u);
+			CHECK(fgPatches[3].rva == kRefReportedMax && fgPatches[3].replacement[1] == 3u);
+			CHECK(fgPatches[4].rva == kRefLiveCountNoReinit && fgPatches[4].size == 10u && fgPatches[4].replacement[2] == 0x00u);
+
+			// 1.3.4.95 at 6x (5 generated) with libxell gate: overrideCount = 0x18C, 1 LL patch
+			CHECK(BuildXeFgUnlockPatches(5u, 0x18Cu, rvas, vg, true, fgPatches, llPatches));
+			CHECK(fgPatches.size() == 5u);
+			CHECK(llPatches.size() == 1u);
+			CHECK(fgPatches[2].original[2] == 0x8Cu && fgPatches[2].original[3] == 0x01u && fgPatches[2].replacement[6] == 5u);
+			CHECK(llPatches[0].rva == kRefLlGate && llPatches[0].original[2] == 3u && llPatches[0].replacement[2] == 5u);
+
+			// Out-of-range generated count rejected
+			CHECK(!BuildXeFgUnlockPatches(1u, 0x16Cu, rvas, vg, false, fgPatches, llPatches));
+			CHECK(!BuildXeFgUnlockPatches(6u, 0x16Cu, rvas, vg, false, fgPatches, llPatches));
+		}
+
+		// 5. Transactional patcher: Preflight reject, mid-write Rollback, rollback-fail Poisoned, and reverse Restore
+		{
+			struct MockBackend
+			{
+				std::array<uint8_t, 64> mem{};
+				int failPreflightAt = -1;
+				int failWriteAt = -1;
+				int failRestoreAt = -1;
+				int writeCalls = 0;
+				int preflightCalls = 0;
+				std::vector<uint32_t> restoreOrder;
+
+				bool Preflight(Patch& p) noexcept
+				{
+					const int idx = preflightCalls++;
+					if (idx == failPreflightAt)
+						return false;
+					return std::memcmp(mem.data() + p.rva, p.original.data(), p.size) == 0;
+				}
+				bool Write(const Patch& p, bool restore) noexcept
+				{
+					const int idx = writeCalls++;
+					if (restore)
+					{
+						restoreOrder.push_back(p.rva);
+						if (failRestoreAt >= 0 && static_cast<int>(restoreOrder.size()) - 1 == failRestoreAt)
+							return false;
+						std::memcpy(mem.data() + p.rva, p.original.data(), p.size);
+						return true;
+					}
+					if (idx == failWriteAt)
+					{
+						// Simulate partial write before failing verification
+						mem[p.rva] = p.replacement[0];
+						return false;
+					}
+					std::memcpy(mem.data() + p.rva, p.replacement.data(), p.size);
+					return true;
+				}
+			};
+
+			auto make3Patches = []() {
+				std::vector<Patch> v(3);
+				v[0] = { 0u, 4u, { 1, 2, 3, 4 }, { 11, 12, 13, 14 }, 0, "p0" };
+				v[1] = { 8u, 4u, { 5, 6, 7, 8 }, { 15, 16, 17, 18 }, 0, "p1" };
+				v[2] = { 16u, 4u, { 9, 10, 11, 12 }, { 19, 20, 21, 22 }, 0, "p2" };
+				return v;
+			};
+
+			// Preflight rejection: zero writes occur
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				b.failPreflightAt = 2;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::Rejected);
+				CHECK(b.writeCalls == 0);
+			}
+
+			// Write failure at index 2: rolls back 2, 1, 0 in reverse order and restores original memory
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				const auto snapshot = b.mem;
+				b.failWriteAt = 2;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::RolledBack);
+				CHECK(b.mem == snapshot);
+				CHECK(b.restoreOrder.size() == 3u && b.restoreOrder[0] == 16u && b.restoreOrder[1] == 8u && b.restoreOrder[2] == 0u);
+			}
+
+			// Rollback failure: returns Poisoned
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				b.failWriteAt = 2;
+				b.failRestoreAt = 1;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::Poisoned);
+			}
+
+			// Happy path + reverse RestorePatches
+			{
+				MockBackend b{};
+				auto patches = make3Patches();
+				for (const auto& pt : patches)
+					std::memcpy(b.mem.data() + pt.rva, pt.original.data(), pt.size);
+				const auto snapshot = b.mem;
+				CHECK(InstallPatches(std::span<Patch>(patches), b) == PatchResult::Success);
+				CHECK(b.mem[0] == 11 && b.mem[8] == 15 && b.mem[16] == 19);
+				CHECK(RestorePatches(std::span<const Patch>(patches), b));
+				CHECK(b.mem == snapshot);
+				CHECK(b.restoreOrder.size() == 3u && b.restoreOrder[0] == 16u && b.restoreOrder[1] == 8u && b.restoreOrder[2] == 0u);
+			}
+		}
+	}
+
+	// v17r59c-2: HostPresentWaitPolicy (layout lookup, 16-byte abs jmp, HostWaitScheduler, TimestampDeadline, OutputIntervalStats)
+	{
+		using namespace Pacing;
+
+		// Layout lookup: pinned 1.3.1.78 succeeds, unknown timestamp/size returns nullptr
+		const auto* lay78 = FindHostPresentWaitLayout(0x69CB0F4Du, 0x015ED000u);
+		CHECK(lay78 != nullptr);
+		if (lay78)
+		{
+			CHECK(lay78->presentThunkRva == 0x25C0u);
+			CHECK(lay78->schedThunkRva == 0x3100u);
+			CHECK(lay78->timestampThunkRva == 0x3430u);
+			CHECK(lay78->presentThunkExpected[0] == 0xE9u);
+			CHECK(lay78->schedThunkExpected[0] == 0xE9u);
+			CHECK(lay78->timestampThunkExpected[0] == 0xE9u);
+		}
+		CHECK(FindHostPresentWaitLayout(0x12345678u, 0x015ED000u) == nullptr);
+		CHECK(FindHostPresentWaitLayout(0x69CB0F4Du, 0x01000000u) == nullptr);
+
+		// 1.3.4.95 lookup; size and timestamp of the two builds never mix
+		const auto* lay95 = FindHostPresentWaitLayout(0x6A95ED0Fu, 0x015D7000u);
+		CHECK(lay95 != nullptr && lay95 != lay78);
+		CHECK(FindHostPresentWaitLayout(0x6A95ED0Fu, 0x015ED000u) == nullptr);
+		CHECK(FindHostPresentWaitLayout(0x69CB0F4Du, 0x015D7000u) == nullptr);
+
+		// Every pinned thunk is E9 rel32 + 11 x CC and lands on its native function
+		for (const auto* lay : { lay78, lay95 })
+		{
+			if (!lay)
+				continue;
+			const std::array<std::pair<uint32_t, const std::array<uint8_t, 16>*>, 3> thunks = { {
+				{ lay->presentThunkRva, &lay->presentThunkExpected },
+				{ lay->schedThunkRva, &lay->schedThunkExpected },
+				{ lay->timestampThunkRva, &lay->timestampThunkExpected },
+			} };
+			const std::array<uint32_t, 3> natives = { lay->nativePresentRva, lay->schedFnRva, lay->timestampFnRva };
+			for (size_t i = 0; i < thunks.size(); ++i)
+			{
+				const auto& bytes = *thunks[i].second;
+				int32_t rel = 0;
+				std::memcpy(&rel, bytes.data() + 1, sizeof(rel));
+				CHECK(bytes[0] == 0xE9u);
+				CHECK(static_cast<uint32_t>(static_cast<int64_t>(thunks[i].first) + 5 + rel) == natives[i]);
+				bool pad = true;
+				for (size_t b = 5; b < 16; ++b)
+					pad = pad && bytes[b] == 0xCCu;
+				CHECK(pad);
+			}
+			CHECK(lay->pacedCallerRva > lay->nativePresentRva && lay->lastFrameCallerRva > lay->pacedCallerRva);
+		}
+		if (lay95)
+		{
+			CHECK(lay95->presentThunkRva == 0x2600u && lay95->nativePresentRva == 0x21CA50u);
+			CHECK(lay95->pacedCallerRva == 0x21D616u && lay95->lastFrameCallerRva == 0x21D798u);
+			CHECK(lay95->ringSnapshotFnRva == 0x222040u);
+			CHECK(lay95->limiterEnabledOffset == 0x340u && lay95->schedEnableOffset == 0x341u);
+			CHECK(lay95->ringOffset == 0x168u && lay95->ringMeasuredOffset == 0x1B8u);
+			CHECK(lay95->burstLimiterField == 0x28u && lay95->burstGateOffset == 0xC0u);
+		}
+
+		// BuildAbsoluteJump16 encoding: FF 25 00 00 00 00 <addr64> CC CC
+		{
+			const uintptr_t target = static_cast<uintptr_t>(0x00007FF612345678ULL);
+			const auto jmp = BuildAbsoluteJump16(target);
+			CHECK(jmp[0] == 0xFFu && jmp[1] == 0x25u && jmp[2] == 0x00u && jmp[3] == 0x00u && jmp[4] == 0x00u && jmp[5] == 0x00u);
+			uint64_t decoded = 0;
+			std::memcpy(&decoded, jmp.data() + 6, sizeof(decoded));
+			CHECK(decoded == static_cast<uint64_t>(target));
+			CHECK(jmp[14] == 0xCCu && jmp[15] == 0xCCu);
+		}
+
+		// HostWaitScheduler: 2x passthrough (count=1 -> multiplier=2)
+		{
+			HostWaitScheduler sched;
+			const auto p1 = sched.PlanWait(1, 1, 10000000LL, false);
+			const auto p2 = sched.PlanWait(1, 1, 25000000LL, false);
+			CHECK(!p1.active && p1.waitNs == 0);
+			CHECK(!p2.active && p2.waitNs == 0);
+		}
+
+		// HostWaitScheduler: 3x (count=2) steady 15 ms bursts -> 5 ms step, re-anchored each burst
+		{
+			HostWaitScheduler sched;
+			// Prime burst 0 at t=100ms, burst 1 at t=115ms -> median period = 15ms, step = 5ms
+			const auto prime = sched.PlanWait(1, 2, 100000000LL, false);
+			CHECK(!prime.active);
+			const auto b1f1 = sched.PlanWait(1, 2, 115000000LL, false);
+			CHECK(b1f1.active && !b1f1.late);
+			CHECK(b1f1.periodNs == 15000000LL);
+			CHECK(b1f1.stepNs == 5000000LL);
+			CHECK(b1f1.waitNs == 5000000LL);
+			// Frame 2 arrives 5ms later at t=120ms -> target = 125ms -> wait 5ms
+			const auto b1f2 = sched.PlanWait(2, 2, 120000000LL, false);
+			CHECK(b1f2.active && !b1f2.late && b1f2.waitNs == 5000000LL);
+		}
+
+		// HostWaitScheduler: late frames do not carry debt to next burst & catch-up capped at 3 slots
+		{
+			HostWaitScheduler sched;
+			sched.PlanWait(1, 4, 100000000LL, false); // 5x (count=4)
+			sched.PlanWait(1, 4, 120000000LL, false); // period=20ms, step=4ms, target=124ms
+			// Simulate 4 late frames arriving far past target (t=150ms)
+			const auto l1 = sched.PlanWait(2, 4, 150000000LL, false);
+			const auto l2 = sched.PlanWait(3, 4, 150000000LL, false);
+			const auto l3 = sched.PlanWait(4, 4, 150000000LL, false);
+			CHECK(l1.late && l1.waitNs == 0);
+			CHECK(l2.late && l2.waitNs == 0);
+			CHECK(l3.late && l3.waitNs == 0);
+			CHECK(sched.BurstCatchupCount() <= HostWaitScheduler::kMaxCatchupSlots);
+			// Next burst at t=160ms re-anchors cleanly without carrying timing debt
+			const auto nextBurst = sched.PlanWait(1, 4, 160000000LL, false);
+			CHECK(nextBurst.active && !nextBurst.late);
+			CHECK(nextBurst.waitNs == nextBurst.stepNs);
+		}
+
+		// HostWaitScheduler: NVIDIA flip metering skips waits for index > 1
+		{
+			HostWaitScheduler sched;
+			sched.PlanWait(1, 2, 100000000LL, true);
+			const auto f1 = sched.PlanWait(1, 2, 115000000LL, true);
+			const auto f2 = sched.PlanWait(2, 2, 115500000LL, true);
+			CHECK(f1.active && !f1.meteredSkip && f1.waitNs == 5000000LL);
+			CHECK(f2.active && f2.meteredSkip && f2.waitNs == 0);
+		}
+
+		// ComputeTimestampDeadline: 3x..6x restores median step when native ring clamp is smaller; 2x unchanged
+		{
+			HostWaitScheduler sched;
+			// 2x (countPlus1=2): unchanged
+			CHECK(sched.ComputeTimestampDeadline(100000000LL, 15000000LL, 10.0f, 1u, 2u) == 100000000LL);
+			// 3x (countPlus1=3): median=15ms (unit=5ms), ring=9ms (clampedUnit=3ms) -> shift = +2ms on index 1
+			const int64_t ts1 = sched.ComputeTimestampDeadline(100000000LL, 15000000LL, 9.0f, 1u, 3u);
+			CHECK(ts1 == 102000000LL);
+			// Index 2 in same burst adds fixed burstStep (5ms)
+			const int64_t ts2 = sched.ComputeTimestampDeadline(103000000LL, 15000000LL, 9.0f, 2u, 3u);
+			CHECK(ts2 == 107000000LL);
+			// 6x (countPlus1=6): median=18ms (unit=3ms), ring=12ms (clampedUnit=2ms) -> shift = +1ms on index 1
+			const int64_t ts6 = sched.ComputeTimestampDeadline(200000000LL, 18000000LL, 12.0f, 1u, 6u);
+			CHECK(ts6 == 201000000LL);
+		}
+
+		// ComputeOutputIntervalStats: steady 5ms intervals -> p50=p95=p99=5.0, stdDev=0.0
+		{
+			std::array<int64_t, 11> ts{};
+			for (size_t i = 0; i < ts.size(); ++i)
+				ts[i] = static_cast<int64_t>(i) * 5000000LL;
+			const auto st = ComputeOutputIntervalStats(ts.data(), ts.size());
+			CHECK(st.count == 10u);
+			CHECK(std::fabs(st.p50Ms - 5.0) < 1e-6);
+			CHECK(std::fabs(st.p95Ms - 5.0) < 1e-6);
+			CHECK(std::fabs(st.p99Ms - 5.0) < 1e-6);
+			CHECK(st.stdDevMs < 1e-6);
+		}
+	}
+
+	// v17r58w: WMMA partial-tile ceil dispatch (StockBounds b1) & Init grid-limit guard
+	{
+		// Exact 5 odd shapes seen on 1440p RDNA 3 Hell is Us (layers 7, 8, 11, 13, 14):
+		// Layer 7: 640x360 (stock 80x45, intel 8x8), tile 16x16 -> ceil 40x23
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(80u, 45u, 8u, 8u, 16u, 16u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(80u, 45u, 8u, 8u, 16u, 16u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 40u && partial.gy == 23u);
+			CHECK(partial.stockW == 640u && partial.stockH == 360u);
+		}
+		// Layer 8: 320x184 (stock 40x23, intel 8x8), tile 16x16 -> ceil 20x12
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(40u, 23u, 8u, 8u, 16u, 16u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(40u, 23u, 8u, 8u, 16u, 16u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 20u && partial.gy == 12u);
+			CHECK(partial.stockW == 320u && partial.stockH == 184u);
+		}
+		// Layer 11: 320x184 (stock 10x23, intel 32x8), tile 16x16 -> ceil 20x12
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(10u, 23u, 32u, 8u, 16u, 16u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(10u, 23u, 32u, 8u, 16u, 16u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 20u && partial.gy == 12u);
+			CHECK(partial.stockW == 320u && partial.stockH == 184u);
+		}
+		// Layers 13 & 14 (3459485/3452733): 1440p 40x24 (stock 5x3, intel 8x8), tile 16x8 -> ceil 3x3
+		{
+			const auto strict = VulkanPolicy::ComputeWmmaDispatchGrid(5u, 3u, 8u, 8u, 16u, 8u, false);
+			CHECK(!strict.ok);
+			const auto partial = VulkanPolicy::ComputeWmmaDispatchGrid(5u, 3u, 8u, 8u, 16u, 8u, true);
+			CHECK(partial.ok);
+			CHECK(partial.gx == 3u && partial.gy == 3u);
+			CHECK(partial.stockW == 40u && partial.stockH == 24u);
+		}
+		// v17r63: Layers 13 & 14 at 1080p (stock 4x3, intel 8x8 -> 32x24, tile 16x8 -> 2x3 exact in both modes)
+		// and Flow 34517926/3453044 at 1080p (stock 15x9, intel 8x8 -> 120x72, tile 16x8 -> strict reject, partial 8x9)
+		{
+			const auto exact1080 = VulkanPolicy::ComputeWmmaDispatchGrid(4u, 3u, 8u, 8u, 16u, 8u, false);
+			CHECK(exact1080.ok && exact1080.gx == 2u && exact1080.gy == 3u);
+			CHECK(exact1080.stockW == 32u && exact1080.stockH == 24u);
+			const auto flowStrict = VulkanPolicy::ComputeWmmaDispatchGrid(15u, 9u, 8u, 8u, 16u, 8u, false);
+			CHECK(!flowStrict.ok);
+			const auto flowPartial = VulkanPolicy::ComputeWmmaDispatchGrid(15u, 9u, 8u, 8u, 16u, 8u, true);
+			CHECK(flowPartial.ok && flowPartial.gx == 8u && flowPartial.gy == 9u);
+			CHECK(flowPartial.stockW == 120u && flowPartial.stockH == 72u);
+		}
+		// 1080p half-res (960x540 -> layer 7 480x272 or 480x270) & 4K half-res (1920x1080 -> 960x544 or 960x540)
+		{
+			const auto g1080 = VulkanPolicy::ComputeWmmaDispatchGrid(60u, 34u, 8u, 8u, 16u, 16u, true); // 480x272
+			CHECK(g1080.ok && g1080.gx == 30u && g1080.gy == 17u);
+			const auto g4k = VulkanPolicy::ComputeWmmaDispatchGrid(120u, 68u, 8u, 8u, 16u, 16u, true); // 960x544
+			CHECK(g4k.ok && g4k.gx == 60u && g4k.gy == 34u);
+			// Divisible shape works in both strict and partial modes
+			const auto even = VulkanPolicy::ComputeWmmaDispatchGrid(80u, 46u, 16u, 16u, 8u, 16u, false);
+			CHECK(even.ok && even.gx == 160u && even.gy == 46u);
+			// Zero & 65535 overflow rejected
+			CHECK(!VulkanPolicy::ComputeWmmaDispatchGrid(0u, 10u, 8u, 8u, 16u, 16u, true).ok);
+			CHECK(!VulkanPolicy::ComputeWmmaDispatchGrid(65536u, 1u, 16u, 16u, 16u, 16u, true).ok);
+		}
+		// DxbcRootSignatureParamCount: RTS0 part found among other parts; old 4-param shaders are told apart
+		{
+			auto put32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+				for (int k = 0; k < 4; ++k)
+					b[off + k] = static_cast<uint8_t>((v >> (8 * k)) & 0xFFu);
+			};
+			auto makeDxbc = [&](bool withRts0, uint32_t numParams) {
+				// header 32 + 2 offsets, part A ("DXIL", 4 bytes data), part B ("RTS0", 24 bytes data)
+				std::vector<uint8_t> b(40 + 12 + 32, 0);
+				b[0] = 'D'; b[1] = 'X'; b[2] = 'B'; b[3] = 'C';
+				put32(b, 28, 2u);
+				put32(b, 32, 40u);
+				put32(b, 36, 52u);
+				put32(b, 40, 0x4C495844u); // DXIL
+				put32(b, 44, 4u);
+				put32(b, 52, withRts0 ? 0x30535452u : 0x4E475349u); // RTS0 or ISGN
+				put32(b, 56, 24u);
+				put32(b, 60, 2u);          // RS version 1.1
+				put32(b, 64, numParams);
+				return b;
+			};
+			const auto rs5 = makeDxbc(true, 5u);
+			const auto rs4 = makeDxbc(true, 4u);
+			const auto noRs = makeDxbc(false, 5u);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(rs5.data(), rs5.size()) == 5);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(rs4.data(), rs4.size()) == 4);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(noRs.data(), noRs.size()) == -1);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(rs5.data(), 60u) == -1);   // truncated RTS0
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(nullptr, 0u) == -1);
+			auto bad = rs5;
+			bad[0] = 'X';
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(bad.data(), bad.size()) == -1);
+			auto wildOffset = rs5;
+			put32(wildOffset, 36, 0xFFFFFFF0u);
+			CHECK(VulkanPolicy::DxbcRootSignatureParamCount(wildOffset.data(), wildOffset.size()) == -1);
+		}
+
+		// WmmaLayerFitsGridLimit: standard resolutions pass, degenerate or >65535 groups fail
+		{
+			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(1920u, 1080u, 8u, 4u));
+			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(2560u, 1440u, 8u, 4u));
+			CHECK(VulkanPolicy::WmmaLayerFitsGridLimit(3840u, 2160u, 8u, 4u));
+			CHECK(!VulkanPolicy::WmmaLayerFitsGridLimit(0u, 1440u, 8u, 4u));
+			CHECK(!VulkanPolicy::WmmaLayerFitsGridLimit(1920u, 262145u, 8u, 4u)); // ceil(262145/4)=65537 > 65535
+		}
+	}
+
+	// v17r59d: DX12 host route Init model selection (by maxInterpolatedFrames) & ExecuteGuard dispatch policy
+	{
+		using namespace XeFgHost;
+
+		// CUDA host model gate mirrors WMMA gate: only model 16 enables CUDA
+		CHECK(ShouldEnableCudaForHostModel(16, true, true));
+		CHECK(!ShouldEnableCudaForHostModel(18, true, true));
+		CHECK(!ShouldEnableCudaForHostModel(17, true, true));
+		CHECK(!ShouldEnableCudaForHostModel(16, false, true));
+		CHECK(!ShouldEnableCudaForHostModel(16, true, false));
+
+		// 2x init (maxInterpolatedFrames == 1): MUST select DP4a model 18 with CUDA/WMMA OFF (rs_override=0)
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = true;
+			in.unlockedMax = 5u;
+			in.requestedMaxInterpolated = 1u;
+			in.effectivePath = HostPathPreference::Wmma;
+			in.wmmaReady = true;
+			in.cudaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 18);
+			CHECK(!d.overrideToDp4a);
+			CHECK(d.overrideModel == 0);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+			CHECK(d.effectiveMaxInterpolated == 1u);
+		}
+
+		// 0xFFFFFFFF (USE_MAX_SUPPORTED) with unlock succeeded -> model 16 + CUDA/WMMA enabled per path, overrideModel=16
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = true;
+			in.unlockedMax = 5u;
+			in.requestedMaxInterpolated = kUseMaxSupportedInterpolatedFrames;
+			in.effectivePath = HostPathPreference::Cuda;
+			in.cudaReady = true;
+			const auto dCuda = SelectHostInitModel(in);
+			CHECK(dCuda.model == 16);
+			CHECK(!dCuda.overrideToDp4a);
+			CHECK(dCuda.overrideModel == 16);
+			CHECK(dCuda.useCuda);
+			CHECK(!dCuda.useWmma);
+			CHECK(dCuda.effectiveMaxInterpolated == 5u);
+
+			in.effectivePath = HostPathPreference::Wmma;
+			in.cudaReady = false;
+			in.wmmaReady = true;
+			const auto dWmma = SelectHostInitModel(in);
+			CHECK(dWmma.model == 16);
+			CHECK(dWmma.overrideModel == 16);
+			CHECK(!dWmma.useCuda);
+			CHECK(dWmma.useWmma);
+			CHECK(dWmma.effectiveMaxInterpolated == 5u);
+
+			in.effectivePath = HostPathPreference::XmxPort;
+			const auto dDxil = SelectHostInitModel(in);
+			CHECK(dDxil.model == 16);
+			CHECK(dDxil.overrideModel == 16);
+			CHECK(std::string_view(dDxil.reason) == "mfg16_dxil");
+			CHECK(!dDxil.useCuda);
+			CHECK(!dDxil.useWmma);
+		}
+
+		// 0xFFFFFFFF when unlock failed -> clamped to 1 (2x), so model 18 with CUDA/WMMA OFF
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = false;
+			in.unlockedMax = 0u;
+			in.requestedMaxInterpolated = kUseMaxSupportedInterpolatedFrames;
+			in.effectivePath = HostPathPreference::Cuda;
+			in.cudaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 18);
+			CHECK(d.overrideModel == 0);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+			CHECK(d.effectiveMaxInterpolated == 1u);
+		}
+
+		// User explicitly picks Fallback (DP4a) on 3x+ -> model 18 with overrideToDp4a=true, overrideModel=18 (v17r65: same as the nvngx Fallback), CUDA/WMMA OFF
+		{
+			HostInitModelInput in{};
+			in.hostAttached = true;
+			in.mfgPortInstalled = true;
+			in.unlockSucceeded = true;
+			in.unlockedMax = 3u;
+			in.requestedMaxInterpolated = 3u;
+			in.effectivePath = HostPathPreference::Fallback;
+			in.cudaReady = true;
+			in.wmmaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 18);
+			CHECK(d.overrideToDp4a);
+			CHECK(d.overrideModel == 18);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+			CHECK(d.effectiveMaxInterpolated == 3u);
+		}
+
+		// Intel native -> model 17, overrideModel=0 (clear), CUDA/WMMA OFF
+		{
+			HostInitModelInput in{};
+			in.intelNative = true;
+			in.requestedMaxInterpolated = kUseMaxSupportedInterpolatedFrames;
+			in.cudaReady = true;
+			in.wmmaReady = true;
+			const auto d = SelectHostInitModel(in);
+			CHECK(d.model == 17);
+			CHECK(!d.overrideToDp4a);
+			CHECK(d.overrideModel == 0);
+			CHECK(!d.useCuda);
+			CHECK(!d.useWmma);
+		}
+
+		// ExecuteGuard host dispatch policy: CUDA, WMMA D3D12, ShareFlows (PerBatch & PerFrame), and pass-through
+		{
+			HostExecuteInput in{};
+			in.hostAttached = true;
+			in.model = 16;
+			in.cudaEnabled = true;
+			in.numInterpolatedFrames = 3u;
+			in.firstFrameIndex = 0u;
+			in.paramFrameCount = 0u; // PerBatch (all 3 frames)
+			const auto aCuda = SelectHostExecuteAction(in);
+			CHECK(aCuda.kind == HostExecuteKind::AdoptCuda);
+			CHECK(aCuda.perBatch);
+			CHECK(aCuda.frameIndex == 1u);
+			CHECK(aCuda.frameCount == 3u);
+
+			in.cudaEnabled = false;
+			in.wmmaEnabled = true;
+			in.wmmaUsesD3D12Override = true;
+			const auto aWmma = SelectHostExecuteAction(in);
+			CHECK(aWmma.kind == HostExecuteKind::WmmaD3D12);
+
+			// RDNA3 without native D3D12 WMMA override -> pass-through DXIL (no BeginDot4)
+			in.wmmaUsesD3D12Override = false;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			// Model 18 + ShareFlows ON + PerBatch (frameCount==0, 3 generated frames)
+			in.model = 18;
+			in.wmmaEnabled = false;
+			in.shareFlowsEnabled = true;
+			in.numInterpolatedFrames = 3u;
+			in.firstFrameIndex = 0u;
+			in.paramFrameCount = 0u;
+			const auto aSfBatch = SelectHostExecuteAction(in);
+			CHECK(aSfBatch.kind == HostExecuteKind::ShareFlows);
+			CHECK(aSfBatch.perBatch);
+			CHECK(aSfBatch.frameIndex == 1u);
+			CHECK(aSfBatch.frameCount == 3u);
+
+			// Model 18 + ShareFlows ON + PerFrame (frameCount==1, firstFrameIndex==1 -> 1-based frameIndex 2)
+			in.firstFrameIndex = 1u;
+			in.paramFrameCount = 1u;
+			const auto aSfFrame = SelectHostExecuteAction(in);
+			CHECK(aSfFrame.kind == HostExecuteKind::ShareFlows);
+			CHECK(!aSfFrame.perBatch);
+			CHECK(aSfFrame.frameIndex == 2u);
+			CHECK(aSfFrame.frameCount == 3u);
+
+			// 2x (numInterpolatedFrames==1) or ShareFlows OFF or yielded or Intel model 17 -> None
+			in.numInterpolatedFrames = 1u;
+			in.firstFrameIndex = 0u;
+			in.paramFrameCount = 0u;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			in.numInterpolatedFrames = 3u;
+			in.shareFlowsEnabled = false;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			in.shareFlowsEnabled = true;
+			in.yielded = true;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+
+			in.yielded = false;
+			in.model = 17;
+			CHECK(SelectHostExecuteAction(in).kind == HostExecuteKind::None);
+		}
+	}
+
+	// v17r59e: CompareBuildStamp (match, mismatch, empty, local)
+	{
+		using PluginDiagnostics::BuildStampState;
+		using PluginDiagnostics::CompareBuildStamp;
+
+		const auto match = CompareBuildStamp("b998d17a1234", "b998d17a1234\r\n");
+		CHECK(match.state == BuildStampState::Match);
+		CHECK(match.dllId == "b998d17a1234");
+		CHECK(match.programsId == "b998d17a1234");
+
+		const auto mismatch = CompareBuildStamp("b998d17a1234", " ef32ae0f5678 \n");
+		CHECK(mismatch.state == BuildStampState::Mismatch);
+		CHECK(mismatch.dllId == "b998d17a1234");
+		CHECK(mismatch.programsId == "ef32ae0f5678");
+
+		const auto emptyFile = CompareBuildStamp("b998d17a1234", "  \r\n");
+		CHECK(emptyFile.state == BuildStampState::Unknown);
+
+		const auto localDll = CompareBuildStamp("local", "b998d17a1234");
+		CHECK(localDll.state == BuildStampState::Unknown);
+	}
+
+	// v17r59e: StuckWatch (menu low presents, 3-window stuck, recovery, FG disabled)
+	{
+		using Pacing::StuckWatch;
+		using Pacing::StuckWatchEvent;
+
+		StuckWatch w{};
+		// Low presents (menu/pause) should never trigger stuck
+		for (int i = 0; i < 5; ++i)
+			CHECK(w.Feed(true, 2u, 20u, 0u) == StuckWatchEvent::None);
+
+		// 3 consecutive windows with >= 60 presents and 0 executes -> Stuck on 3rd, silent on 4th
+		CHECK(w.Feed(true, 2u, 60u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 75u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 60u, 0u) == StuckWatchEvent::Stuck);
+		CHECK(w.Feed(true, 2u, 80u, 0u) == StuckWatchEvent::None);
+
+		// Execute resumes -> Recovered, and can alert again if it gets stuck later
+		CHECK(w.Feed(true, 2u, 90u, 3u) == StuckWatchEvent::Recovered);
+		CHECK(w.Feed(true, 2u, 90u, 5u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 65u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 65u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 65u, 0u) == StuckWatchEvent::Stuck);
+
+		// FG disabled or numInterpolated == 0 resets state cleanly without Recovered
+		CHECK(w.Feed(false, 2u, 100u, 0u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 2u, 100u, 1u) == StuckWatchEvent::None);
+		CHECK(w.Feed(true, 0u, 100u, 0u) == StuckWatchEvent::None);
+	}
+
+	// v17r60: Linux/RADV coopmat tuning flag, WG_SWIZZLE, Flow tile_h selection, TOPS, and 1-in-300/10s CoopLayerUsWindow
+	{
+		using namespace VulkanPolicy;
+
+		// ResolveCoopMatTune: default OFF, ini enables, env overrides both ways
+		CHECK(!ResolveCoopMatTune(L"", false));
+		CHECK(ResolveCoopMatTune(L"", true));
+		CHECK(ResolveCoopMatTune(L"1", false));
+		CHECK(ResolveCoopMatTune(L"true", false));
+		CHECK(ResolveCoopMatTune(L"on", false));
+		CHECK(!ResolveCoopMatTune(L"0", true));
+		CHECK(!ResolveCoopMatTune(L"off", true));
+		CHECK(!ResolveCoopMatTune(L"false", true));
+		CHECK(ResolveCoopMatTune(L"bogus", true));
+		CHECK(!ResolveCoopMatTune(L"bogus", false));
+
+		// ParseCoopMatSwizzle: OFF -> always 8; ON -> 4 default, env overrides 0..32
+		CHECK(ParseCoopMatSwizzle(L"", false) == 8u);
+		CHECK(ParseCoopMatSwizzle(L"4", false) == 8u);
+		CHECK(ParseCoopMatSwizzle(L"", true) == 4u);
+		CHECK(ParseCoopMatSwizzle(L"0", true) == 0u);
+		CHECK(ParseCoopMatSwizzle(L"1", true) == 0u);
+		CHECK(ParseCoopMatSwizzle(L"off", true) == 0u);
+		CHECK(ParseCoopMatSwizzle(L" 8 ", true) == 8u);
+		CHECK(ParseCoopMatSwizzle(L"16", true) == 16u);
+		CHECK(ParseCoopMatSwizzle(L"64", true) == 32u);
+		CHECK(ParseCoopMatSwizzle(L"abc", true) == 4u);
+
+		// SelectFlowTileHForWidth: tune OFF -> 8; tune ON -> <=2048: 4, <=3072: 8, >3072: 16
+		CHECK(SelectFlowTileHForWidth(1920u, false) == 8u);
+		CHECK(SelectFlowTileHForWidth(3840u, false) == 8u);
+		CHECK(SelectFlowTileHForWidth(0u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(1280u, true) == 4u);
+		CHECK(SelectFlowTileHForWidth(1920u, true) == 4u);
+		CHECK(SelectFlowTileHForWidth(2048u, true) == 4u);
+		CHECK(SelectFlowTileHForWidth(2049u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(2560u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(3072u, true) == 8u);
+		CHECK(SelectFlowTileHForWidth(3073u, true) == 16u);
+		CHECK(SelectFlowTileHForWidth(3840u, true) == 16u);
+		CHECK(SelectFlowTileHForWidth(7680u, true) == 16u);
+
+		// ComputeCoopMatLayerOps & ComputeCoopMatTops
+		CHECK(ComputeCoopMatLayerOps(0u, 100u, 100u) == 0u);
+		CHECK(ComputeCoopMatLayerOps(18u, 100u, 100u) == 0u);
+		CHECK(ComputeCoopMatLayerOps(1u, 0u, 100u) == 0u);
+		// Layer 1 (L_aa016078, pool2x2=1, 1->1 block): 4 * W * H * 9 * 16 * 16 * 2
+		CHECK(ComputeCoopMatLayerOps(1u, 100u, 50u) == 4ULL * 100ULL * 50ULL * 9ULL * 16ULL * 16ULL * 2ULL);
+		// Layer 5 (L_50f0c205, pool2x2=0, 8->4 blocks): W * H * 9 * 128 * 64 * 2
+		CHECK(ComputeCoopMatLayerOps(5u, 64u, 32u) == 64ULL * 32ULL * 9ULL * 128ULL * 64ULL * 2ULL);
+		// Layer 12 (L_fc1b8a04, Flow 14->14 blocks = 224->224 ch): W * H * 9 * 224 * 224 * 2
+		const uint64_t flowOps = ComputeCoopMatLayerOps(12u, 480u, 270u);
+		CHECK(flowOps == 480ULL * 270ULL * 9ULL * 224ULL * 224ULL * 2ULL);
+		// Layer 15 (L_flow16_acc17, Flow 4->4 blocks = 64->64 ch): W * H * 9 * 64 * 64 * 2
+		CHECK(ComputeCoopMatLayerOps(15u, 240u, 135u) == 240ULL * 135ULL * 9ULL * 64ULL * 64ULL * 2ULL);
+		// TOPS: 1e12 ops in 1e6 us (1s) == 1.0 TOPS; 1e11 ops in 1000 us == 100.0 TOPS
+		CHECK(ComputeCoopMatTops(0u, 100.0) == 0.0);
+		CHECK(ComputeCoopMatTops(1000000ULL, 0.0) == 0.0);
+		CHECK(std::abs(ComputeCoopMatTops(1000000000000ULL, 1000000.0) - 1.0) < 1e-9);
+		CHECK(std::abs(ComputeCoopMatTops(100000000000ULL, 1000.0) - 100.0) < 1e-9);
+
+		// CoopLayerUsWindow: 1-in-300 sampling and 10s reporting cadence
+		CHECK(CoopLayerUsWindow::ShouldSample(0u));
+		CHECK(!CoopLayerUsWindow::ShouldSample(1u));
+		CHECK(!CoopLayerUsWindow::ShouldSample(299u));
+		CHECK(CoopLayerUsWindow::ShouldSample(300u));
+		CHECK(!CoopLayerUsWindow::ShouldSample(301u));
+		CHECK(CoopLayerUsWindow::ShouldSample(600u));
+
+		CoopLayerUsWindow usWin{};
+		usWin.AddLaunch(12u, 2000.0, 480u, 270u);
+		usWin.AddLaunch(15u, 500.0, 240u, 135u);
+		auto r1 = usWin.EndSampledBatch(1000u);
+		CHECK(!r1.ready);
+		usWin.AddLaunch(12u, 3000.0, 480u, 270u);
+		usWin.AddLaunch(15u, 500.0, 240u, 135u);
+		auto r2 = usWin.EndSampledBatch(10999u);
+		CHECK(!r2.ready);
+		usWin.AddLaunch(12u, 1000.0, 480u, 270u);
+		usWin.AddLaunch(15u, 500.0, 240u, 135u);
+		auto r3 = usWin.EndSampledBatch(11000u);
+		CHECK(r3.ready);
+		CHECK(r3.samples == 3u);
+		CHECK(r3.entryCount == 2u);
+		CHECK(r3.entries[0].layer == 12u);
+		CHECK(r3.entries[1].layer == 15u);
+		CHECK(std::abs(r3.entries[0].usPerBatch - 2000.0) < 1e-6);
+		CHECK(std::abs(r3.entries[1].usPerBatch - 500.0) < 1e-6);
+		CHECK(std::abs(r3.totalUs - 2500.0) < 1e-6);
+		CHECK(r3.totalTops > 0.0);
+		// Window resets after emitting
+		CHECK(usWin.samples == 0u);
+	}
+
+	// v17r61: SplatPaddedPolicy (splat classification, HalfInputs gating, HudTimingWanted)
+	{
+		using namespace xefg_splat_policy;
+		CHECK(IsKnownSplatByteSize(4000u));
+		CHECK(IsKnownSplatByteSize(4008u));
+		CHECK(IsKnownSplatByteSize(4012u));
+		CHECK(!IsKnownSplatByteSize(3996u));
+		CHECK(ClassifyNativeSplat(4000u, "00000000") == SplatKind::Native4000);
+		CHECK(ClassifyNativeSplat(4008u, kNativeSplatStandardSha256) == SplatKind::MotionAwareStandard);
+		CHECK(ClassifyNativeSplat(4008u, "deadbeef") == SplatKind::None);
+		CHECK(ClassifyNativeSplat(4012u, kNativeSplatInvertedSha256) == SplatKind::MotionAwareInverted);
+		CHECK(ParseSplatPadOverride("0") == SplatPadOverride::ForceOff);
+		CHECK(ParseSplatPadOverride("off") == SplatPadOverride::ForceOff);
+		CHECK(ParseSplatPadOverride("1") == SplatPadOverride::ForceOn);
+		CHECK(ParseSplatPadOverride("on") == SplatPadOverride::ForceOn);
+		CHECK(ParseSplatPadOverride("auto") == SplatPadOverride::Auto);
+		CHECK(ParseSplatPadOverride("") == SplatPadOverride::Auto);
+
+		const auto d1 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::Auto);
+		CHECK(!d1.smallInputs && d1.halfUsable && !d1.runHalfInputs && !d1.padSplat && !d1.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(d1)) == "0");
+
+		const auto d2 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 960u, 540u, 960u, 540u, false, true, SplatPadOverride::Auto);
+		CHECK(d2.smallInputs && !d2.halfUsable && !d2.runHalfInputs && d2.padSplat && !d2.deniedNoPaddedSplat);
+
+		const auto d3 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 960u, 540u, 960u, 540u, false, true, SplatPadOverride::ForceOff);
+		CHECK(d3.smallInputs && !d3.padSplat);
+
+		const auto d4 = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, true, true, SplatPadOverride::Auto);
+		CHECK(d4.halfUsable && d4.runHalfInputs && d4.padSplat && !d4.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(d4)) == "1");
+
+		const auto dNoPad = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, true, false, SplatPadOverride::Auto);
+		CHECK(!dNoPad.runHalfInputs && !dNoPad.padSplat && dNoPad.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(dNoPad)) == "no_padded_splat");
+
+		const auto dForceOff = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, true, true, SplatPadOverride::ForceOff);
+		CHECK(!dForceOff.runHalfInputs && !dForceOff.padSplat && dForceOff.deniedNoPaddedSplat);
+		CHECK(std::string_view(HalfInputsSummaryTag(dForceOff)) == "no_padded_splat");
+
+		const auto dForceOn = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::ForceOn);
+		CHECK(!dForceOn.runHalfInputs && dForceOn.padSplat);
+
+		CHECK(!HudTimingWanted(1000ull, 0ull));
+		CHECK(HudTimingWanted(1000ull, 1000ull));
+		CHECK(HudTimingWanted(2999ull, 1000ull));
+		CHECK(!HudTimingWanted(3000ull, 1000ull));
+		CHECK(!HudTimingWanted(999ull, 1000ull));
+	}
+
+	// v17r71: RDNA 3 per-layer amd_ext guard removed (RX 7800 XT v17r63: Run 4 per-layer forced ~150 FPS clean
+	// [>=146 FPS gate]; A/B median real stock 5.113 ms / per-layer 4.016 ms / chain 4.011 ms; synthetic 17/17 EXACT).
+	// Plus VRAM drift scene-load fix and fg_reset policy.
+	{
+		using namespace xefg_unet_chain;
+		// 1. RDNA 3 + amd_ext always allows per-layer regardless of chain state, Vulkan bridge, or XEFG_RDNA3_PERLAYER
+		for (auto st : { ChainInstallState::Idle, ChainInstallState::Compiling, ChainInstallState::SelfTestPending, ChainInstallState::Ready, ChainInstallState::Unavailable })
+		{
+			for (bool chainActive : { false, true })
+			{
+				for (bool chainFailed : { false, true })
+				{
+					for (bool vkAvail : { false, true })
+					{
+						for (bool forceEnv : { false, true })
+						{
+							const auto a = ResolveRdna3PerLayerGuard(UNetArch::Rdna3, true, st, chainActive, chainFailed, vkAvail, forceEnv);
+							CHECK(a == Rdna3PerLayerGuardAction::AllowPerLayer);
+							CHECK(!ShouldGuardPerLayerToStock(a));
+							CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(a)) == "none");
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Helper mapping checks remain consistent
+		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::AllowPerLayer));
+		CHECK(ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::WarmupChainOnStock));
+		CHECK(ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::FallbackStockDxil));
+		CHECK(!ShouldGuardPerLayerToStock(Rdna3PerLayerGuardAction::FallbackVulkanBridge));
+		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::FallbackVulkanBridge)) == "vulkan_bridge");
+		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::FallbackStockDxil)) == "stock");
+		CHECK(std::string_view(Rdna3PerLayerGuardFallbackName(Rdna3PerLayerGuardAction::WarmupChainOnStock)) == "stock");
+
+		// 3. RDNA 4, non-RDNA3, and non-amd_ext backends also return AllowPerLayer
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna4, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna4, true, ChainInstallState::Unavailable, false, true, false, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::None, true, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+		CHECK(ResolveRdna3PerLayerGuard(UNetArch::Rdna3, false, ChainInstallState::Unavailable, false, false, true, false) == Rdna3PerLayerGuardAction::AllowPerLayer);
+
+		// 7. VRAM drift warning fix: Hell is Us scene load (4218 -> 7626 MiB then flat) must NOT emit 0-streak warning
+		VulkanPolicy::VramDriftTracker sceneJump;
+		for (int i = 0; i < 16; ++i)
+			sceneJump.Sample(4218u, 16384u, 8u);
+		bool anySceneWarn = false;
+		for (int w = 1; w <= 20; ++w)
+		{
+			VulkanPolicy::VramDriftReport r{};
+			for (int i = 0; i < 30; ++i)
+				r = sceneJump.Sample(7626u, 16384u, 8u);
+			if (r.warn)
+				anySceneWarn = true;
+			if (w >= 2)
+				CHECK(r.risingStreak == 0u);
+		}
+		CHECK(!anySceneWarn);
+
+		// Slow sustained leak still warns AND reports risingStreak > 0
+		VulkanPolicy::VramDriftTracker sustainedSlow;
+		for (int i = 0; i < 16; ++i)
+			sustainedSlow.Sample(5000u, 16384u, 8u);
+		VulkanPolicy::VramDriftReport slowOut{};
+		for (int w = 1; w <= 10; ++w)
+			for (int i = 0; i < 30; ++i)
+				slowOut = sustainedSlow.Sample(5000u + uint32_t(w * 60), 16384u, 8u);
+		CHECK(slowOut.ready && slowOut.warn && slowOut.risingStreak >= 3u);
+
+		// 8. FgResetPolicy: multi-reason formatting + streak/change coalescing
+		CHECK(FgResetPolicy::FormatReasons(0u).empty());
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kGameReset) == "game_reset");
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kGameReset | FgResetPolicy::kSubrect | FgResetPolicy::kHudlessMismatch) ==
+			"game_reset,subrect,hudless_mismatch");
+		CHECK(FgResetPolicy::FormatReasons(FgResetPolicy::kLongPause | FgResetPolicy::kCameraCut | FgResetPolicy::kGhostBuster | FgResetPolicy::kUiCooldown) ==
+			"long_pause,camera_cut,ghostbuster,ui_cooldown");
+
+		FgResetPolicy::Tracker tr;
+		CHECK(!tr.Observe(true, 0u));
+		CHECK(!tr.Observe(false, 0u));
+		CHECK(tr.Observe(false, FgResetPolicy::kGameReset));
+		CHECK(!tr.Observe(false, FgResetPolicy::kGameReset));
+		CHECK(tr.Observe(false, FgResetPolicy::kGameReset | FgResetPolicy::kSubrect));
+		CHECK(!tr.Observe(false, FgResetPolicy::kGameReset | FgResetPolicy::kSubrect));
+		CHECK(tr.Observe(false, FgResetPolicy::kUiCooldown));
+		CHECK(!tr.Observe(true, 0u));
+		CHECK(tr.Observe(false, FgResetPolicy::kUiCooldown));
+	}
+
+	// v17r64: RDNA 2 Vulkan coopmat opt-in, CUDA layer mask, CUDA crash-latch, and game_reset_storm + continuous fg_reset
+	{
+		// Item 9: AllowVulkanCoopMatrix — RDNA 2 blocked by default, allowed with opt-in; other archs unchanged
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT"));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73BFu, "AMD Radeon RX 6800 XT", true));
+		CHECK(!VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x73DFu, "AMD Radeon RX 6700 XT", true));
+		// Other architectures unchanged regardless of rdna2OptIn
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x747Eu, "AMD Radeon RX 7800 XT", true));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x1002u, 0x7550u, "AMD Radeon RX 9070 XT", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x8086u, 0x56A0u, "Intel Arc A770", false));
+		CHECK(VulkanPolicy::AllowVulkanCoopMatrix(0x10DEu, 0x2684u, "NVIDIA GeForce RTX 4090", false));
+		CHECK(!VulkanPolicy::ParseRdna2CoopMatOptIn(L""));
+		CHECK(!VulkanPolicy::ParseRdna2CoopMatOptIn(L"0"));
+		CHECK(VulkanPolicy::ParseRdna2CoopMatOptIn(L"1"));
+		CHECK(VulkanPolicy::ParseRdna2CoopMatOptIn(L" true "));
+
+		// Item 5: XEFG_CUDA_LAYER_OFF parsing (e.g. Flow layers 11/12/13)
+		const auto cudaMask = xefg_cuda_policy::ParseCudaLayerOffDetailed("fc1b8a04, 3459485, 3452733");
+		CHECK(cudaMask.unknown.empty());
+		CHECK(cudaMask.offMask == ((1u << 11) | (1u << 12) | (1u << 13)));
+		CHECK(xefg_cuda_policy::ParseCudaLayerOff("flow") == ((1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15) | (1u << 16)));
+
+		// Item 6: CUDA crash-latch keyed by (build, device_id, driver_version) + XEFG_CUDA_FORCE=1 override
+		const xefg_cuda_policy::CrashLatchKey k1{ "Dec 12 2026 07:13:11", 0x2484u, "32.0.15.6636" };
+		const std::string serialized = xefg_cuda_policy::FormatCrashLatchRecord({ true, k1 });
+		const auto parsed = xefg_cuda_policy::ParseCrashLatchRecord(serialized);
+		CHECK(parsed.armed && parsed.key == k1);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, k1, false) == xefg_cuda_policy::CrashLatchDecision::LatchedOff);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, k1, true) == xefg_cuda_policy::CrashLatchDecision::ForceOverride);
+		// Different build, device, or driver automatically clears/ignores old latch
+		const xefg_cuda_policy::CrashLatchKey kNewBuild{ "Dec 13 2026 09:00:00", 0x2484u, "32.0.15.6636" };
+		const xefg_cuda_policy::CrashLatchKey kNewDev{ "Dec 12 2026 07:13:11", 0x2206u, "32.0.15.6636" };
+		const xefg_cuda_policy::CrashLatchKey kNewDrv{ "Dec 12 2026 07:13:11", 0x2484u, "32.0.15.7216" };
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, kNewBuild, false) == xefg_cuda_policy::CrashLatchDecision::Proceed);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, kNewDev, false) == xefg_cuda_policy::CrashLatchDecision::Proceed);
+		CHECK(xefg_cuda_policy::EvaluateCrashLatch(parsed, kNewDrv, false) == xefg_cuda_policy::CrashLatchDecision::Proceed);
+		CHECK(xefg_cuda_policy::IsForceOverrideEnvValue(L" 1 "));
+		CHECK(!xefg_cuda_policy::IsForceOverrideEnvValue(L"0"));
+
+		// Item 7: GameResetStormDetector (> 30 consecutive DLSSG.Reset frames) + Tracker logging with pairValid=true
+		FgResetPolicy::GameResetStormDetector storm;
+		for (uint32_t i = 1; i <= FgResetPolicy::kGameResetStormThreshold; ++i)
+		{
+			const auto r = storm.Observe(true, false);
+			CHECK(r.effectiveGameReset && !r.stormActive && !r.justEnteredStorm);
+		}
+		const auto entered = storm.Observe(true, false);
+		CHECK(!entered.effectiveGameReset && entered.stormActive && entered.justEnteredStorm && entered.consecutiveFrames == 31u);
+		const auto stayed = storm.Observe(true, false);
+		CHECK(!stayed.effectiveGameReset && stayed.stormActive && !stayed.justEnteredStorm);
+		// Clearing DLSSG.Reset resets storm counter
+		const auto cleared = storm.Observe(false, false);
+		CHECK(!cleared.effectiveGameReset && !cleared.stormActive);
+		const auto fresh = storm.Observe(true, false);
+		CHECK(fresh.effectiveGameReset && !fresh.stormActive);
+
+		// Tracker logs continuous reset reason even when pairValid stayed true
+		FgResetPolicy::Tracker trCont;
+		CHECK(trCont.Observe(true, FgResetPolicy::kSubrect));
+		CHECK(!trCont.Observe(true, FgResetPolicy::kSubrect));
+		CHECK(!trCont.Observe(true, 0u));
+		CHECK(trCont.Observe(true, FgResetPolicy::kSubrect));
+	}
+
+	// v17r65/v17r66: DP4A Performance (model 18 stock + ShareFlows/FlowUp/PaddedSplat, NO matrix cores)
+	{
+		using namespace xefg_dp4a_perf;
+
+		// Hard guard on RDNA 3 (all matrix backends available): NEVER selects amd_ext, linalg, or coopmat
+		RouteInput rdna3{};
+		rdna3.requestedPath = kPathDp4aPerformance;
+		rdna3.vendorId = kVendorAmd;
+		rdna3.isRdna3 = true;
+		rdna3.hasAmdExt = true;
+		rdna3.hasLinAlg = true;
+		rdna3.hasCoopMat = true;
+		const auto d3 = ResolveRoute(rdna3);
+		CHECK(d3.active && !d3.matrixAllowed && d3.matrixBackend == MatrixBackend::None && d3.model == 18);
+
+		// Hard guard on RDNA 4 (all matrix backends available): NEVER selects amd_ext, linalg, or coopmat
+		RouteInput rdna4 = rdna3;
+		rdna4.isRdna3 = false;
+		rdna4.isRdna4 = true;
+		const auto d4 = ResolveRoute(rdna4);
+		CHECK(d4.active && !d4.matrixAllowed && d4.matrixBackend == MatrixBackend::None && d4.model == 18);
+
+		// Hard guard on NVIDIA RTX: NEVER selects cuda tensor backend
+		RouteInput rtx{};
+		rtx.requestedPath = kPathDp4aPerformance;
+		rtx.vendorId = 0x10DEu;
+		rtx.hasCuda = true;
+		const auto dRtx = ResolveRoute(rtx);
+		CHECK(dRtx.active && !dRtx.matrixAllowed && dRtx.matrixBackend == MatrixBackend::None && dRtx.model == 18);
+
+		// Env disable turns route off while keeping matrixAllowed=false
+		RouteInput envOff = rdna3;
+		envOff.envDisabled = true;
+		const auto dOff = ResolveRoute(envOff);
+		CHECK(!dOff.active && !dOff.matrixAllowed && dOff.matrixBackend == MatrixBackend::None);
+
+		// GuardMatrixBackend strips every matrix backend on Dp4aPerformance (5) and Fallback (2), preserves on WMMA (4)
+		CHECK(GuardMatrixBackend(kPathDp4aPerformance, MatrixBackend::AmdDriverExt) == MatrixBackend::None);
+		CHECK(GuardMatrixBackend(kPathDp4aPerformance, MatrixBackend::DirectXLinAlg) == MatrixBackend::None);
+		CHECK(GuardMatrixBackend(kPathDp4aPerformance, MatrixBackend::VulkanCoopMat) == MatrixBackend::None);
+		CHECK(GuardMatrixBackend(kPathDp4aPerformance, MatrixBackend::CudaTensor) == MatrixBackend::None);
+		CHECK(GuardMatrixBackend(kPathFallback, MatrixBackend::AmdDriverExt) == MatrixBackend::None);
+		CHECK(GuardMatrixBackend(kPathWmma, MatrixBackend::AmdDriverExt) == MatrixBackend::AmdDriverExt);
+		CHECK(GuardMatrixBackend(kPathWmma, MatrixBackend::DirectXLinAlg) == MatrixBackend::DirectXLinAlg);
+		CHECK(GuardMatrixBackend(kPathWmma, MatrixBackend::VulkanCoopMat) == MatrixBackend::VulkanCoopMat);
+
+		// NeedsD3D12PortInstall must be false for Dp4aPerformance (model 18)
+		CHECK(!VulkanPolicy::NeedsD3D12PortInstall(kPathDp4aPerformance, false));
+		CHECK(!VulkanPolicy::NeedsD3D12PortInstall(kPathDp4aPerformance, true));
+
+		// Host route treats Dp4aPerformance as model 18 with CUDA=false and WMMA=false
+		XeFgHost::HostInitModelInput hostIn{};
+		hostIn.hostAttached = true;
+		hostIn.mfgPortInstalled = true;
+		hostIn.unlockSucceeded = true;
+		hostIn.unlockedMax = 4u;
+		hostIn.requestedMaxInterpolated = 3u;
+		hostIn.effectivePath = XeFgHost::HostPathPreference::Dp4aPerformance;
+		hostIn.cudaReady = true;
+		hostIn.wmmaReady = true;
+		const auto hostDec = XeFgHost::SelectHostInitModel(hostIn);
+		CHECK(hostDec.model == 18 && !hostDec.useCuda && !hostDec.useWmma && hostDec.overrideToDp4a);
+
+		// v17r66: Auto-select gate switches RDNA 2 on D3D12 ONLY when user is on Auto (!userExplicitPath)
+		CHECK(ShouldAutoSelectDp4aPerformance(kVendorAmd, true, true, false));
+		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, true, true, true));   // saved INI choice wins
+		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, true, false, false)); // Vulkan stays Fallback
+		CHECK(!ShouldAutoSelectDp4aPerformance(kVendorAmd, false, true, false)); // RDNA 3/4 stays WMMA
+		CHECK(!ShouldAutoSelectDp4aPerformance(0x10DEu, false, true, false));    // NVIDIA stays CUDA
+
+		// v17r66: Fallback (conservative) vs DP4A Performance (optimized) + explicit user/env override precedence
+		const auto fbDefault = ResolveDp4aFeatures({ kPathFallback, true, false, -1 });
+		CHECK(!fbDefault.wantShareFlows && !fbDefault.wantFlowUp && !fbDefault.allowPaddedSplat && fbDefault.conservativeFallback);
+
+		const auto fbShareOn = ResolveDp4aFeatures({ kPathFallback, true, true, -1 });
+		CHECK(fbShareOn.wantShareFlows && fbShareOn.wantFlowUp && !fbShareOn.allowPaddedSplat && !fbShareOn.conservativeFallback);
+
+		const auto fbPadOn = ResolveDp4aFeatures({ kPathFallback, true, false, 1 });
+		CHECK(!fbPadOn.wantShareFlows && !fbPadOn.wantFlowUp && fbPadOn.allowPaddedSplat && !fbPadOn.conservativeFallback);
+
+		const auto perfDefault = ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, -1 });
+		CHECK(perfDefault.wantShareFlows && perfDefault.wantFlowUp && perfDefault.allowPaddedSplat && !perfDefault.conservativeFallback);
+
+		const auto perfShareOff = ResolveDp4aFeatures({ kPathDp4aPerformance, false, true, -1 });
+		CHECK(!perfShareOff.wantShareFlows && perfShareOff.wantFlowUp && perfShareOff.allowPaddedSplat);
+
+		const auto perfPadOff = ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, 0 });
+		CHECK(perfPadOff.wantShareFlows && perfPadOff.wantFlowUp && !perfPadOff.allowPaddedSplat);
+
+		// v17r66: Log and menu hint formatting
+		CHECK(FormatDp4aPerfLogFields(true, true, true) ==
+			"\"matrix\":\"off\",\"share_flows\":true,\"flow_up\":true,\"padded_splat\":true");
+		CHECK(FormatDp4aPerfLogFields(true, false, true) ==
+			"\"matrix\":\"off\",\"share_flows\":true,\"flow_up\":false,\"padded_splat\":true");
+		CHECK(FormatFallbackLogFields(false, false, false, true) ==
+			"\"share_flows\":false,\"flow_up\":false,\"padded_splat\":false,\"reason\":\"conservative\"");
+		CHECK(FormatFallbackLogFields(true, true, false, false) ==
+			"\"share_flows\":true,\"flow_up\":true,\"padded_splat\":false,\"reason\":\"user_override\"");
+		CHECK(FormatDisabledFeaturesHint(true, true, true).empty());
+		CHECK(FormatDisabledFeaturesHint(true, false, true) == "FlowUp unavailable on this GPU");
+		CHECK(FormatDisabledFeaturesHint(true, false, false).find("FlowUp") != std::string::npos);
+		CHECK(FormatDisabledFeaturesHint(true, false, false).find("Padded splat not ready") != std::string::npos);
+		CHECK(FormatDisabledFeaturesHint(true, true, false) == "Padded splat not ready");
+		CHECK(FormatDisabledFeaturesHint(false, true, true) == "Share flows disabled");
+
+		// v17r67: Shared CrashLatchPolicy evaluation (same key, different key, force override)
+		{
+			using namespace xefg_crash_latch;
+			const CrashLatchKey k1{ "Dec 12 2026 10:00:00", 0x73DFu, "32.0.12033.1030" };
+			const CrashLatchRecord armed{ true, k1 };
+			const std::string ser = FormatCrashLatchRecord(armed);
+			const CrashLatchRecord parsed = ParseCrashLatchRecord(ser);
+			CHECK(parsed.armed && parsed.key == k1);
+			CHECK(EvaluateCrashLatch(parsed, k1, false) == CrashLatchDecision::LatchedOff);
+			CHECK(EvaluateCrashLatch(parsed, k1, true) == CrashLatchDecision::ForceOverride);
+			CrashLatchKey kDiffDriver = k1;
+			kDiffDriver.driverVersion = "32.0.13000.1000";
+			CHECK(EvaluateCrashLatch(parsed, kDiffDriver, false) == CrashLatchDecision::Proceed);
+			CrashLatchKey kDiffDevice = k1;
+			kDiffDevice.deviceId = 0x73BFu;
+			CHECK(EvaluateCrashLatch(parsed, kDiffDevice, false) == CrashLatchDecision::Proceed);
+			CrashLatchKey kDiffBuild = k1;
+			kDiffBuild.build = "Dec 13 2026 10:00:00";
+			CHECK(EvaluateCrashLatch(parsed, kDiffBuild, false) == CrashLatchDecision::Proceed);
+			CHECK(IsForceOverrideEnvValue(L"1") && IsForceOverrideEnvValue(L"true") && !IsForceOverrideEnvValue(L"0"));
+		}
+
+		// v17r67: LatchTracker lifecycle — arm on 1st active Execute, disarm on 120th, disarm on fallback/clean exit
+		{
+			LatchTracker t{};
+			// Execute with no active feature never arms
+			CHECK(t.OnExecute(false, false) == LatchAction::None && !t.armed);
+			// 1st active Execute arms
+			CHECK(t.OnExecute(true, false) == LatchAction::Arm && t.armed);
+			// Executes 2..119 stay armed
+			for (uint64_t i = 2; i < xefg_crash_latch::kStableLaunchesThreshold; ++i)
+				CHECK(t.OnExecute(true, false) == LatchAction::None && t.armed);
+			// Execute 120 disarms permanently
+			CHECK(t.OnExecute(true, false) == LatchAction::Disarm && !t.armed && t.disarmedPermanently);
+			// Subsequent Executes never re-arm
+			CHECK(t.OnExecute(true, false) == LatchAction::None && !t.armed);
+
+			// Fallback immediately disarms an armed latch
+			LatchTracker tFb{};
+			CHECK(tFb.OnExecute(true, false) == LatchAction::Arm && tFb.armed);
+			CHECK(tFb.OnExecute(true, true) == LatchAction::Disarm && !tFb.armed && tFb.disarmedPermanently);
+			CHECK(tFb.OnExecute(true, false) == LatchAction::None && !tFb.armed);
+
+			// Clean exit disarms an armed latch, and is a no-op if never armed
+			LatchTracker tExit{};
+			CHECK(tExit.OnCleanExit() == LatchAction::None);
+			LatchTracker tExit2{};
+			CHECK(tExit2.OnExecute(true, false) == LatchAction::Arm);
+			CHECK(tExit2.OnCleanExit() == LatchAction::Disarm && !tExit2.armed);
+		}
+
+		// v17r67: Execute error / ExecuteGuard exception fallback decisions
+		{
+			const auto ok = EvaluateExecuteFallback(true, false, false);
+			CHECK(!ok.shouldFallBack);
+			const auto err = EvaluateExecuteFallback(true, true, false);
+			CHECK(err.shouldFallBack && std::string(err.reason) == "execute_error");
+			const auto exc = EvaluateExecuteFallback(true, false, true);
+			CHECK(exc.shouldFallBack && std::string(exc.reason) == "execute_exception");
+			const auto both = EvaluateExecuteFallback(true, true, true);
+			CHECK(both.shouldFallBack && std::string(both.reason) == "execute_exception");
+			// Inactive DP4A Performance never triggers DP4A Performance fallback
+			CHECK(!EvaluateExecuteFallback(false, true, true).shouldFallBack);
+		}
+
+		// v17r67: auto_path "was" accurately reflects prior path, and state/hint formatters match spec
+		CHECK(FormatAutoPathLog(kPathXmxNative) == "\"rdna2\":\"dp4a_performance\",\"was\":\"xmx_native\"");
+		CHECK(FormatAutoPathLog(kPathWmma) == "\"rdna2\":\"dp4a_performance\",\"was\":\"wmma\"");
+		CHECK(FormatAutoPathLog(kPathXmxPort) == "\"rdna2\":\"dp4a_performance\",\"was\":\"xmx_port\"");
+		CHECK(FormatDp4aPerfStateLog("fell_back", "execute_error") == "\"state\":\"fell_back\",\"reason\":\"execute_error\"");
+		CHECK(FormatDp4aPerfStateLog("latched_off", "previous_session_crashed") == "\"state\":\"latched_off\",\"reason\":\"previous_session_crashed\"");
+		CHECK(FormatDegradedMenuHint(true, false, "").find("XEFG_DP4A_PERFORMANCE_FORCE=1") != std::string::npos);
+		CHECK(FormatDegradedMenuHint(false, true, "execute_error").find("execute_error") != std::string::npos);
+		CHECK(FormatDegradedMenuHint(false, false, "").empty());
+	}
+
+	// v17r68a: vkd3d-proton D3D12-to-Vulkan interop gate & frame-pair side-switch policy
+	{
+		using namespace Vkd3dInteropPolicy;
+
+		// Env disable parsing (both XEFG_VKD3D_INTEROP and DLSSG_TO_XEFG_VKD3D_INTEROP)
+		CHECK(IsDisabledEnvValue(L"0") && IsDisabledEnvValue(L" off ") && IsDisabledEnvValue(L"false") && IsDisabledEnvValue(L"NO"));
+		CHECK(!IsDisabledEnvValue(L"1") && !IsDisabledEnvValue(L"true") && !IsDisabledEnvValue(L""));
+		CHECK(IsDisabledEnvValueAscii("0") && IsDisabledEnvValueAscii("OFF") && !IsDisabledEnvValueAscii("1"));
+		CHECK(ResolveEnvDisabled(true, false) && ResolveEnvDisabled(false, true) && !ResolveEnvDisabled(false, false));
+
+		// Baseline valid Model-16 WMMA vkd3d-proton device with full coopmat features
+		EnableInput base{};
+		base.hasInteropInterface = true;
+		base.hasVulkanEntryPoint = true;
+		base.hasVulkanHandles = true;
+		base.coopMatrixFeature = true;
+		base.coopMatrixCoordsFeature = true;
+		base.subgroupSizeControl = true;
+		base.computeFullSubgroups = true;
+		base.hardwareCoopMatSupported = true;
+		base.effectivePath = kPathWmma;
+		base.model = kMfgModel;
+		{
+			const auto d = EvaluateEnable(base);
+			CHECK(d.enabled && !d.radvOverride && d.reason == EnableReason::Ok);
+		}
+
+		// Every individual blocking condition
+		{
+			auto t = base; t.envDisabled = true;
+			const auto d = EvaluateEnable(t);
+			CHECK(!d.enabled && d.reason == EnableReason::EnvDisabled);
+		}
+		{
+			auto t = base; t.hasInteropInterface = false;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoInteropInterface);
+		}
+		{
+			auto t = base; t.hasVulkanEntryPoint = false;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoVulkanEntryPoint);
+		}
+		{
+			auto t = base; t.hasVulkanHandles = false;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoVulkanHandles);
+		}
+		// DP4A Performance and Fallback MUST stay on D3D12 (never routed to coopmat interop)
+		{
+			auto t = base; t.effectivePath = kPathDp4aPerformance;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NonWmmaPath);
+		}
+		{
+			auto t = base; t.effectivePath = kPathFallback;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NonWmmaPath);
+		}
+		{
+			auto t = base; t.model = kDp4aModel;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NonModel16);
+		}
+		{
+			auto t = base; t.hardwareCoopMatSupported = false; t.isMesaRadv = true;
+			CHECK(!EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::NoCoopMatHardware);
+		}
+		// RC2 RDNA 2 guard: physical architecture rejection MUST block both Ok and radv_feature_override
+		{
+			auto t = base;
+			t.allowVulkanCoopMatrix = VulkanPolicy::AllowVulkanCoopMatrix(
+				0x1002u, 0x73A5u, "AMD Radeon RX 6950 XT (RADV NAVI21)", false);
+			t.isMesaRadv = true;
+			t.hardwareCoopMatSupported = true;
+			const auto dFull = EvaluateEnable(t);
+			CHECK(!dFull.enabled && !dFull.radvOverride && dFull.reason == EnableReason::ArchUnsupported);
+			CHECK(std::string_view(EnableReasonName(dFull.reason)) == "arch_unsupported");
+
+			t.coopMatrixFeature = false;
+			t.coopMatrixCoordsFeature = false;
+			const auto dRadv = EvaluateEnable(t);
+			CHECK(!dRadv.enabled && !dRadv.radvOverride && dRadv.reason == EnableReason::ArchUnsupported);
+
+			// RDNA 3 / RDNA 4 remain enabled
+			t.allowVulkanCoopMatrix = VulkanPolicy::AllowVulkanCoopMatrix(
+				0x1002u, 0x744Cu, "AMD Radeon RX 7900 XTX (RADV NAVI31)", false);
+			CHECK(EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::OkRadvOverride);
+
+			t.allowVulkanCoopMatrix = VulkanPolicy::AllowVulkanCoopMatrix(
+				0x1002u, 0x7550u, "AMD Radeon RX 9070 XT (RADV NAVI48)", false);
+			CHECK(EvaluateEnable(t).enabled && EvaluateEnable(t).reason == EnableReason::OkRadvOverride);
+		}
+
+		// Missing device feature bits: non-RADV falls back to legacy bridge; Mesa RADV overrides cleanly
+		{
+			auto t = base;
+			t.coopMatrixFeature = false;
+			t.subgroupSizeControl = false;
+			t.computeFullSubgroups = false;
+			t.isMesaRadv = false;
+			const auto dNonRadv = EvaluateEnable(t);
+			CHECK(!dNonRadv.enabled && !dNonRadv.radvOverride && dNonRadv.reason == EnableReason::NoCoopMatDeviceFeatures);
+
+			t.isMesaRadv = true;
+			const auto dRadv = EvaluateEnable(t);
+			CHECK(dRadv.enabled && dRadv.radvOverride && dRadv.reason == EnableReason::OkRadvOverride);
+		}
+
+		// Frame-pair boundary switching (switches ONLY when multiFrameIndex <= 1)
+		{
+			const auto stay = EvaluateSideSwitch({ false, false, 1u });
+			CHECK(!stay.shouldSwitch && !stay.targetOnVulkan);
+
+			const auto deferMidPair = EvaluateSideSwitch({ false, true, 2u });
+			CHECK(!deferMidPair.shouldSwitch && !deferMidPair.targetOnVulkan);
+
+			const auto deferFrame3 = EvaluateSideSwitch({ true, false, 3u });
+			CHECK(!deferFrame3.shouldSwitch && deferFrame3.targetOnVulkan);
+
+			const auto toVk = EvaluateSideSwitch({ false, true, 1u });
+			CHECK(toVk.shouldSwitch && toVk.targetOnVulkan && std::string(toVk.movedLabel) == "vulkan");
+
+			const auto toD3d = EvaluateSideSwitch({ true, false, 0u });
+			CHECK(toD3d.shouldSwitch && !toD3d.targetOnVulkan && std::string(toD3d.movedLabel) == "d3d12");
+
+			CHECK(FormatMovedLog(true) == "\"moved\":\"vulkan\"");
+			CHECK(FormatMovedLog(false) == "\"moved\":\"d3d12\"");
+			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true) ==
+				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true");
+		}
+
+		// v17r68b: Runtime fallback policy (immediate on begin/wrap/recording failure; 3 consecutive on execute failure)
+		{
+			RuntimeFallbackState st{};
+			const auto dBegin = EvaluateRuntimeFallback(st, { true, false, false, false });
+			CHECK(dBegin.fellBack && dBegin.justFellBack && dBegin.reason == FallbackReason::BeginInteropFailed);
+			CHECK(FormatFallbackLog(dBegin.reason, dBegin.consecutiveExecuteErrors) ==
+				"\"state\":\"fell_back\",\"reason\":\"begin_interop_failed\"");
+			// Subsequent calls do not re-trigger justFellBack
+			const auto dAgain = EvaluateRuntimeFallback(st, { false, false, false, false });
+			CHECK(dAgain.fellBack && !dAgain.justFellBack && dAgain.reason == FallbackReason::BeginInteropFailed);
+		}
+		{
+			RuntimeFallbackState st{};
+			const auto dWrap = EvaluateRuntimeFallback(st, { false, true, false, false });
+			CHECK(dWrap.fellBack && dWrap.justFellBack && dWrap.reason == FallbackReason::WrapResourceFailed);
+			CHECK(FormatFallbackLog(dWrap.reason, dWrap.consecutiveExecuteErrors) ==
+				"\"state\":\"fell_back\",\"reason\":\"wrap_resource_failed\"");
+		}
+		{
+			RuntimeFallbackState st{};
+			const auto dRec = EvaluateRuntimeFallback(st, { false, false, true, false });
+			CHECK(dRec.fellBack && dRec.justFellBack && dRec.reason == FallbackReason::RecordingFailed);
+		}
+		{
+			RuntimeFallbackState st{};
+			// 2 consecutive execute errors do NOT fall back, and a success resets the counter
+			const auto e1 = EvaluateRuntimeFallback(st, { false, false, false, true });
+			CHECK(!e1.fellBack && !e1.justFellBack && e1.consecutiveExecuteErrors == 1u);
+			const auto e2 = EvaluateRuntimeFallback(st, { false, false, false, true });
+			CHECK(!e2.fellBack && !e2.justFellBack && e2.consecutiveExecuteErrors == 2u);
+			const auto ok = EvaluateRuntimeFallback(st, { false, false, false, false });
+			CHECK(!ok.fellBack && !ok.justFellBack && ok.consecutiveExecuteErrors == 0u);
+			// 3 consecutive execute errors trigger fallback
+			CHECK(!EvaluateRuntimeFallback(st, { false, false, false, true }).fellBack);
+			CHECK(!EvaluateRuntimeFallback(st, { false, false, false, true }).fellBack);
+			const auto e3 = EvaluateRuntimeFallback(st, { false, false, false, true });
+			CHECK(e3.fellBack && e3.justFellBack && e3.reason == FallbackReason::ConsecutiveExecuteErrors &&
+				e3.consecutiveExecuteErrors == kMaxConsecutiveExecuteErrors);
+			CHECK(FormatFallbackLog(e3.reason, e3.consecutiveExecuteErrors) ==
+				"\"state\":\"fell_back\",\"reason\":\"consecutive_execute_errors\",\"consecutive_errors\":3");
+		}
+
+		// v17r68b: Windows TDR registry diagnostic helper
+		{
+			CHECK(FormatTdrLog(-1, -1, -1) == "tdr \"level\":-1,\"delay\":-1,\"ddi_delay\":-1");
+			CHECK(FormatTdrLog(3, 10, 5) == "tdr \"level\":3,\"delay\":10,\"ddi_delay\":5");
+			CHECK(DescribeTdrLevelWarning(-1) == nullptr);
+			CHECK(DescribeTdrLevelWarning(2) == nullptr);
+			CHECK(DescribeTdrLevelWarning(3) == nullptr);
+			CHECK(DescribeTdrLevelWarning(0) != nullptr);
+			CHECK(DescribeTdrLevelWarning(1) != nullptr);
+		}
+
+		// v17r69: everHealthy HUD overlay time-based protection (51%/99% menu for 20s stays on T1; 35s escalates; !everHealthy unchanged)
+		{
+			HudTier::Inputs in{};
+			in.mode = HudTier::Mode::Auto;
+			in.hudlessUiEnabled = true;
+			in.hasGameHudless = true;
+			in.hudlessStructurallyValid = true;
+			in.gpuComputeAvailable = true;
+			in.toneMapMatchAvailable = true;
+
+			// Menu 51% and 99% lasting 20s after everHealthy_ must stay in overlay without tier change.
+			for (float menuDiff : { 0.51f, 0.99f })
+			{
+				HudTier::StateMachine sm;
+				for (uint64_t i = 0; i < 4; ++i)
+					sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 250ull);
+				CHECK(sm.EverHealthy());
+				CHECK(!sm.IsInOverlay());
+
+				for (uint64_t t = 0; t <= 20000ull; t += 1000ull)
+					sm.FeedHudDiffFraction(menuDiff, false, false, 5000ull + t);
+				CHECK(sm.IsInOverlay());
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
+
+				// Returning to gameplay exits overlay cleanly.
+				sm.FeedHudDiffFraction(0.03f, false, false, 26000ull);
+				CHECK(!sm.IsInOverlay());
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
+			}
+
+			// Continuous high diff lasting 35s after everHealthy_ escalates to Tier 3.
+			{
+				HudTier::StateMachine sm;
+				for (uint64_t i = 0; i < 4; ++i)
+					sm.FeedHudDiffFraction(0.03f, false, false, 1000ull + i * 250ull);
+				CHECK(sm.EverHealthy());
+
+				for (uint64_t t = 0; t <= 25000ull; t += 5000ull)
+					sm.FeedHudDiffFraction(0.55f, false, false, 10000ull + t);
+				CHECK(sm.IsInOverlay());
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier1Native);
+
+				sm.FeedHudDiffFraction(0.55f, false, false, 45000ull); // +35s
+				CHECK(!sm.IsInOverlay());
+				CHECK(sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier3Hybrid);
+			}
+
+			// Without everHealthy_, broken HUDLess still escalates after kBrokenConfirmFrames (6 samples).
+			{
+				HudTier::StateMachine sm;
+				CHECK(!sm.EverHealthy());
+				for (uint64_t i = 0; i < 5; ++i)
+					sm.FeedHudDiffFraction(0.55f, false, false, 1000ull + i * 100ull);
+				CHECK(!sm.IsGpuMarkedBroken());
+				CHECK(!sm.IsInOverlay());
+				sm.FeedHudDiffFraction(0.55f, false, false, 1600ull);
+				CHECK(sm.IsGpuMarkedBroken());
+				CHECK(sm.Evaluate(in).activeTier == HudTier::ActiveTier::Tier3Hybrid);
+			}
+		}
+	}
+
+	std::printf("%d checks, %d failed\n", checks, failures);
+	return failures ? 1 : 0;
+}
