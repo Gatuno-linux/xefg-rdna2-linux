@@ -28,7 +28,7 @@ O **Hybrid7** solicita Wave32 em sete das 17 camadas do modelo 16 e mantém as o
 
 - **Referência de desenvolvimento da RC11:** Final Fantasy XVI no Linux com Proton, RX 6950 XT (`1002:73a5`), RADV, Wayland, 2560 × 1440, modelo 16 e multiplicador 3×. Esse cenário não demonstra ganho geral de FPS nem compatibilidade com outras placas; esta auditoria não executou o jogo nem mediu desempenho.
 - **Compatibilidade conhecida:** CachyOS/Arch Linux x86_64 com Wayland, Steam/Proton e OptiScaler é o foco documentado. Outras GPUs RDNA 2, RDNA 3/4, NVIDIA/CUDA e Intel não foram verificadas; Hybrid7 faz fallback para Stock fora da identidade validada. A ausência de cooperação/consulta de matrizes no RADV NAVI21 já está refletida no comportamento RC11.
-- **Requisitos mínimos:** Linux x86_64, Bash, Python 3.10+ (somente biblioteca padrão), uma instalação existente do OptiScaler com `OptiScaler.ini` e `libxess_fg.dll` compatível não modificado (XeFG 1.3.1 ou 1.3.4) obtido de fonte oficial.
+- **Requisitos mínimos:** Linux x86_64, Bash, Python 3.10+ (somente biblioteca padrão), uma instalação existente do OptiScaler com `OptiScaler.ini` e `libxess_fg.dll` compatível não modificado (XeFG 1.3.1.78 ou 1.3.4.95) obtido de fonte oficial.
 - **Dependências externas:** OptiScaler, `libxess_fg.dll` da Intel e, para preparação local dos dados de programa, a release oficial `MFGUnlocker-v1.7.3.zip`/`MFGUnlocker.dll` fornecida pelo usuário. O instalador não baixa nem redistribui esses componentes e não aceita licenças de terceiros automaticamente.
 - **Payload local:** necessário para instalar o provedor DLL/ASI nesta edição de código-fonte; pode vir de uma compilação local autorizada ou de um payload público futuro após revisão de licenciamento.
 
@@ -129,7 +129,7 @@ This public source edition adapts XeMFG XMX for AMD RDNA 2 under Proton, focused
 
 - **RC11 development reference:** Final Fantasy XVI on Linux/Proton, RX 6950 XT (`1002:73a5`), RADV, Wayland, 2560×1440, model 16 and 3× multiplier. This does not demonstrate general FPS gains or compatibility with other cards; this audit did not run the game or measure performance.
 - **Known compatibility:** CachyOS/Arch Linux x86_64, Wayland, Steam/Proton and OptiScaler are the documented focus. Other RDNA 2 GPUs, RDNA 3/4, NVIDIA/CUDA and Intel were not verified; Hybrid7 falls back to Stock outside the validated identity. Compatibility with the reference GPU is not proof of universal RDNA 2 compatibility.
-- **Minimum requirements:** Linux x86_64, Bash, Python 3.10+ (standard library only), an existing OptiScaler root with `OptiScaler.ini` and a compatible unmodified `libxess_fg.dll` (XeFG 1.3.1 or 1.3.4) from an official source.
+- **Minimum requirements:** Linux x86_64, Bash, Python 3.10+ (standard library only), an existing OptiScaler root with `OptiScaler.ini` and a compatible unmodified `libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) from an official source.
 - **External dependencies:** OptiScaler, Intel `libxess_fg.dll`, and for local preparation of the pinned program data the official `MFGUnlocker-v1.7.3.zip`/`MFGUnlocker.dll` supplied by the user. The installer neither downloads nor redistributes these components and never auto-accepts third-party licenses.
 - **Local payload:** required to install the provider DLL/ASI in this source edition; it may come from a locally authorized build or a future public payload after licensing review.
 

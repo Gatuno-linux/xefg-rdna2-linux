@@ -58,7 +58,7 @@ flow.
 | 2. Download installer or appropriate distribution | Installer tarball produced by `tools/build_distribution.py`; source tarball and bundle | Yes | Publication of artifacts awaits explicit authorization |
 | 3. Run one documented command | `./install.sh` (interactive guide) and `--doctor`/`--install`/etc. | Yes | None |
 | 4. Select OptiScaler installation | Explicit `--optiscaler-dir` or interactive selection from bounded known roots; validates `OptiScaler.ini` | Yes, read-only detection | User must have OptiScaler installed from official source |
-| 5. Identify and validate dependencies | `--doctor` and pre-install validation: PE32+ x64, compatible `libxess_fg.dll` 1.3.1/1.3.4, payload manifest/hash/build-id | Yes | External libxess must exist in OptiScaler root or `OptiScaler/` |
+| 5. Identify and validate dependencies | `--doctor` and pre-install validation: PE32+ x64, compatible `libxess_fg.dll` 1.3.1.78/1.3.4.95, payload manifest/hash/build-id | Yes | External libxess must exist in OptiScaler root or `OptiScaler/` |
 | 6. Prepare necessary components locally | `tools/prepare_local_deps.py` extracts pinned program set from user-supplied official MFG-Unlocker v1.7.3 ZIP/DLL; `--deps-dir`/`--mfg-unlocker` integrate with installer; shader generation tools documented | Partly automated; local extraction verified; shader regeneration requires DXC/glslang availability | User must obtain official MFG-Unlocker release and a locally authorized payload/DLL build for now |
 | 7. Install RDNA 2 variant | `--install` transactional copy of validated payload, state manifest, hash before/after, lock, recovery | Yes, verified in isolated fixtures | Requires a local payload manifest (currently blocked category E DLL cannot be published) |
 | 8. Open game through usual launcher | Not performed in this audit; no game files/prefixes touched | No | User action; game/launcher compatibility not universally promised |
@@ -71,7 +71,7 @@ flow.
 | --- | --- |
 | Public source candidate | Tracked source, tests, public metadata/notices, docs, `install.sh`, `tools/install.py`, `tools/verify_install.py`, `tools/prepare_local_deps.py`, `tools/build_distribution.py`, `tools/check_distribution.py`, `packaging/components.json`, `packaging/manifest.schema.json`, `packaging/README.md`, disabled release workflow template |
 | Local private/lab candidate | Optional reference-shaped runtime payload used for isolated installer tests and future authorized rebuilds; never committed; category E files remain outside Git and outside the public candidate |
-| User-supplied external dependencies | OptiScaler installation (with `OptiScaler.ini`), unmodified `libxess_fg.dll` 1.3.1/1.3.4 from official OptiScaler/game, optional official `MFGUnlocker-v1.7.3.zip` or `MFGUnlocker.dll` |
+| User-supplied external dependencies | OptiScaler installation (with `OptiScaler.ini`), unmodified `libxess_fg.dll` 1.3.1.78/1.3.4.95 from official OptiScaler/game, optional official `MFGUnlocker-v1.7.3.zip` or `MFGUnlocker.dll` |
 | Public future payload (only after resolution/authorization) | Category A files only: source/license/notice metadata and, if a clean rebuild is audited, authorized own binaries such as the ASI or extracted-source shader outputs; never category E/B/C files |
 
 ## 5. Proposed first public distribution naming

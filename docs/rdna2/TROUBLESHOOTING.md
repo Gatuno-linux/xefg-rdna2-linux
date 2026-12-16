@@ -11,7 +11,7 @@ selected OptiScaler root.
 | --- | --- |
 | `OptiScaler.ini não encontrado em ...` | The selected folder is not the OptiScaler root. Select the folder that contains `OptiScaler.ini` (normally the game folder where OptiScaler was extracted) or pass the correct `--optiscaler-dir`. |
 | `OptiScaler.ini vazio` | Your OptiScaler installation is incomplete; re-extract OptiScaler from an official release. The installer will not write there. |
-| `libxess_fg.dll não encontrado` | Copy the unmodified compatible `libxess_fg.dll` (XeFG 1.3.1 or 1.3.4) from an official OptiScaler/game installation to the OptiScaler root (or `OptiScaler/libxess_fg.dll`). Do not copy an unknown or renamed file. |
+| `libxess_fg.dll não encontrado` | Copy the unmodified compatible `libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) from an official OptiScaler/game installation to the OptiScaler root (or `OptiScaler/libxess_fg.dll`). Do not copy an unknown or renamed file. |
 | `libxess_fg.dll incompatível: versão ...` | The runtime version is outside the compatibility range documented in [COMPATIBILITY.md](COMPATIBILITY.md). Use the official compatible OptiScaler/runtime; the installer does not redistribute it. |
 | `payload binário não encontrado` | This public source edition has no bundled binary payload. Supply a locally authorized payload with `--payload-dir`/`--payload-archive` or see [DISTRIBUTION.md](DISTRIBUTION.md). |
 | `manifesto do payload inválido` / `schema não suportado` | The payload `manifest.json` is missing, not JSON, wrong schema, has unsafe paths or missing fields. Rebuild the payload with `tools/build_distribution.py runtime` and inspect it with `python3 -m json.tool`. |

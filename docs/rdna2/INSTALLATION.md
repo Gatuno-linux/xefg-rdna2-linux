@@ -22,7 +22,7 @@ this documentation is in English.
 - Python 3.10 or newer (standard library only), Bash and Git (Git is needed for
   source operations, not at install time).
 - An existing OptiScaler installation whose root contains `OptiScaler.ini`, and
-  a compatible unmodified `libxess_fg.dll` (XeFG 1.3.1 or 1.3.4) in that root or
+  a compatible unmodified `libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) in that root or
   in its `OptiScaler/` subfolder. Obtain both from official OptiScaler/game
   sources.
 - A local payload directory or ZIP with `manifest.json` validated by
@@ -230,3 +230,10 @@ for help, include only the installer output (you may generate a sanitized
 distribution/GPU model and driver/Proton version. Never publish full logs,
 account names, game saves, serial numbers, UUIDs, tokens or capture images
 containing personal information.
+
+### Adopting a manual installation
+
+Use `--install --adopt-existing` only to transfer matching files to installer
+management. Preview with `--dry-run`. Existing paths in the incoming manifest
+must match its size and SHA-256. A mismatch aborts installation. Files outside
+the manifest remain unmanaged. Uninstall removes adopted files too.

@@ -36,7 +36,7 @@ Audit date: 2026-12-16.
 | `replacements/*.dxil`, `*.spv` | C | Optional splat replacements | No (standard path falls back) | Compile tracked MIT/GPL shader sources with DXC/glslang; six reference files; no clean rebuild verified here |
 | Text metadata/notices (`third_party/xefg_mfg_programs/vulkan/`, `LICENSE`, `NOTICE.md`, MIT/BSD notices) | A | Metadata/license | Yes | Include verbatim; never remove credits or third-party notices |
 | OptiScaler host installation | B | Yes | Yes | User obtains from official project; installer selects an explicit root with `OptiScaler.ini` and never modifies host files except our managed custom/plugin paths |
-| `libxess_fg.dll` (Intel XeSS runtime) | B | Yes | Yes | User obtains unmodified from official OptiScaler/game; installer verifies PE32+ x64 and compatible 1.3.1/1.3.4 version; never redistributes or accepts licenses |
+| `libxess_fg.dll` (Intel XeSS runtime) | B | Yes | Yes | User obtains unmodified from official OptiScaler/game; installer verifies PE32+ x64 and compatible 1.3.1.78/1.3.4.95 version; never redistributes or accepts licenses |
 | Official `MFGUnlocker-v1.7.3.zip` / `MFGUnlocker.dll` | B | No (preparation input) | No | User obtains from official MFG-Unlocker release; optional input to local extraction of category E program data; never redistributed |
 | MSVC CRT/Windows SDK, `xwin`, Visual Studio/MSBuild, Vulkan-Headers | D | No | No | Build-only; obtain from official sources under their licenses; do not auto-accept EULA; cross-build not verified in this audit because the tree is absent |
 | Official DXC, Khronos glslang/SPIRV-Tools, Linux `glslangValidator` | D | No | No | Build-only; obtain official releases/distribution packages; no Windows executable required for Linux SPIR-V preparation |

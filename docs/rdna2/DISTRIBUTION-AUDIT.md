@@ -75,7 +75,7 @@ asset digest. The workflow `.github/workflows/release.yml` builds on
 `windows-latest` with MSBuild on every push to `master`, copies the DLL and
 `LICENSE` into the `custom/dlssg-to-xefg` layout, creates a ZIP and publishes a
 GitHub release. The README requires OptiScaler and a separate
-`libxess_fg.dll` (XeFG 1.3.1 or 1.3.4) unless the game already supplies one.
+`libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) unless the game already supplies one.
 The repository commits compiled shader headers such as `src/shaders/HalfInputs.h`
 and uses its own shader/build layout; the release itself contains no
 `xefg_mfg_programs` directory.

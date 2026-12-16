@@ -12,7 +12,7 @@ They are not a promise of universal compatibility.
 | Session / display | Wayland; reference display 2560x1440, VRR/HDR untouched by this work |
 | Compatibility layer | Steam/Proton on Linux; Proton-CachyOS and GE-Proton are the documented Proton families; exact versions vary and must be checked locally with `--doctor` |
 | Plugin host | OptiScaler v10 pre-release family (reference environment checked OptiScaler v10.0.0-pre1 2026-12 builds); public OptiScaler releases are GPL-3.0 and may differ |
-| Intel runtime | `libxess_fg.dll` XeFG 1.3.1 (reference 1.3.1.78 in OptiScaler package) or 1.3.4; must be unmodified from an official source |
+| Intel runtime | `libxess_fg.dll` XeFG 1.3.1.78 or 1.3.4.95; must be unmodified from an official source |
 | RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, selected only on the validated `1002:73a5` identity and verified shader set; Stock remains the safe default/fallback |
 | Reference game scenario | Final Fantasy XVI on the reference station (RDNA 2 Linux/Proton checks from the RC11 development history); this distribution audit did not run the game or measure performance |
 
@@ -34,7 +34,7 @@ compatibility**.
 | NVIDIA GPUs / CUDA route | Not verified | Optional fatbin/CUDA path not needed for RDNA 2; not compiled or redistributed in this audit |
 | Intel Arc / XMX native | Not verified | Not part of RDNA 2 reference distribution |
 | OptiScaler other versions/layouts | Not guaranteed | Installer requires `OptiScaler.ini` and compatible plugin/custom-provider support; test with the official release/layout you use |
-| `libxess_fg.dll` 1.3.1 / 1.3.4 | Documented compatible families | Installer checks PE32+ x64 and version text; deep program compatibility is audited by `tools/CheckXeFgBuild.py` when available |
+| `libxess_fg.dll` 1.3.1.78 / 1.3.4.95 | Known builds | Installer checks PE32+ x64, exact version, TimeDateStamp and SizeOfImage; deep program compatibility is audited by `tools/CheckXeFgBuild.py` when available |
 | Windows / MSVC build | Not verified in this audit | Cross-build tooling exists; MSVC CRT/Windows SDK tree was absent and no license was auto-accepted |
 | Game execution, visual quality and performance | Not verified in this audit | No game, Proton prefix, driver or game install was modified or launched; no performance claims are made |
 
@@ -42,7 +42,7 @@ compatibility**.
 
 - Linux x86_64, Bash, Python 3.10+.
 - Existing OptiScaler root with `OptiScaler.ini` and compatible unmodified
-  `libxess_fg.dll` (1.3.1 or 1.3.4) from an official source.
+  `libxess_fg.dll` (1.3.1.78 or 1.3.4.95) from an official source.
 - A locally authorized payload for the provider DLL/ASI/shaders; this public
   source edition currently ships no binary payload (see
   [DISTRIBUTION.md](DISTRIBUTION.md)).

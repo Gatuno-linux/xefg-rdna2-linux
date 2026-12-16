@@ -55,6 +55,72 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected,
                          msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
 
+    def test_adoption_preserves_unknown_files_through_lifecycle(self):
+        target, payload = self.make_pair()
+        folder = (target / PROVIDER_REL).parent
+        (folder / "personal.ini").write_bytes(b"user config")
+        (folder / "nested").mkdir()
+        (folder / "nested/note.txt").write_bytes(b"keep")
+        protected = snapshot_tree(target)
+        # Partial manual installation without a build_id.txt
+        (target / LOADER_REL).write_bytes((payload / LOADER_REL).read_bytes())
+        newer = self.root / "newer"
+        write_payload(newer, default_payload_files("abcdef012345"),
+                      version="0.1.1-rdna2", build_id="abcdef012345")
+        args = ("--install", "--adopt-existing", "--payload-dir", payload)
+        before = snapshot_tree(target)
+        for action in [(*args, "--dry-run"), args, ("--update", "--payload-dir", newer),
+                       ("--rollback",), ("--verify",), ("--uninstall",)]:
+            self.assert_rc(run_cli("--optiscaler-dir", target, *action, home=self.home), 0)
+            current = snapshot_tree(target)
+            if "--dry-run" in action:
+                self.assertEqual(current, before)
+            for rel, digest in protected.items():
+                self.assertEqual(current.get(rel), digest, rel)
+        self.assertEqual(snapshot_tree(target), protected)
+
+    def test_partial_adoption_rollback_restores_manual_files(self):
+        target, payload = self.make_pair()
+        (target / PROVIDER_REL).write_bytes((payload / PROVIDER_REL).read_bytes())
+        before = snapshot_tree(target)
+        self.assert_rc(run_cli("--optiscaler-dir", target, "--install", "--adopt-existing",
+                               "--payload-dir", payload, home=self.home), 0)
+        self.assert_rc(run_cli("--optiscaler-dir", target, "--rollback", home=self.home), 0)
+        self.assertEqual((target / PROVIDER_REL).read_bytes(), (payload / PROVIDER_REL).read_bytes())
+        self.assertFalse((target / LOADER_REL).exists())
+        current = snapshot_tree(target)
+        for rel, digest in before.items():
+            self.assertEqual(current.get(rel), digest, rel)
+
+    def test_adoption_refuses_same_size_conflict(self):
+        target, payload = self.make_pair()
+        original = (payload / PROVIDER_REL).read_bytes()
+        (target / PROVIDER_REL).write_bytes(b"!" + original[1:])
+        before = snapshot_tree(target)
+        for flags in [("--dry-run",), ()]:
+            result = run_cli("--optiscaler-dir", target, "--install", "--adopt-existing",
+                             "--payload-dir", payload, *flags, home=self.home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("adoção recusada", result.stderr + result.stdout)
+            self.assertEqual(snapshot_tree(target), before)
+
+    def test_xess_exact_pe_identity(self):
+        dll = self.root / "libxess_fg.dll"
+        for version in ("1.3.1.78", "1.3.4.95"):
+            valid = make_pe(version_text=version)
+            dll.write_bytes(valid)
+            self.assertEqual(install.validate_libxess(dll), version)
+            for offset in (0x88, 0x98 + 56, 0x94):
+                data = bytearray(valid)
+                data[offset] ^= 0xff
+                dll.write_bytes(data)
+                with self.assertRaises(install.DistError):
+                    install.validate_libxess(dll)
+            dll.write_bytes(valid.replace(version.encode("utf-16le"),
+                                          (version[:-2] + "99").encode("utf-16le")))
+            with self.assertRaises(install.DistError):
+                install.validate_libxess(dll)
+
     def test_help_version_doctor_nonauth_and_no_writes(self):
         result = run_cli("--help", home=self.home)
         self.assert_rc(result, 0)
