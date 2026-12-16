@@ -361,6 +361,12 @@ enum class Rdna2EffectiveRoute : uint8_t
 	Hybrid7 = 3,
 };
 
+// Stock dispatches also pass through the hook. Only replacement shaders count here.
+constexpr bool Rdna2UsedDot4(uint32_t wave32Dispatches, uint32_t wave64Dispatches) noexcept
+{
+	return wave32Dispatches != 0 || wave64Dispatches != 0;
+}
+
 struct Rdna2ProfileInput
 {
 	std::string_view profileEnv;     // XEFG_RDNA2_PROFILE ("" = legacy/unset, "hybrid7", "stock")

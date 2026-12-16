@@ -1391,7 +1391,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const std::string& rdna2HybridEnv = rdna2HybridEnvRes.value;
         const auto requestedProfile = xefg_ab::ToLowerAscii(xefg_ab::TrimAscii(rdna2ProfileEnv));
         const bool experimentalRequest = requestedProfile == "hybrid7-experimental";
-        gRdna2StockRequest.store(requestedProfile == "stock", std::memory_order_release);
+        const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
+        gRdna2StockRequest.store(requestedProfile == "stock" || rdna2EnvOff, std::memory_order_release);
         gRdna2ExperimentalRequest.store(experimentalRequest, std::memory_order_release);
         auto logRdna2Profile = [&](const xefg_ab::Rdna2ProfileDecision& dec) {
             if (!rdna2ProfileEnvRes.present && dec.effectiveRoute == xefg_ab::Rdna2EffectiveRoute::Stock && dec.fallbackReason == "none")
@@ -1775,7 +1776,6 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             loadedOverrides = 0;
         }
 
-        const bool rdna2EnvOff = IsEnvOff(L"XEFG_RDNA2_DOT4");
         const bool rdna2Dot4OptInEnv = IsEnvOn(L"XEFG_RDNA2_DOT4");
         uint32_t loadedW32Mask = 0u;
         const auto dot4Mode = nativeWmmaActive
@@ -1785,33 +1785,6 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                 IsEnvOn(L"XEFG_WMMA_DOT4_SPLIT"),
                 IsEnvOn(L"XEFG_WMMA_DOT4_WAVE64"),
                 IsEnvOff(L"XEFG_WMMA_DOT4_WAVE64"));
-
-        if (arch == Arch::Rdna2 && rdna2EnvOff)
-        {
-            if (!rdna2ProfileEnv.empty())
-            {
-                xefg_ab::Rdna2ProfileInput pin{};
-                pin.wineOrProton = WineCompat::IsWineOrProton();
-                pin.profileEnv = rdna2ProfileEnv;
-                pin.hybridEnv = rdna2HybridEnv;
-                pin.dot4EnvOff = true;
-                pin.isAmd = true;
-                pin.isRdna2 = true;
-                pin.vendorId = probe.vendorId;
-                pin.deviceId = probe.deviceId;
-                pin.probeSource = probe.source;
-                pin.dxgiSpoofed = probe.dxgiSpoofed;
-                pin.probeAmbiguous = probe.ambiguousDisplayDevice;
-                pin.sm66Supported = sm66Supported;
-                logRdna2Profile(xefg_ab::ResolveRdna2Profile(pin));
-            }
-            gArch.store(arch, std::memory_order_release);
-            gReason = "rdna2_dot4_env_off";
-            gState.store(State::Disabled, std::memory_order_release);
-            Log("wmma_route", "\"state\":\"disabled\",\"arch\":\"rdna2_gfx103\",\"reason\":\"rdna2_dot4_env_off\"");
-            reason = gReason;
-            return false;
-        }
 
         if (dot4Mode != VulkanPolicy::Dot4OverrideMode::None && !sm66Supported)
         {
@@ -3434,6 +3407,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
             (!st.recording.abOverrideActive || (st.recording.abRoute == 2u && st.recording.abChainEnabled));
         gUNetChain.OnExecuteComplete(allowChain, st.recording.unetCap);
     }
+    // The caller uses this flag for route handling, including successful Stock interception.
     usedDot4 = st.recording.dispatched;
     {
         const auto& rs = st.recording.rdna2State;
@@ -3446,6 +3420,8 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
             char ctxHex[32]{};
             std::snprintf(ctxHex, sizeof(ctxHex), "0x%llX",
                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(st.recording.context)));
+            const bool usedWaveShader = xefg_ab::Rdna2UsedDot4(
+                st.recording.rdna2W32Dispatches, st.recording.rdna2W64Dispatches);
             Log("wmma_rdna2_dispatch",
                 "\"context\":\"" + std::string(ctxHex) +
                 "\",\"frame_index\":" + std::to_string(st.recording.frameIndex) +
@@ -3460,7 +3436,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
                 ",\"fallback_dispatches\":" + std::to_string(st.recording.rdna2FallbackDispatches) +
                 ",\"shape_rejected\":" + std::to_string(st.recording.rdna2ShapeRejects) +
                 ",\"missing_target\":" + std::to_string(st.recording.rdna2MissingTargets) +
-                ",\"used_dot4\":" + (usedDot4 ? "true" : "false") +
+                ",\"used_dot4\":" + (usedWaveShader ? "true" : "false") +
                 ",\"execute_success\":" + (result == XEFGD_RESULT_SUCCESS ? "true" : "false"));
         }
     }

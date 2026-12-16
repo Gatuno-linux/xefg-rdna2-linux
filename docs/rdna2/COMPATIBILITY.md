@@ -99,3 +99,12 @@ mask reject the profile. Inspect `fallback_reason` in `wmma_rdna2_profile`.
 On success, expect `effective_profile=hybrid7` and verify actual dispatch
 with `used_dot4=true`, `execute_success=true` and zero fallback dispatches.
 An explicit non-WMMA path remains the user's choice. No VRAM or speed guarantee.
+
+Em RDNA 2 compatível, `XEFG_RDNA2_DOT4=0` mantém WMMA em Stock.
+No evento `wmma_rdna2_dispatch`, espere `used_dot4=false`, zero despachos
+Wave32 e Wave64 e `execute_success=true`. Remova a variável e reinicie
+o jogo para voltar ao perfil habitual.
+
+On supported RDNA 2 adapters, `XEFG_RDNA2_DOT4=0` keeps WMMA in Stock mode.
+The `used_dot4` field reports actual Wave32 or Wave64 replacements.
+Successful Stock dispatches report `used_dot4=false` and `execute_success=true`.

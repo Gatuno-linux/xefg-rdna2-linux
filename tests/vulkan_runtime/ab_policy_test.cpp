@@ -1007,6 +1007,18 @@ int main()
 			assertStockFallback(ResolveRdna2Profile(bad), "identity_ambiguous");
 			bad = in; bad.probeSource = "dxgi_getdesc1";
 			assertStockFallback(ResolveRdna2Profile(bad), "identity_uncertain");
+			CHECK(!Rdna2UsedDot4(0, 0)); // Stock, even with 28 intercepted dispatches
+			CHECK(Rdna2UsedDot4(12, 0));
+			CHECK(Rdna2UsedDot4(0, 1));
+			CHECK(Rdna2UsedDot4(1, 1));
+			bad = in; bad.dot4EnvOff = true;
+			bad.deviceId = 0x73a5u;
+			bad.dot4OptIn = true;
+			for (const auto profile : {"", "hybrid7", "hybrid7-experimental"})
+			{
+				bad.profileEnv = profile;
+				assertStockFallback(ResolveRdna2Profile(bad), "rdna2_dot4_env_off");
+			}
 			bad = in; bad.dot4EnvOff = true;
 			assertStockFallback(ResolveRdna2Profile(bad), "rdna2_dot4_env_off");
 			bad = in; bad.dot4Split = true;

@@ -3001,8 +3001,9 @@ namespace VulkanPolicy
 	{
 		if (arch == AmdArch::Rdna2)
 		{
+			// Keep the WMMA hooks armed for Stock. ResolveRdna2Profile vetoes DOT4 dispatch.
 			if (rdna2EnvOff)
-				return Dot4OverrideMode::None;
+				return Dot4OverrideMode::Wave32;
 			if (dot4SplitEnvOn)
 				return Dot4OverrideMode::Wave32Split;
 			if (wave64EnvOn && !wave64EnvOff)
