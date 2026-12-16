@@ -73,10 +73,12 @@ refuses a corrupt or different file.
 ```
 
 `--doctor` is read-only. It reports Linux distribution, GPU detection (reference
-`1002:73a5` notice without personal identifiers), Wayland session hints, known
-Steam/Flatpak/Proton and Heroic/Lutris/Faugus locations, OptiScaler candidates
-found in bounded known roots, tool availability, and payload validity. Paths are
-displayed with `~` for the home directory. It does not scan the whole home tree,
+`1002:73a5` notice without personal identifiers), optional Vulkan/RADV summary
+(device/driver names only, no UUIDs), Wayland session hints, known
+Steam/Flatpak/Proton locations, additional Steam Linux Runtime libraries,
+detected Proton prefix count, Heroic/Lutris/Faugus locations, OptiScaler
+candidates found in bounded known roots, tool availability, and payload
+validity. Paths are displayed with `~` for the home directory. It does not scan the whole home tree,
 does not read game saves, and does not emit serial numbers or UUIDs.
 
 ## 4. Install with one command

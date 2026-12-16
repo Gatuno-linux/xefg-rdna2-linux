@@ -22,6 +22,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -494,12 +495,21 @@ def _known_dirs(root: Path, names: tuple[str, ...]) -> list[Path]:
     return found
 
 
-def _proton_versions() -> list[str]:
+def _steam_bases() -> list[Path]:
     home = home_dir()
+    return [base for base in (
+        home / ".steam/root",
+        home / ".steam/steam",
+        home / ".local/share/Steam",
+        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        home / ".var/app/com.valvesoftware.Steam/.steam/steam",
+    ) if base.is_dir()]
+
+
+def _proton_versions() -> list[str]:
     bases = []
-    for base in (home / ".steam/root", home / ".steam/steam", home / ".local/share/Steam",
-                 home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"):
-        bases.extend([base / "compatibilitytools.d", base / "steamapps/common"])
+    for steam in _steam_bases():
+        bases.extend([steam / "compatibilitytools.d", steam / "steamapps/common"])
     seen = set()
     result = []
     for base in bases:
@@ -526,6 +536,82 @@ def _proton_versions() -> list[str]:
                     break
             result.append(f"{child.name} {version}".strip())
     return sorted(result)
+
+
+def _steam_runtimes() -> list[str]:
+    names = set()
+    for steam in _steam_bases():
+        for base in (steam / "steamapps/common", steam / "compatibilitytools.d"):
+            if not base.is_dir():
+                continue
+            try:
+                children = sorted(base.iterdir(), key=lambda item: item.name.lower())
+            except OSError:
+                continue
+            for child in children:
+                if child.is_dir() and child.name.lower().startswith("steamlinuxruntime"):
+                    names.add(child.name)
+    return sorted(names)
+
+
+def _proton_prefix_count() -> int:
+    seen = set()
+    count = 0
+    for steam in _steam_bases():
+        compatdata = steam / "steamapps/compatdata"
+        if not compatdata.is_dir():
+            continue
+        try:
+            children = sorted(compatdata.iterdir())
+        except OSError:
+            continue
+        for child in children[:4096]:
+            if not child.is_dir():
+                continue
+            key = str(child.resolve())
+            if key in seen:
+                continue
+            if (child / "pfx").is_dir() or (child / "version").is_file():
+                seen.add(key)
+                count += 1
+    return count
+
+
+def detect_vulkan() -> dict:
+    """Read-only optional Vulkan summary; returns only device/driver identifiers, no UUIDs."""
+    exe = shutil.which("vulkaninfo")
+    if not exe:
+        return {"available": False, "devices": [], "note": "vulkaninfo ausente no PATH"}
+    env = dict(os.environ)
+    env["MESA_SHADER_CACHE_DISABLE"] = "true"
+    try:
+        result = subprocess.run([exe, "--summary"], capture_output=True, text=True,
+                                timeout=6, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"available": False, "devices": [], "note": "vulkaninfo não respondeu"}
+    if result.returncode != 0:
+        return {"available": False, "devices": [], "note": "vulkaninfo indisponível"}
+    devices = []
+    current = None
+    keys = {"deviceName", "driverName", "driverInfo", "vendorID", "deviceID"}
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith("GPU") and line.endswith(":"):
+            current = {}
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = [part.strip() for part in line.split("=", 1)]
+        if key in keys:
+            current[key] = sanitize_text(value)[:160]
+        if len(current) >= len(keys) and all(k in current for k in ("deviceName", "driverName")):
+            devices.append(current)
+            current = None
+        if len(devices) >= 8:
+            break
+    if current and ("deviceName" in current or "driverName" in current):
+        devices.append(current)
+    return {"available": True, "devices": devices, "note": "resumo vulkaninfo (sem UUIDs)"}
 
 
 def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None = None) -> dict:
@@ -580,8 +666,11 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
         "session": {"type": os.environ.get("XDG_SESSION_TYPE", "desconhecido"),
                     "wayland_display_set": bool(os.environ.get("WAYLAND_DISPLAY"))},
         "gpu": gpu,
+        "vulkan": detect_vulkan(),
         "steam": {"native": bool(steam_native), "flatpak": bool(steam_flatpak),
-                  "proton_versions": _proton_versions()},
+                  "proton_versions": _proton_versions(),
+                  "runtimes": _steam_runtimes(),
+                  "proton_prefix_count": _proton_prefix_count()},
         "launchers": {name: bool(paths) for name, paths in launchers.items()},
         "optiscaler_candidates": [
             {key: value for key, value in item.items() if key != "path_obj"} for item in candidates
@@ -1559,8 +1648,21 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
     else:
         lines.append("GPU: não detectada em /sys/class/drm")
     lines.append(("GPU de referência: " if env["gpu"]["reference_found"] else "[AVISO] ") + env["gpu"]["note"])
+    vulkan = env["vulkan"]
+    if vulkan["available"] and vulkan["devices"]:
+        vdesc = []
+        for device in vulkan["devices"][:4]:
+            name = device.get("deviceName", "desconhecido")
+            driver = device.get("driverName", "desconhecido")
+            info = device.get("driverInfo", "")
+            vdesc.append(f"{name} ({driver}{'; ' + info if info else ''})")
+        lines.append("Vulkan: " + " | ".join(vdesc))
+    else:
+        lines.append(f"Vulkan: informações indisponíveis ({vulkan['note']})")
     lines.append(f"Steam: nativa={'sim' if env['steam']['native'] else 'não'}, "
-                 f"Flatpak={'sim' if env['steam']['flatpak'] else 'não'}")
+                 f"Flatpak={'sim' if env['steam']['flatpak'] else 'não'}, "
+                 f"runtimes adicionais={', '.join(env['steam']['runtimes']) if env['steam']['runtimes'] else 'nenhum'}, "
+                 f"prefixos Proton detectados={env['steam']['proton_prefix_count']}")
     if env["steam"]["proton_versions"]:
         lines.append("Proton: " + ", ".join(env["steam"]["proton_versions"][:8]))
     lines.append("Launchers: " + ", ".join(

@@ -13,6 +13,7 @@ import stat
 import struct
 import subprocess
 import sys
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -200,13 +201,15 @@ def zip_directory(source: Path, archive_path: Path) -> None:
 
 def make_special_zip(entries: list[tuple[str, bytes | None, int | None]], archive_path: Path) -> None:
     """Create a ZIP for negative tests; entries are (name, data or None, mode or None)."""
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        for name, data, mode in entries:
-            info = zipfile.ZipInfo(name)
-            if mode is not None:
-                info.external_attr = (mode & 0xFFFF) << 16
-            if data is None:
-                info.external_attr |= (stat.S_IFDIR & 0xFFFF) << 16
-                archive.writestr(info, b"")
-            else:
-                archive.writestr(info, data)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            for name, data, mode in entries:
+                info = zipfile.ZipInfo(name)
+                if mode is not None:
+                    info.external_attr = (mode & 0xFFFF) << 16
+                if data is None:
+                    info.external_attr |= (stat.S_IFDIR & 0xFFFF) << 16
+                    archive.writestr(info, b"")
+                else:
+                    archive.writestr(info, data)
