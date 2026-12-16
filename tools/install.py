@@ -36,7 +36,7 @@ if str(REPO / "tools") not in sys.path:
 
 import prepare_local_deps as _prep  # noqa: E402
 
-VERSION = "0.1.0-rdna2"
+VERSION = "0.2.0-rdna2"
 TOOL_NAME = "XeFG RDNA 2 Linux installer"
 MANIFEST_SCHEMA = 1
 STATE_SCHEMA = 1
@@ -73,6 +73,7 @@ TXID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 PROG_KEY_RE = re.compile(r"^[0-9]{4,24}$")
 
 REFERENCE_GPU = ("1002", "73a5")
+EXPERIMENTAL_RX6000 = {"73af", "73bf", "73df", "73e0", "73ef", "73ff", "7424", "743f"}
 # RuntimeLayout.h kKnownFgBuilds: PE TimeDateStamp and SizeOfImage.
 XESS_BUILDS = {
     "1.3.1.78": (0x69CB0F4D, 0x15ED000),
@@ -494,17 +495,16 @@ def detect_gpu(sysfs_root: Path | None = None) -> dict:
                 pass
             cards.append({"vendor": vendor, "device": device_id, "driver": driver,
                           "reference": (vendor, device_id) == REFERENCE_GPU})
-    return {
-        "cards": cards,
-        "reference_found": any(card["reference"] for card in cards),
-        "note": (
-            "AMD Radeon RX 6950 XT (1002:73a5) compatível com o perfil de referência."
-            if any(card["reference"] for card in cards) else
-            ("Nenhuma GPU de referência (1002:73a5) encontrada. O perfil Hybrid7 "
-             "fará fallback automático para Stock em outras GPUs; compatibilidade "
-             "universal com RDNA 2 não é prometida.")
-        ),
-    }
+    reference = any(card["reference"] for card in cards)
+    experimental = any(card["vendor"] == "1002" and card["device"] in EXPERIMENTAL_RX6000
+                       for card in cards)
+    note = ("AMD Radeon RX 6950 XT (1002:73a5) compatível com o perfil de referência."
+            if reference else "Nenhuma GPU de referência (1002:73a5) encontrada. Stock disponível.")
+    if experimental:
+        note += (" RX 6000 candidata a Hybrid7 experimental no Wine/Proton. "
+                 "Use XEFG_RDNA2_PROFILE=hybrid7-experimental por jogo. "
+                 "O runtime verifica a GPU ativa e os shaders antes de habilitar o perfil.")
+    return {"cards": cards, "reference_found": reference, "note": note}
 
 
 def read_distro() -> str:

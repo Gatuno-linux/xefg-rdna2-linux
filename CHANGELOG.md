@@ -1,5 +1,13 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## 0.2.0-rdna2 · local candidate
+
+- Add `hybrid7-experimental` for selected discrete Navi 21–24 RX 6000 IDs under Wine/Proton.
+- Preserve RX 6950 XT Auto, INI, live toggle and explicit Stock. Keep the fixed seven-layer Wave32 mask.
+- Update launcher, menu, installer diagnostics, versioned packages and policy tests.
+- Hardware validation on additional adapters remains pending.
+
+
 ## 2026-12-16 — Distribution architecture, installer and redistribution audit (0.1.0-rdna2)
 
 - Added a sanitized public distribution audit (`docs/rdna2/DISTRIBUTION-AUDIT.md`),

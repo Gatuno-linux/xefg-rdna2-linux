@@ -325,7 +325,7 @@ inline bool ParseHybridLayerList(std::string_view text, uint32_t& w32Mask, uint3
 	return true;
 }
 
-// RC3 official opt-in RDNA 2 Hybrid7 profile (strictly restricted to validated Navi 21 1002:73A5).
+// Fixed seven-layer mask shared by the reference and opt-in experimental routes.
 inline constexpr std::string_view kRdna2OfficialHybrid7Mask =
 	"efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,55e5d6b9:w32,34517926:w32,3453044:w32";
 inline constexpr uint32_t kRdna2OfficialHybrid7VendorId = 0x1002u;
@@ -333,6 +333,25 @@ inline constexpr uint32_t kRdna2OfficialHybrid7DeviceId = 0x73A5u;
 // Bit positions match kHybridLayerPrograms (1-based indices 4, 5, 6, 10, 15, 16, 17).
 inline constexpr uint32_t kRdna2OfficialHybrid7W32Mask =
 	(1u << 3u) | (1u << 4u) | (1u << 5u) | (1u << 9u) | (1u << 14u) | (1u << 15u) | (1u << 16u);
+
+// AMD consumer PCI IDs from libdrm amdgpu.ids. Do not use the entire gfx103x
+// range: it also contains professional adapters, virtual devices and APUs.
+inline constexpr std::array<uint32_t, 8> kExperimentalRx6000Ids{
+	0x73AFu, 0x73BFu, // Navi 21
+	0x73DFu,          // Navi 22
+	0x73E0u, 0x73EFu, 0x73FFu, // Navi 23
+	0x7424u, 0x743Fu  // Navi 24
+};
+
+inline constexpr bool IsExperimentalRx6000(uint32_t vendor, uint32_t device) noexcept
+{
+	if (vendor != kRdna2OfficialHybrid7VendorId)
+		return false;
+	for (const auto id : kExperimentalRx6000Ids)
+		if (id == device)
+			return true;
+	return false;
+}
 
 enum class Rdna2EffectiveRoute : uint8_t
 {
@@ -358,6 +377,8 @@ struct Rdna2ProfileInput
 	bool sm66Supported{ true };
 	bool dot4Split{ false };
 	bool dot4Wave64{ false };
+	bool wineOrProton{ false };
+	bool isUma{ false };
 	bool checkLoadedShaders{ false };
 	uint32_t loadedW32Mask{ 0u };
 };
@@ -471,7 +492,8 @@ inline Rdna2ProfileDecision ResolveRdna2Profile(const Rdna2ProfileInput& in)
 	}
 
 	// Unknown official profile name: safe fallback to Stock (never full DOT4).
-	if (profile != "hybrid7")
+	const bool experimental = profile == "hybrid7-experimental";
+	if (profile != "hybrid7" && !experimental)
 	{
 		out.effectiveRoute = Rdna2EffectiveRoute::Stock;
 		out.effectiveProfileName = "stock";
@@ -503,7 +525,14 @@ inline Rdna2ProfileDecision ResolveRdna2Profile(const Rdna2ProfileInput& in)
 	if (!in.isRdna2)
 		return failToStock("arch_not_rdna2");
 	if (in.vendorId != kRdna2OfficialHybrid7VendorId || in.deviceId != kRdna2OfficialHybrid7DeviceId)
-		return failToStock("device_not_validated");
+	{
+		if (!experimental || !IsExperimentalRx6000(in.vendorId, in.deviceId))
+			return failToStock("device_not_validated");
+		if (!in.wineOrProton)
+			return failToStock("experimental_requires_wine");
+		if (in.isUma)
+			return failToStock("experimental_requires_discrete");
+	}
 	if (in.dot4EnvOff)
 		return failToStock("rdna2_dot4_env_off");
 	if (!in.sm66Supported)
@@ -524,6 +553,8 @@ inline Rdna2ProfileDecision ResolveRdna2Profile(const Rdna2ProfileInput& in)
 			return failToStock("mask_mismatch");
 	}
 
+	if (experimental && !in.checkLoadedShaders)
+		return failToStock("shader_inventory_unknown");
 	if (in.checkLoadedShaders &&
 		(in.loadedW32Mask & kRdna2OfficialHybrid7W32Mask) != kRdna2OfficialHybrid7W32Mask)
 	{

@@ -978,6 +978,72 @@ int main()
 			CHECK(d.w32Mask == kRdna2OfficialHybrid7W32Mask);
 		}
 
+		// Explicit Linux/Wine experiments must never broaden legacy INI or Auto.
+		for (uint32_t id : {0x73AFu, 0x73BFu, 0x73DFu, 0x73E0u, 0x73EFu, 0x73FFu, 0x7424u, 0x743Fu})
+		{
+			auto in = makeValidNavi21();
+			in.deviceId = id;
+			in.wineOrProton = true;
+			assertStockFallback(ResolveRdna2Profile(in), "device_not_validated");
+			in.profileEnv = "stock";
+			assertStockFallback(ResolveRdna2Profile(in), "profile_stock");
+			in.profileEnv = "hybrid7-experimental";
+			for (const auto mask : {kRdna2OfficialHybrid7Mask, std::string_view{}})
+			{
+				in.hybridEnv = mask;
+				in.dot4OptIn = !mask.empty();
+				const auto d = ResolveRdna2Profile(in);
+				CHECK(d.requestedProfile == "hybrid7-experimental");
+				CHECK(d.effectiveRoute == Rdna2EffectiveRoute::Hybrid7);
+				CHECK(d.officialHybrid7 && d.hybridActive && d.allowDot4OptIn);
+				CHECK(d.w32Mask == kRdna2OfficialHybrid7W32Mask && !d.w64Mask);
+			}
+			auto bad = in;
+			bad.wineOrProton = false;
+			assertStockFallback(ResolveRdna2Profile(bad), "experimental_requires_wine");
+			bad = in; bad.isUma = true;
+			assertStockFallback(ResolveRdna2Profile(bad), "experimental_requires_discrete");
+			bad = in; bad.probeAmbiguous = true;
+			assertStockFallback(ResolveRdna2Profile(bad), "identity_ambiguous");
+			bad = in; bad.probeSource = "dxgi_getdesc1";
+			assertStockFallback(ResolveRdna2Profile(bad), "identity_uncertain");
+			bad = in; bad.dot4EnvOff = true;
+			assertStockFallback(ResolveRdna2Profile(bad), "rdna2_dot4_env_off");
+			bad = in; bad.dot4Split = true;
+			assertStockFallback(ResolveRdna2Profile(bad), "incompatible_dot4_mode");
+			bad = in; bad.dot4Wave64 = true;
+			assertStockFallback(ResolveRdna2Profile(bad), "incompatible_dot4_mode");
+			bad = in; bad.sm66Supported = false;
+			assertStockFallback(ResolveRdna2Profile(bad), "sm_6_6_unsupported");
+			bad = in; bad.checkLoadedShaders = false;
+			assertStockFallback(ResolveRdna2Profile(bad), "shader_inventory_unknown");
+			bad = in; bad.hybridEnv = "efbe3788:w32";
+			assertStockFallback(ResolveRdna2Profile(bad), "mask_mismatch");
+			for (unsigned bit = 0; bit < 17; ++bit)
+			{
+				if (!(kRdna2OfficialHybrid7W32Mask & (1u << bit))) continue;
+				bad = in; bad.loadedW32Mask &= ~(1u << bit);
+				assertStockFallback(ResolveRdna2Profile(bad), "missing_required_shaders");
+			}
+		}
+		for (uint32_t id : {0x73A1u, 0x73A3u, 0x73E3u, 0x73CEu, 0x7422u, 0x164Eu, 0x163Fu, 0x744Cu, 0xFFFFu})
+		{
+			auto in = makeValidNavi21();
+			in.deviceId = id;
+			in.profileEnv = "hybrid7-experimental";
+			in.wineOrProton = true;
+			assertStockFallback(ResolveRdna2Profile(in), "device_not_validated");
+		}
+		{
+			auto in = makeValidNavi21();
+			in.profileEnv = "hybrid7-experimental";
+			CHECK(ResolveRdna2Profile(in).officialHybrid7);
+			in.vendorId = 0x10de;
+			in.deviceId = 0x73BF;
+			in.wineOrProton = true;
+			assertStockFallback(ResolveRdna2Profile(in), "device_not_validated");
+		}
+
 		// Negative: other RDNA 2 GPUs (RX 6700 XT, RX 6800/6900 XT, RDNA 2 iGPU) -> Stock, never DOT4
 		for (uint32_t dev : { 0x73DFu, 0x73BFu, 0x164Eu })
 		{

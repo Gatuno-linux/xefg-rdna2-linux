@@ -79,7 +79,7 @@
       "name": "Linux installer, verifier, local dependency preparation and distribution tools",
       "function": "Single-command pt-BR installer with doctor/dry-run/install/verify/update/rollback/uninstall, safe ZIP extraction, transactional state and local extraction of pinned MFG-Unlocker program resources.",
       "origin": "New work by Gatuno-linux for this distribution task.",
-      "version": "0.1.0-rdna2",
+      "version": "0.2.0-rdna2",
       "sha256": "git-tree (install.sh, tools/install.py, tools/verify_install.py, tools/prepare_local_deps.py, tools/build_distribution.py, tools/check_distribution.py)",
       "files": [
         "install.sh",
@@ -943,7 +943,7 @@
     }
   },
   "proposed_public_package_tree": [
-    "XeFG-RDNA2-Linux-0.1.0-rdna2/",
+    "XeFG-RDNA2-Linux-0.2.0-rdna2/",
     "  README.md",
     "  LICENSE",
     "  NOTICE.md",

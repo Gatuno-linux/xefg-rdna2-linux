@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Distribution version, e.g. 0.1.0-rdna2"
+        description: "Distribution version, e.g. 0.2.0-rdna2"
         required: true
         type: string
       confirm_source_only:

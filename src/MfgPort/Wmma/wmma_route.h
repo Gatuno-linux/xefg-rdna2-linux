@@ -87,6 +87,8 @@ bool Rdna2LastExecDefaultStock() noexcept;
 bool Rdna2LastExecHybrid() noexcept;
 bool Rdna2LastExecOfficialHybrid7() noexcept;
 bool Rdna2Hybrid7Eligible() noexcept;
+bool Rdna2ExperimentalRequested() noexcept;
+bool Rdna2PreferWmmaPath() noexcept;
 bool Rdna2ProfileExternallyControlled() noexcept;
 bool SetRdna2Hybrid7Ui(bool enabled) noexcept;
 uint64_t MaskedStockDispatches() noexcept;

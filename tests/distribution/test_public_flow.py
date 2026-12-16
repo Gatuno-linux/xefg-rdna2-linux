@@ -70,7 +70,7 @@ class PublicFlowTest(unittest.TestCase):
             path.write_bytes(data)
         (staging / "README-VI.md").write_text("ignored root doc\n", encoding="utf-8")
         manifest, ignored = build.build_manifest_from_staging(
-            staging, "0.1.0-rdna2", DEFAULT_BUILD_ID, components, REPO, mark_mfg_unlocker=True)
+            staging, "0.2.0-rdna2", DEFAULT_BUILD_ID, components, REPO, mark_mfg_unlocker=True)
         self.assertEqual(ignored, ["README-VI.md"])
         by_path = {entry["path"]: entry for entry in manifest["files"]}
         self.assertEqual(by_path[PROVIDER_REL]["role"], "provider_dll")
@@ -86,7 +86,7 @@ class PublicFlowTest(unittest.TestCase):
 
         # Without marking MFG-Unlocker files as local, category E files in payload block publication.
         manifest_unmarked, _ = build.build_manifest_from_staging(
-            staging, "0.1.0-rdna2", DEFAULT_BUILD_ID, components, REPO, mark_mfg_unlocker=False)
+            staging, "0.2.0-rdna2", DEFAULT_BUILD_ID, components, REPO, mark_mfg_unlocker=False)
         report_unmarked = build.summary_report(manifest_unmarked, components)
         self.assertFalse(report_unmarked["publishable"])
         self.assertEqual(report_unmarked["blocking_category_e_count"], 3)
@@ -95,7 +95,7 @@ class PublicFlowTest(unittest.TestCase):
         (staging / "unexpected.bin").write_bytes(b"x")
         with self.assertRaises(build.BuildError):
             build.build_manifest_from_staging(
-                staging, "0.1.0-rdna2", DEFAULT_BUILD_ID, components, REPO)
+                staging, "0.2.0-rdna2", DEFAULT_BUILD_ID, components, REPO)
 
     def test_runtime_candidate_split_payload_writes_manifest_and_checksums(self):
         components = build.load_components(REPO)
@@ -114,7 +114,7 @@ class PublicFlowTest(unittest.TestCase):
             path.write_bytes(data)
         output = self.root / "runtime-out"
         summary = build.build_runtime_candidate(
-            staging, output, "0.1.0-rdna2", DEFAULT_BUILD_ID,
+            staging, output, "0.2.0-rdna2", DEFAULT_BUILD_ID,
             mark_mfg=True, omit_mfg=True, repo=REPO)
         self.assertEqual(summary["mfg_unlocker_files"], 2)  # programs.tsv + dxil
         manifest = json.loads((output / "payload/manifest.json").read_text(encoding="utf-8"))

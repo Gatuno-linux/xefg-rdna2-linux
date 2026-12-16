@@ -33,8 +33,7 @@ this documentation is in English.
   `source: "mfg_unlocker"`.
 - The RX 6950 XT / RDNA 2 profile is the reference hardware. On other GPUs the
   installer prints a clear notice; it never activates Hybrid7 or edits
-  `OptiScaler.ini`. Hybrid7 falls back to Stock according to the RC11 runtime
-  policy.
+  `OptiScaler.ini`. See [experimental eligibility](COMPATIBILITY.md) for other RX 6000 GPUs.
 
 ## 2. Obtain components from official sources
 
@@ -183,9 +182,10 @@ the OptiScaler/custom-provider layout already supported by your installation and
 select **XeMFG XMX** as the DLSSG replacement/provider in OptiScaler's menu,
 save settings, and restart the game. For a Stock comparison, keep the Stock
 selection or set `XEFG_RDNA2_PROFILE=stock` in the game's launch environment
-only; Hybrid7 is an explicit opt-in on the validated RX 6950 XT (`1002:73a5`)
-RADV identity and falls back to Stock elsewhere. The menu layout and profile
-selection are from RC11 and were not changed by this distribution work.
+only. The RX 6950 XT retains automatic Hybrid7. For other eligible RX 6000
+cards select WMMA and set `XEFG_RDNA2_PROFILE=hybrid7-experimental` for
+the game process under Wine/Proton. Existing INI values alone never activate
+the experimental profile. Remove the override to return to normal settings.
 
 ## 7. Verification, update, rollback, uninstall
 

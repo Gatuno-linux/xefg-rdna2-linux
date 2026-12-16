@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_VERSION = "0.1.0-rdna2"
+DEFAULT_VERSION = "0.2.0-rdna2"
 MANIFEST_NAME = "manifest.json"
 MFG_PREP_PATHS = re.compile(
     r"^custom/XeMFG XMX/dlssg/xefg_mfg_programs/"

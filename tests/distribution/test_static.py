@@ -94,7 +94,7 @@ class StaticDistributionTest(unittest.TestCase):
             "docs/rdna2/DEPENDENCIES.md": ("RuntimeLayout.generated.h", "HalfInputs.h", "XeFGFlowUp.h",
                                               "XeFGSplatPadded.h", "glslang.exe", "prepare_local_deps.py",
                                               "category E", "Category E"),
-            "docs/rdna2/DISTRIBUTION.md": ("Strategy D", "Strategy A", "Hybrid7", "0.1.0-rdna2",
+            "docs/rdna2/DISTRIBUTION.md": ("Strategy D", "Strategy A", "Hybrid7", "0.2.0-rdna2",
                                              "blocked", "local preparation"),
             "docs/rdna2/INSTALLATION.md": ("--doctor", "--install", "--verify", "--update",
                                              "--rollback", "--uninstall", "--dry-run", "--offline",
@@ -103,7 +103,7 @@ class StaticDistributionTest(unittest.TestCase):
                                                 "journal", "SHA-256", "link simbólico"),
             "docs/rdna2/COMPATIBILITY.md": ("1002:73a5", "Hybrid7", "Stock", "RDNA 2", "OptiScaler",
                                               "Not verified"),
-            "CHANGELOG.md": ("0.1.0-rdna2", "install.sh", "category E"),
+            "CHANGELOG.md": ("0.2.0-rdna2", "install.sh", "category E"),
             "docs/ci-disabled/release-distribution.yml": ("--draft", "workflow_dispatch", "contents: write",
                                                             "source-only", "forbidden"),
         }.items():
@@ -224,10 +224,21 @@ class StaticDistributionTest(unittest.TestCase):
                       "prepare_local_deps.py"):
             self.assertIn(token, deps)
 
+    def test_experimental_ids_match_runtime_and_docs(self):
+        policy = (REPO / "src/Timing/AbPolicy.h").read_text()
+        ids = policy.split("kExperimentalRx6000Ids{", 1)[1].split("};", 1)[0]
+        devices = re.findall(r"0x([0-9a-f]{4})u", ids.lower())
+        self.assertEqual(len(devices), 8)
+        self.assertEqual(set(devices), install.EXPERIMENTAL_RX6000)
+        self.assertNotIn(install.REFERENCE_GPU[1], devices)
+        doc = (REPO / "docs/rdna2/COMPATIBILITY.md").read_text().lower()
+        for device in devices:
+            self.assertIn(device, doc)
+
     def test_installer_version_and_help(self):
         import contextlib
         import io
-        self.assertEqual(install.VERSION, "0.1.0-rdna2")
+        self.assertEqual(install.VERSION, "0.2.0-rdna2")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(install.main(["--help"]), 0)
             self.assertEqual(install.main(["--version"]), 0)

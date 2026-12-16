@@ -28,7 +28,7 @@ selected OptiScaler root.
 | `snapshot de rollback ausente ou corrompido` | The rollback backup in `.xefg-rdna2/backups` is missing. Restore from your own backup; the installer will not invent a previous state. |
 | `instalação existente detectada; use --update` | A managed installation already exists and the new payload differs. Use `--update` (or `--install` with the same version for an idempotent check). |
 | `rollback concluído` after first install | For a first install there was no earlier managed state; rollback removed only managed files and left user files intact. |
-| GPU notice outside `1002:73a5` | Informational. The installer does not enable Hybrid7 or change `OptiScaler.ini`. On other GPUs use the documented Stock path; Hybrid7 fallback is handled by the runtime. |
+| GPU notice outside `1002:73a5` | Informational. The installer does not enable Hybrid7 or change `OptiScaler.ini`. See [eligibility](COMPATIBILITY.md) for the experimental opt-in. Check the active GPU, WMMA path, shaders and fallback_reason. Set XEFG_RDNA2_PROFILE=stock for comparison. |
 | `Payload: não incluído nesta edição de código-fonte` in doctor | Expected for the public source-only edition. The installer itself and local dependency preparation are available; see [DISTRIBUTION.md](DISTRIBUTION.md). |
 | Invalid ZIP error (`nome proibido`, `link simbólico`, `caminho absoluto`, `tamanho`) | The archive failed the safe extraction policy. Do not extract it into the OptiScaler folder manually; rebuild/repackage it from trusted local files. |
 

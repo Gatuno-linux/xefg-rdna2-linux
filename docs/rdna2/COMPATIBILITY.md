@@ -13,7 +13,7 @@ They are not a promise of universal compatibility.
 | Compatibility layer | Steam/Proton on Linux; Proton-CachyOS and GE-Proton are the documented Proton families; exact versions vary and must be checked locally with `--doctor` |
 | Plugin host | OptiScaler v10 pre-release family (reference environment checked OptiScaler v10.0.0-pre1 2026-12 builds); public OptiScaler releases are GPL-3.0 and may differ |
 | Intel runtime | `libxess_fg.dll` XeFG 1.3.1.78 or 1.3.4.95; must be unmodified from an official source |
-| RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, selected only on the validated `1002:73a5` identity and verified shader set; Stock remains the safe default/fallback |
+| RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, automatically selected only on the validated `1002:73a5` identity and verified shader set; Stock remains the safe default/fallback |
 | Reference game scenario | Final Fantasy XVI on the reference station (RDNA 2 Linux/Proton checks from the RC11 development history); this distribution audit did not run the game or measure performance |
 
 The compatibility of this reference GPU **does not prove universal RDNA 2
@@ -28,8 +28,12 @@ compatibility**.
 | Steam native | Detection supported (read-only known paths) | Detection is informational; installer never edits Steam or Proton prefixes |
 | Steam Flatpak | Detection supported (read-only known paths) | OptiScaler root must still be selected explicitly; no automatic game modification |
 | Heroic / Lutris / Faugus | Known paths detected (read-only) | Detection only; install behavior requires OptiScaler layout with `OptiScaler.ini` |
-| RX 6950 XT (`1002:73a5`) | Reference target | Hybrid7 opt-in validation is restricted to this adapter identity; Stock preserved |
-| Other AMD RDNA 2 GPUs | Not verified | Do not expect Hybrid7 optimization or enable it by guess; runtime falls back to Stock when profile identity/requirements fail |
+| RX 6950 XT (`1002:73a5`) | Reference target | Reference Hybrid7 Auto, INI and live toggle preserved |
+| RX 6000 Navi 21 | Experimental | AMD `73af`, `73bf` (6900 XT and 6800 series) |
+| RX 6000 Navi 22 | Experimental | AMD `73df` (6700/6750 series and mobile variants) |
+| RX 6000 Navi 23 | Experimental | AMD `73e0`, `73ef`, `73ff` (6600/6650 series and related variants) |
+| RX 6000 Navi 24 | Experimental | AMD `7424`, `743f` (6300/6400/6500 series and related variants) |
+| Other RDNA 2 IDs, APUs | Not eligible | Stock profile on experimental request |
 | AMD RDNA 3 / RDNA 4 | Not verified by this distribution audit | Cooperative-matrix outputs exist in RC11 payload but are not tested here |
 | NVIDIA GPUs / CUDA route | Not verified | Optional fatbin/CUDA path not needed for RDNA 2; not compiled or redistributed in this audit |
 | Intel Arc / XMX native | Not verified | Not part of RDNA 2 reference distribution |
@@ -78,3 +82,20 @@ name/version, Proton/OptiScaler/`libxess_fg.dll` versions, the selected profile
 installer `--doctor` report with paths/genuine personal details reviewed out.
 Do not include tokens, account names, serial numbers, UUIDs, full logs, saves or
 personal game captures.
+
+## 0.2.0-rdna2 · experimental eligibility
+
+IDs use AMD vendor `1002`, based on libdrm `amdgpu.ids` and the
+[PCI ID database](https://github.com/pciutils/pciids/blob/master/pci.ids).
+Several revisions and mobile models share IDs. The list indicates eligibility,
+not confirmed performance or exact retail model identification. The installer
+reports candidates. Only the active D3D12 adapter determines the runtime result.
+
+On Linux/Wine or Proton, request `XEFG_RDNA2_PROFILE=hybrid7-experimental`
+per game with the WMMA network path. The driver must report a trusted,
+unambiguous discrete RDNA 2 adapter, SM 6.6 and the seven Wave32 shaders.
+Missing requirements, DOT4 disabled, split/Wave64 mode or a conflicting
+mask reject the profile. Inspect `fallback_reason` in `wmma_rdna2_profile`.
+On success, expect `effective_profile=hybrid7` and verify actual dispatch
+with `used_dot4=true`, `execute_success=true` and zero fallback dispatches.
+An explicit non-WMMA path remains the user's choice. No VRAM or speed guarantee.

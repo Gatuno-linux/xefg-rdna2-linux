@@ -4,6 +4,7 @@
 #include "MfgUNetChainRuntime.h"
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
+#include "../../WineCompat.h"
 #include "VariantSelectionPolicy.h"
 #include "WmmaLayerMaskPolicy.h"
 #include "../../ShutdownAdmission.h"
@@ -64,6 +65,8 @@ std::atomic<bool> gDot4Wave64{false};
 std::atomic<uint64_t> gRdna2RuntimeState{0};
 std::atomic<uint32_t> gShapeRejectLoggedMask{0};
 std::atomic<bool> gRdna2Hybrid7Eligible{false};
+std::atomic<bool> gRdna2ExperimentalRequest{false};
+std::atomic<bool> gRdna2StockRequest{false};
 std::atomic<uint32_t> gUnavailableDot4{~0u};
 // Last executed recording route for logs. Hooks run synchronously on the Execute caller thread and
 // FrameGenerator reads immediately after the call, so per-thread storage avoids cross-context races.
@@ -1386,6 +1389,10 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const EnvReadResult rdna2HybridEnvRes = readEnvChecked(L"XEFG_RDNA2_HYBRID");
         const std::string& rdna2ProfileEnv = rdna2ProfileEnvRes.value;
         const std::string& rdna2HybridEnv = rdna2HybridEnvRes.value;
+        const auto requestedProfile = xefg_ab::ToLowerAscii(xefg_ab::TrimAscii(rdna2ProfileEnv));
+        const bool experimentalRequest = requestedProfile == "hybrid7-experimental";
+        gRdna2StockRequest.store(requestedProfile == "stock", std::memory_order_release);
+        gRdna2ExperimentalRequest.store(experimentalRequest, std::memory_order_release);
         auto logRdna2Profile = [&](const xefg_ab::Rdna2ProfileDecision& dec) {
             if (!rdna2ProfileEnvRes.present && dec.effectiveRoute == xefg_ab::Rdna2EffectiveRoute::Stock && dec.fallbackReason == "none")
                 return;
@@ -1427,6 +1434,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             if (!rdna2ProfileEnv.empty())
             {
                 xefg_ab::Rdna2ProfileInput pin{};
+                pin.wineOrProton = WineCompat::IsWineOrProton();
                 pin.profileEnv = rdna2ProfileEnv;
                 pin.hybridEnv = rdna2HybridEnv;
                 pin.isAmd = false;
@@ -1466,6 +1474,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             if (!rdna2ProfileEnv.empty())
             {
                 xefg_ab::Rdna2ProfileInput pin{};
+                pin.wineOrProton = WineCompat::IsWineOrProton();
                 pin.profileEnv = rdna2ProfileEnv;
                 pin.hybridEnv = rdna2HybridEnv;
                 pin.isAmd = false;
@@ -1491,6 +1500,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             if (!rdna2ProfileEnv.empty())
             {
                 xefg_ab::Rdna2ProfileInput pin{};
+                pin.wineOrProton = WineCompat::IsWineOrProton();
                 pin.profileEnv = rdna2ProfileEnv;
                 pin.hybridEnv = rdna2HybridEnv;
                 pin.isAmd = true;
@@ -1781,6 +1791,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             if (!rdna2ProfileEnv.empty())
             {
                 xefg_ab::Rdna2ProfileInput pin{};
+                pin.wineOrProton = WineCompat::IsWineOrProton();
                 pin.profileEnv = rdna2ProfileEnv;
                 pin.hybridEnv = rdna2HybridEnv;
                 pin.dot4EnvOff = true;
@@ -1809,6 +1820,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                 if (!rdna2ProfileEnv.empty())
                 {
                     xefg_ab::Rdna2ProfileInput pin{};
+                    pin.wineOrProton = WineCompat::IsWineOrProton();
                     pin.profileEnv = rdna2ProfileEnv;
                     pin.hybridEnv = rdna2HybridEnv;
                     pin.isAmd = true;
@@ -1878,6 +1890,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                     if (!rdna2ProfileEnv.empty())
                     {
                         xefg_ab::Rdna2ProfileInput pin{};
+                        pin.wineOrProton = WineCompat::IsWineOrProton();
                         pin.profileEnv = rdna2ProfileEnv;
                         pin.hybridEnv = rdna2HybridEnv;
                         pin.isAmd = true;
@@ -1910,6 +1923,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         }
 
         xefg_ab::Rdna2ProfileInput rdna2Pin{};
+        rdna2Pin.wineOrProton = WineCompat::IsWineOrProton();
+        rdna2Pin.isUma = isUma;
         rdna2Pin.profileEnv = rdna2ProfileEnv;
         rdna2Pin.hybridEnv = rdna2HybridEnv;
         rdna2Pin.dot4OptIn = rdna2Dot4OptInEnv;
@@ -1931,7 +1946,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         eligPin.hybridEnv = "";
         const bool rdna2Hybrid7Eligible = (arch == Arch::Rdna2) && useD3D12Dot4 &&
             xefg_ab::ResolveRdna2Profile(eligPin).officialHybrid7;
-        gRdna2Hybrid7Eligible.store(rdna2Hybrid7Eligible, std::memory_order_release);
+        // Auto and saved INI settings use reference eligibility only.
         // External environment override takes strict precedence over INI / Auto / live UI toggles.
         const bool rdna2ExternalControl = rdna2ProfileEnvRes.present || rdna2HybridEnvRes.present || rdna2Dot4OptInEnv || rdna2EnvOff;
         // When no explicit env override is set: UI mode 1 = ON, -1 (Auto) = ON on validated RX 6950 XT (1002:73A5), 0 = OFF (Stock).
@@ -1940,6 +1955,9 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         if (useUiHybrid7)
             rdna2Pin.profileEnv = "hybrid7";
         const auto rdna2Decision = xefg_ab::ResolveRdna2Profile(rdna2Pin);
+        // An experimental request is process-local and always locks the live UI.
+        gRdna2Hybrid7Eligible.store(rdna2Hybrid7Eligible ||
+            (experimentalRequest && useD3D12Dot4 && rdna2Decision.officialHybrid7), std::memory_order_release);
         if (!rdna2Decision.parseError.empty() && !rdna2ProfileEnvRes.present)
             Log("wmma_route", "\"note\":\"rdna2_hybrid_env_invalid\",\"error\":\"" + escapeJsonField(rdna2Decision.parseError) + "\"");
         if (arch == Arch::Rdna2 || rdna2ProfileEnvRes.present || useUiHybrid7)
@@ -2401,6 +2419,18 @@ bool Rdna2LastExecOfficialHybrid7() noexcept
 bool Rdna2Hybrid7Eligible() noexcept
 {
     return IsRdna2() && UsesD3D12Dot4Override() && gRdna2Hybrid7Eligible.load(std::memory_order_acquire);
+}
+
+bool Rdna2ExperimentalRequested() noexcept
+{
+    return IsRdna2() && gRdna2ExperimentalRequest.load(std::memory_order_acquire);
+}
+
+// Auto must not substitute DP4A Performance for Stock after a rejected experiment.
+bool Rdna2PreferWmmaPath() noexcept
+{
+    return Rdna2Hybrid7Eligible() || Rdna2ExperimentalRequested() ||
+        (IsRdna2() && gRdna2StockRequest.load(std::memory_order_acquire));
 }
 
 bool Rdna2ProfileExternallyControlled() noexcept

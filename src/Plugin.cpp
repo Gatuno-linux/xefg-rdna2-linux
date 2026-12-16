@@ -784,7 +784,7 @@ namespace
 			(path == (int32_t)Plugin::Path::Wmma && Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Unknown) ||
 			(path == (int32_t)Plugin::Path::Cuda && Plugin::cudaSupport.load() == Plugin::CudaSupport::Unknown) ||
 			(path == (int32_t)Plugin::Path::XmxNative && Plugin::xmxSupport.load() == Plugin::XmxSupport::Unknown);
-		const bool autoRdna2 = !pathExplicit && xefg_wmma::IsRdna2() && !xefg_wmma::Rdna2Hybrid7Eligible();
+		const bool autoRdna2 = !pathExplicit && xefg_wmma::IsRdna2() && !xefg_wmma::Rdna2PreferWmmaPath();
 		if (!pathProbePending)
 		{
 			const auto resolvedPath = Plugin::ResolveEffectivePath((Plugin::Path)path,
@@ -898,6 +898,7 @@ namespace
 
 		if (isD3D12 && xefg_wmma::IsRdna2())
 		{
+			const bool experimental = xefg_wmma::Rdna2ExperimentalRequested();
 			const bool h7Eligible = xefg_wmma::Rdna2Hybrid7Eligible();
 			const bool h7External = xefg_wmma::Rdna2ProfileExternallyControlled();
 			const bool isWmmaPath = (path == (int32_t)Plugin::Path::Wmma);
@@ -905,7 +906,9 @@ namespace
 			bool h7Enabled = isWmmaPath ? h7Active : false;
 			{
 				ScopedDisable dis(!h7Eligible || h7External || !isWmmaPath);
-				if (api->Checkbox("RDNA 2 Hybrid7 (RX 6950 XT)", &h7Enabled))
+				const char* label = experimental ? "RDNA 2 Hybrid7 (experimental)"
+					: (h7Eligible ? "RDNA 2 Hybrid7 (RX 6950 XT)" : "RDNA 2 Hybrid7");
+				if (api->Checkbox(label, &h7Enabled))
 				{
 					if (h7Eligible && !h7External && isWmmaPath && xefg_wmma::SetRdna2Hybrid7Ui(h7Enabled))
 					{
@@ -915,18 +918,24 @@ namespace
 					}
 				}
 			}
-			if (h7External)
+			if (experimental && !h7Eligible)
+				Yellow("Experimental Hybrid7 unavailable. Check wmma_rdna2_profile in the log.");
+			else if (experimental && !isWmmaPath)
+				Yellow("Experimental Hybrid7 requires the WMMA network path.");
+			else if (h7External)
 				Yellow("RDNA 2 profile locked by external environment / A/B override (read-only in UI).");
 			else if (h7Eligible && !isWmmaPath)
 				Yellow(h7Active
 					? "RDNA 2 Hybrid7 is armed for WMMA only (inactive while Network path is not WMMA)."
 					: "RDNA 2 Hybrid7 applies only when Network path is set to WMMA.");
-			HelpMarker(h7Eligible
+			HelpMarker(experimental
+				? "Experimental RX 6000 profile under Wine/Proton. Check wmma_rdna2_profile in the log for fallback reasons."
+				: h7Eligible
 				? "RDNA 2 profile validated on RX 6950 XT (1002:73A5, Linux/RADV): runs Wave32 DP4a on the 7 winning\n"
 				  "layers and keeps Stock DXIL on the other 10 layers. Applies on WMMA path at pair boundaries;\n"
 				  "click 'Save Settings' to persist in OptiScaler.ini (read-only when overridden by XEFG_RDNA2_PROFILE / A/B)."
-				: "Restricted strictly to validated AMD Radeon RX 6950 XT (1002:73A5) with verified physical adapter identity\n"
-				  "and all 7 Wave32 layer shaders present. Other GPUs safely remain on Stock.");
+				: "Auto requires a validated RX 6950 XT and all seven Wave32 shaders. On other supported RX 6000 cards,\n"
+				  "start the game with XEFG_RDNA2_PROFILE=hybrid7-experimental under Wine/Proton to opt in.");
 		}
 
 		bool hudlessUi = Plugin::options.hudlessUi;
@@ -1681,7 +1690,7 @@ namespace
 				Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported,
 				Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported,
 				true,
-				xefg_wmma::IsRdna2() && !xefg_wmma::Rdna2Hybrid7Eligible(),
+				xefg_wmma::IsRdna2() && !xefg_wmma::Rdna2PreferWmmaPath(),
 				isD3D12);
 			Plugin::options.hudlessUi = true;
 			Plugin::ApplyBrokenHudlessQuirkOnce();

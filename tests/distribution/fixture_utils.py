@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 INSTALLER = REPO / "install.sh"
 VERIFIER = REPO / "tools/verify_install.py"
 DEFAULT_BUILD_ID = "0123456789ab"
-DEFAULT_VERSION = "0.1.0-rdna2"
+DEFAULT_VERSION = "0.2.0-rdna2"
 
 PROVIDER_REL = "custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.dll"
 LOADER_REL = "plugins/dlssg_to_xefg_loader.asi"

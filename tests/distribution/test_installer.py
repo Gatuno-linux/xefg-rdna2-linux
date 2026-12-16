@@ -66,7 +66,7 @@ class InstallerTest(unittest.TestCase):
         (target / LOADER_REL).write_bytes((payload / LOADER_REL).read_bytes())
         newer = self.root / "newer"
         write_payload(newer, default_payload_files("abcdef012345"),
-                      version="0.1.1-rdna2", build_id="abcdef012345")
+                      version="0.2.1-rdna2", build_id="abcdef012345")
         args = ("--install", "--adopt-existing", "--payload-dir", payload)
         before = snapshot_tree(target)
         for action in [(*args, "--dry-run"), args, ("--update", "--payload-dir", newer),
@@ -128,7 +128,7 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("--rollback", result.stdout)
         result = run_cli("--version", home=self.home)
         self.assert_rc(result, 0)
-        self.assertIn("0.1.0-rdna2", result.stdout)
+        self.assertIn("0.2.0-rdna2", result.stdout)
         before = snapshot_tree(self.home)
         result = run_cli("--doctor", home=self.home)
         self.assert_rc(result, 0)
@@ -172,6 +172,12 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("Nenhuma GPU de referência", result.stdout)
         self.assertIn("Stock", result.stdout)
         self.assertIn("não ativa Hybrid7", result.stdout)
+        self.assertIn("XEFG_RDNA2_PROFILE=hybrid7-experimental", result.stdout)
+        (device / "device").write_text("0x164e", encoding="ascii")
+        result = run_cli("--doctor", home=self.home,
+                         extra_env={"XEFG_INSTALL_SYSFS_DRM": str(sysfs)})
+        self.assert_rc(result, 0)
+        self.assertNotIn("hybrid7-experimental", result.stdout)
         self.assertEqual(snapshot_tree(self.home), {})
 
     def test_optiscaler_absent(self):
@@ -641,7 +647,7 @@ class InstallerTest(unittest.TestCase):
         payload_v2 = self.root / "payload-v2"
         v2_files = default_payload_files("abcdef012345")
         v2_files["custom/XeMFG XMX/dlssg/LICENSE"] = b"v2 license\n"
-        write_payload(payload_v2, v2_files, version="0.1.1-rdna2", build_id="abcdef012345")
+        write_payload(payload_v2, v2_files, version="0.2.1-rdna2", build_id="abcdef012345")
         original = install._apply_file
         calls = {"n": 0}
 
@@ -680,7 +686,7 @@ class InstallerTest(unittest.TestCase):
         del v2_files["custom/XeMFG XMX/dlssg/xefg_mfg_programs/7400.spv"]
         v2_files["custom/XeMFG XMX/dlssg/xefg_mfg_programs/7401.spv"] = b"new v2 file\n"
         payload_v2 = self.root / "payload-v2"
-        write_payload(payload_v2, v2_files, version="0.1.1-rdna2", build_id="abcdef012345")
+        write_payload(payload_v2, v2_files, version="0.2.1-rdna2", build_id="abcdef012345")
 
         # Dry-run must not write.
         before_dry = snapshot_tree(target)
@@ -695,7 +701,7 @@ class InstallerTest(unittest.TestCase):
         self.assert_rc(result, 0)
         self.assertIn("Atualização concluída", result.stdout)
         state = json.loads((target / ".xefg-rdna2/state.json").read_text(encoding="utf-8"))
-        self.assertEqual(state["version"], "0.1.1-rdna2")
+        self.assertEqual(state["version"], "0.2.1-rdna2")
         self.assertEqual(state["build_id"], "abcdef012345")
         self.assertFalse((target / "custom/XeMFG XMX/dlssg/xefg_mfg_programs/7400.spv").exists())
         self.assertTrue((target / "custom/XeMFG XMX/dlssg/xefg_mfg_programs/7401.spv").exists())
@@ -736,14 +742,14 @@ class InstallerTest(unittest.TestCase):
         v2_files = default_payload_files("abcdef012345")
         v2_files["custom/XeMFG XMX/dlssg/LICENSE"] = b"v2 license\n"
         payload_v2 = self.root / "payload-v2"
-        write_payload(payload_v2, v2_files, version="0.1.1-rdna2", build_id="abcdef012345")
+        write_payload(payload_v2, v2_files, version="0.2.1-rdna2", build_id="abcdef012345")
 
         # Revision mismatch: DLL still embeds the old build id while manifest says new.
         mismatched = self.root / "payload-v2-mismatch"
         bad_files = default_payload_files(DEFAULT_BUILD_ID)
         bad_files["custom/XeMFG XMX/dlssg/LICENSE"] = b"v2 license\n"
         bad_files[BUILD_ID_REL] = b"abcdef012345"
-        write_payload(mismatched, bad_files, version="0.1.1-rdna2", build_id="abcdef012345")
+        write_payload(mismatched, bad_files, version="0.2.1-rdna2", build_id="abcdef012345")
         before = snapshot_tree(target)
         result = run_cli("--optiscaler-dir", target, "--payload-dir", mismatched,
                          "--update", home=self.home)

@@ -1,5 +1,10 @@
 # Distribution architecture — XeFG RDNA 2 Linux/Proton
 
+> **0.2.0-rdna2** adds an opt-in RX 6000 policy and launcher mode.
+> The historical comparison below describes 0.1.0. For current requirements
+> and the unchanged reference profile see [Compatibility](COMPATIBILITY.md).
+
+
 Decision date: 2026-12-16. Public, sanitized version. See
 [`DISTRIBUTION-AUDIT.md`](DISTRIBUTION-AUDIT.md) for evidence and
 [`DEPENDENCIES.md`](DEPENDENCIES.md) for the component classes.
