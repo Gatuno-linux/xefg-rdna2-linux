@@ -39,17 +39,20 @@ compatibility**.
 | Intel Arc / XMX native | Not verified | Not part of RDNA 2 reference distribution |
 | OptiScaler other versions/layouts | Not guaranteed | Installer requires `OptiScaler.ini` and compatible plugin/custom-provider support; test with the official release/layout you use |
 | `libxess_fg.dll` 1.3.1.78 / 1.3.4.95 | Known builds | Installer checks PE32+ x64, exact version, TimeDateStamp and SizeOfImage; deep program compatibility is audited by `tools/CheckXeFgBuild.py` when available |
-| Windows / MSVC build | Not verified in this audit | Cross-build tooling exists; MSVC CRT/Windows SDK tree was absent and no license was auto-accepted |
-| Game execution, visual quality and performance | Not verified in this audit | No game, Proton prefix, driver or game install was modified or launched; no performance claims are made |
+| Windows x64 | Experimental / not validated in game | CI builds the PE x64 DLL/ASI and exports; native Windows/Adrenalin gameplay is unvalidated. On native Windows only the RX 6950 XT may select Hybrid7; other RX 6000 cards stay Stock (`experimental_requires_wine`). See [WINDOWS.md](WINDOWS.md) |
+| Game execution, visual quality and performance | Reference game validated on Linux/Proton (RX 6950 XT); not a benchmark | FFXVI sessions on the reference station completed cleanly; no universal FPS, latency or visual-quality claim is made |
 
 ## Requirements summary
 
 - Linux x86_64, Bash, Python 3.10+.
 - Existing OptiScaler root with `OptiScaler.ini` and compatible unmodified
   `libxess_fg.dll` (1.3.1.78 or 1.3.4.95) from an official source.
-- A locally authorized payload for the provider DLL/ASI/shaders; this public
-  source edition currently ships no binary payload (see
-  [DISTRIBUTION.md](DISTRIBUTION.md)).
+- A payload for the provider DLL/ASI/shaders: use the release payload ZIP or a
+  locally authorized build (see [DISTRIBUTION.md](DISTRIBUTION.md)). The source
+  repository itself does not commit binaries; the 145 local MFG-Unlocker program
+  files remain outside the ZIP and are prepared locally from the official
+  v1.7.3 archive. Native Windows x64 testing instructions are in
+  [WINDOWS.md](WINDOWS.md).
 - For local extraction of the pinned MFG-Unlocker program set: official
   `MFGUnlocker-v1.7.3.zip` or `MFGUnlocker.dll` supplied by the user; the
   installer/prepare tool verifies pinned SHA-256 and does no downloads.

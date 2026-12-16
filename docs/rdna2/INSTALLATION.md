@@ -4,15 +4,15 @@ This guide describes the Linux installer (`install.sh` / `tools/install.py`) and
 the local payload workflow. Installation messages are in Brazilian Portuguese;
 this documentation is in English.
 
-> **Current public state:** this repository is a source-only edition and does
-> not publish a downloadable binary payload. The installer is functional with a
-> locally authorized payload (for example a build from this source or a future
-> authorized release), validates all inputs before writing, and can prepare the
-> pinned MFG-Unlocker program set locally from a user-supplied official
-> MFG-Unlocker v1.7.3 archive. It never downloads files and never accepts
-> third-party licenses on your behalf. See
-> [DISTRIBUTION.md](DISTRIBUTION.md) for why the reference provider DLL is not
-> published yet.
+> **Current public state:** release `v0.2.0-rdna2` ships source and installer
+> tarballs, a 530-file category A/C payload ZIP (including the provider DLL,
+> loader ASI, WMMA/coopmat shaders and manifests) and a redistribution report.
+> `libxess_fg.dll`, OptiScaler and the 145 local MFG-Unlocker program files
+> (category E) are **not** redistributed: the installer extracts the pinned
+> MFG-Unlocker data locally from a user-supplied official v1.7.3 archive after
+> SHA-256 verification. It never downloads files or accepts third-party
+> licenses on your behalf. The Windows x64 build is experimental/manual; see
+> [WINDOWS.md](WINDOWS.md).
 
 ## 1. Requirements
 
@@ -41,9 +41,7 @@ this documentation is in English.
 
 1. Clone or download this public repository (source edition) and run the
    commands below from its root.
-2. Prepare a local payload from a locally authorized build, or wait for a
-   future authorized public binary payload. You can validate the manifest and
-   installer behavior with synthetic fixtures using the test suite.
+2. Download the payload ZIP from the release (`XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip`) or prepare a local payload from a locally authorized build. You can validate the manifest and installer behavior with synthetic fixtures using the test suite.
 3. If the payload manifest uses `mfg_unlocker` entries, download the official
    MFG-Unlocker v1.7.3 release ZIP from
    `https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3`. The installer

@@ -1,8 +1,8 @@
 # Distribution architecture — XeFG RDNA 2 Linux/Proton
 
-> **0.2.0-rdna2** adds automatic experimental Hybrid7 for listed RX 6000 adapters (with Stock opt-out) and launcher modes.
-> The historical comparison below describes 0.1.0. For current requirements
-> and the unchanged reference profile see [Compatibility](COMPATIBILITY.md).
+> **0.2.0-rdna2** adds automatic experimental Hybrid7 for listed RX 6000 adapters (with Stock opt-out), launcher modes and a bilingual Windows x64 testing guide ([WINDOWS.md](WINDOWS.md)).
+>
+> **Current release state (0.2.0-rdna2):** public releases provide source and installer tarballs, a 530-file category A/C payload ZIP (provider DLL, loader ASI, WMMA/coopmat shaders, manifests and `redistribution-report.json`) and `SHA256SUMS`. Category E/B/C local preparation data (the 145 MFG-Unlocker program files, `libxess_fg.dll` and OptiScaler) are not bundled; the 138 category E files remain outside the public ZIP and `blocked` from redistribution. The server-side source tree itself still commits no binaries. The historical strategy comparison below describes the 0.1.0 audit and remains as design rationale; for current requirements see [Compatibility](COMPATIBILITY.md).
 
 
 Decision date: 2026-12-16. Public, sanitized version. See

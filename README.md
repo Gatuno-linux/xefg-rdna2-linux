@@ -1,102 +1,184 @@
 # XeFG RDNA 2 · Linux / Proton
 
 [![Linux source checks](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/linux.yml)
+[![Windows clean A-only build](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/windows-build.yml/badge.svg?branch=main)](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/windows-build.yml)
 
-**0.2.0-rdna2 · Edição pública de código-fonte com instalador local** · [English](#english) · [Instalação](docs/rdna2/INSTALLATION.md) · [Distribuição](docs/rdna2/DISTRIBUTION.md) · [Dependências](docs/rdna2/DEPENDENCIES.md) · [Projeto original](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
+**0.2.0-rdna2 · Edição pública com código-fonte, instalador Linux e builds verificados** · [English](#english) · [Instalação](docs/rdna2/INSTALLATION.md) · [Windows x64](docs/rdna2/WINDOWS.md) · [Compatibilidade](docs/rdna2/COMPATIBILITY.md) · [Distribuição](docs/rdna2/DISTRIBUTION.md) · [Dependências](docs/rdna2/DEPENDENCIES.md) · [Projeto original](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 
-Adaptação do XeMFG XMX para estudar a geração de quadros em GPUs AMD RDNA 2 com Proton. O foco é a Radeon RX 6950 XT. A aba **XeMFG XMX RDNA2** reúne o estado da GPU, os ajustes do perfil e os diagnósticos opcionais.
+Adaptação do XeMFG XMX para geração de quadros em GPUs AMD RDNA 2 no Linux/Proton, com foco de referência na **Radeon RX 6950 XT**. A aba **XeMFG XMX RDNA2** no OptiScaler reúne estado da GPU, perfil ativo, ajustes e diagnósticos opcionais.
 
-### RX 6000 no Linux · Hybrid7 experimental automático
+## O que há de novo na 0.2.0-rdna2
 
-A RX 6950 XT mantém a seleção automática e o controle no menu. Nas demais RX 6000 da [lista de compatibilidade](docs/rdna2/COMPATIBILITY.md), o Hybrid7 experimental também é ativado automaticamente no Wine/Proton com o caminho **WMMA**, desde que a GPU ativa, o SM 6.6 e os sete shaders sejam validados. Não é preciso variável de ambiente.
+- **Hybrid7 automático na RX 6950 XT** (`1002:73a5`), preservando Auto, INI, menu e fallback Stock.
+- **Hybrid7 experimental automático nas demais RX 6000 elegíveis** no Linux/Wine/Proton, sem variável de ambiente: `73af`, `73bf` (Navi 21), `73df` (Navi 22), `73e0`, `73ef`, `73ff` (Navi 23) e `7424`, `743f` (Navi 24).
+- **Fallback seguro para Stock** se identidade, arquitetura, Wine/Proton, SM 6.6, DOT4, máscara ou os sete shaders Wave32 falharem — o motivo aparece em `fallback_reason`.
+- **Correções de política e telemetria:** `XEFG_RDNA2_DOT4=0` mantém o WMMA ativo em Stock (sem trocar para XMX Port) e `used_dot4` passa a indicar apenas despachos Wave32/Wave64 reais.
+- **Instalador offline transacional** com `--verify`, `--update`, `--rollback`, `--uninstall` e adoção segura por manifesto/hash.
+- **Build cross-compilado PE x64** e payload A/C verificado; `libxess_fg.dll`, OptiScaler e os dados locais do MFG-Unlocker continuam fornecidos pelo usuário.
 
-Selecione **WMMA** no OptiScaler. Para voltar ao Stock, desative a opção no menu/INI, use `XEFG_RDNA2_PROFILE=stock` nas opções de inicialização do Steam ou `XEFG_RDNA2_DOT4=0`; no Faugus, defina a variável somente para o jogo. A variável `XEFG_RDNA2_PROFILE=hybrid7-experimental` continua aceita como override explícito. Um override externo bloqueia a caixa de seleção durante a sessão. Confira `wmma_rdna2_profile` e `wmma_rdna2_dispatch` no log. A versão 0.2.0 é candidata local, sem validação física nas placas adicionais.
+## O que o Hybrid7 faz
 
-## O que o perfil faz
+O **Hybrid7** executa Wave32/DP4a em sete das 17 camadas do modelo 16 e mantém as outras dez no caminho Stock original. A máscara fixa é `efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,55e5d6b9:w32,34517926:w32,3453044:w32` (`0x1C238`).
 
-O **Hybrid7** solicita Wave32 em sete das 17 camadas do modelo 16 e mantém as outras dez no caminho original. A seleção automática depende do adaptador `1002:73a5` ou de uma RX 6000 elegível no Wine/Proton com os shaders esperados. Para usar a referência de comparação em uma instalação compatível, defina `XEFG_RDNA2_PROFILE=stock` apenas no processo do jogo. O perfil Stock permanece o caminho seguro e fallback; a máscara e os shaders permanecem iguais aos da 0.1.0.
+No Linux/Proton, a seleção automática ocorre quando todos os requisitos passam:
 
-| Recurso | Onde começar |
-| --- | --- |
-| Instalar, verificar, atualizar, rollback e desinstalar | [Guia de instalação](docs/rdna2/INSTALLATION.md) |
-| Entender a estratégia e limites de redistribuição | [Distribuição](docs/rdna2/DISTRIBUTION.md) e [auditoria](docs/rdna2/DISTRIBUTION-AUDIT.md) |
-| Classificação A–E dos componentes | [Dependências](docs/rdna2/DEPENDENCIES.md) e [`packaging/components.json`](packaging/components.json) |
-| Compatibilidade e hardware testado | [Compatibilidade](docs/rdna2/COMPATIBILITY.md) |
-| Problemas e mensagens do instalador | [Solução de problemas](docs/rdna2/TROUBLESHOOTING.md) |
-| Rodar testes locais sem GPU ou jogo | [Guia de validação](docs/rdna2/BUILD.md) |
-| Comparar Stock, Hybrid7, Wave32 e Wave64 | [Perfis e medições](docs/rdna2/LAUNCHER.md) |
-| Conferir arquivos externos excluídos | [Manifesto SHA-256](external-sha256.json) |
-| Créditos e avisos | [NOTICE.md](NOTICE.md) |
+1. GPU AMD RDNA 2 com identidade PCI confiável e não ambígua (fonte trusted/dxcore/d3dkmt/enumeração de display).
+2. RX 6950 XT ou uma das oito IDs RX 6000 elegíveis acima.
+3. Caminho de rede **WMMA** selecionado no OptiScaler.
+4. Wine/Proton para as placas experimentais; adaptador discreto (não APU/iGPU).
+5. Shader Model 6.6, DOT4 habilitado, sem split/Wave64 conflitante e os sete shaders Wave32 presentes.
+6. Máscara personalizada ausente ou exatamente `0x1C238`.
 
-## Hardware testado, compatibilidade e requisitos
+Se algo falhar, o XeFG permanece em **Stock** e registra `fallback_reason` no log. GPUs não listadas, APUs e outros fabricantes continuam em Stock.
 
-- **Referência de desenvolvimento da RC11:** Final Fantasy XVI no Linux com Proton, RX 6950 XT (`1002:73a5`), RADV, Wayland, 2560 × 1440, modelo 16 e multiplicador 3×. Esse cenário não demonstra ganho geral de FPS nem compatibilidade com outras placas; esta auditoria não executou o jogo nem mediu desempenho.
-- **Compatibilidade conhecida:** CachyOS/Arch Linux x86_64 com Wayland, Steam/Proton e OptiScaler é o foco documentado. Outras GPUs RDNA 2, RDNA 3/4, NVIDIA/CUDA e Intel não foram verificadas; o modo experimental automático exige identificação confiável, adaptador discreto, Wine/Proton e os sete shaders. Se a verificação falhar, o perfil retorna a Stock. A ausência de cooperação/consulta de matrizes no RADV NAVI21 já está refletida no comportamento RC11.
-- **Requisitos mínimos:** Linux x86_64, Bash, Python 3.10+ (somente biblioteca padrão), uma instalação existente do OptiScaler com `OptiScaler.ini` e `libxess_fg.dll` compatível não modificado (XeFG 1.3.1.78 ou 1.3.4.95) obtido de fonte oficial.
-- **Dependências externas:** OptiScaler, `libxess_fg.dll` da Intel e, para preparação local dos dados de programa, a release oficial `MFGUnlocker-v1.7.3.zip`/`MFGUnlocker.dll` fornecida pelo usuário. O instalador não baixa nem redistribui esses componentes e não aceita licenças de terceiros automaticamente.
-- **Payload local:** necessário para instalar o provedor DLL/ASI nesta edição de código-fonte; pode vir de uma compilação local autorizada ou de um payload público futuro após revisão de licenciamento.
+## Compatibilidade resumida
 
-## Instalação rápida e manual
+| GPU / ambiente | Linux + Steam/Proton | Windows nativo |
+| --- | --- | --- |
+| RX 6950 XT (`1002:73a5`) | Referência validada em jogo; Hybrid7 automático | Pode selecionar Hybrid7 automaticamente, mas **não validado em jogo nativo** |
+| Outras RX 6000 da lista | Hybrid7 experimental automático com WMMA, fallback Stock | **Stock** no Windows nativo (`experimental_requires_wine`); use Linux/Proton para testar Hybrid7 |
+| Outras RDNA 2 / APUs | Stock | Stock |
+| RDNA 3/4, NVIDIA, Intel | Não validadas nesta auditoria | Não validadas nesta auditoria |
 
-Primeiro diagnóstico (somente leitura):
+Detalhes, matriz completa e limitações: [docs/rdna2/COMPATIBILITY.md](docs/rdna2/COMPATIBILITY.md). Instruções passo a passo para testar no Windows: [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md).
+
+## Requisitos
+
+### Linux/Proton
+
+- Linux x86_64 (foco em CachyOS/Arch, Wayland e Steam/Proton; RADV/Mesa).
+- Bash, Python 3.10+ (somente biblioteca padrão) e Git (apenas para operações com código-fonte).
+- OptiScaler instalado: raiz contendo `OptiScaler.ini` e `libxess_fg.dll` oficial não modificado, compatível com XeFG **1.3.1.78** ou **1.3.4.95** (não redistribuído).
+- Para instalar o payload público: `MFGUnlocker-v1.7.3.zip` oficial obtido em https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3 (SHA-256 `004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222`). O instalador não baixa nada e não aceita licenças de terceiros.
+- Jogo D3D12 compatível com OptiScaler e DLSS-G substituível; a referência de teste é **Final Fantasy XVI**.
+
+### Windows x64 (experimental)
+
+- Windows 10/11 x64, GPU AMD RDNA 2, driver Adrenalin atualizado.
+- OptiScaler com `OptiScaler.ini` e `libxess_fg.dll` oficial compatível.
+- Python 3.10+ para executar `tools/prepare_local_deps.py` localmente, `tar.exe` ou 7-Zip, e os anexos da release.
+- O caminho nativo Windows **não foi validado em jogo**; siga o guia manual [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md) e faça backup antes.
+
+## Instalação rápida no Linux (a partir dos anexos da release)
+
+Baixe da release os arquivos abaixo (o sufixo `<BUILD_ID>` é o build curto da release) e coloque-os na mesma pasta:
+
+- `XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip`
+- `XeFG-RDNA2-Linux-0.2.0-rdna2-source.tar.gz`
+- `XeFG-RDNA2-Linux-installer-0.2.0-rdna2.tar.gz`
+- `redistribution-report.json`
+- `SHA256SUMS`
+
+Confira os checksums e extraia o tarball do instalador:
 
 ```bash
-./install.sh --version
+sha256sum -c SHA256SUMS
+tar -xzf XeFG-RDNA2-Linux-installer-0.2.0-rdna2.tar.gz
+cd XeFG-RDNA2-Linux-0.2.0-rdna2-installer
+```
+
+Diagnostique (somente leitura), simule e instale de forma offline:
+
+```bash
 ./install.sh --doctor
-./install.sh --help
+
+./install.sh --doctor \
+  --optiscaler-dir "/caminho/para/OptiScaler" \
+  --payload-archive "/caminho/para/XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip" \
+  --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip"
+
+./install.sh --dry-run \
+  --optiscaler-dir "/caminho/para/OptiScaler" \
+  --payload-archive "/caminho/para/XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip" \
+  --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip" \
+  --offline
+
+./install.sh --install --offline --non-interactive --yes \
+  --optiscaler-dir "/caminho/para/OptiScaler" \
+  --payload-archive "/caminho/para/XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip" \
+  --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip"
 ```
 
-Quando houver um payload local autorizado (diretório com `manifest.json` ou ZIP) e, se o manifesto exigir, a release oficial do MFG-Unlocker:
+O comando `--doctor` acima com `--optiscaler-dir` é opcional; rode primeiro `./install.sh --doctor` sem argumentos para ver o ambiente, depois `--verify`, `--update`, `--rollback` ou `--uninstall` conforme necessário:
 
 ```bash
-./install.sh \
-  --optiscaler-dir "/caminho/para/OptiScaler" \
-  --payload-dir "/caminho/para/payload-local" \
-  --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip" \
-  --offline --doctor
-
-./install.sh \
-  --optiscaler-dir "/caminho/para/OptiScaler" \
-  --payload-dir "/caminho/para/payload-local" \
-  --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip" \
-  --offline --dry-run
-
-./install.sh \
-  --optiscaler-dir "/caminho/para/OptiScaler" \
-  --payload-dir "/caminho/para/payload-local" \
-  --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip" \
-  --offline --install
+./install.sh --optiscaler-dir "/caminho/para/OptiScaler" --verify
+python3 tools/verify_install.py --optiscaler-dir "/caminho/para/OptiScaler" --report "$HOME/xefg-verify.json"
+./install.sh --optiscaler-dir "/caminho/para/OptiScaler" --rollback
+./install.sh --optiscaler-dir "/caminho/para/OptiScaler" --uninstall
 ```
 
-Sem argumentos, `./install.sh` oferece um fluxo orientado em português do Brasil e não altera nada sem confirmação. A instalação escreve somente em `custom/XeMFG XMX/dlssg/`, `plugins/dlssg_to_xefg_loader.asi` e no estado local `.xefg-rdna2/` dentro do OptiScaler selecionado; `OptiScaler.ini`, `libxess_fg.dll`, outros provedores, arquivos do jogo e prefixos Proton não são alterados.
+O instalador grava apenas `custom/XeMFG XMX/dlssg/`, `plugins/dlssg_to_xefg_loader.asi` e o estado `.xefg-rdna2/` dentro da raiz do OptiScaler selecionada. `OptiScaler.ini`, `libxess_fg.dll`, outros provedores, arquivos do jogo e prefixos Proton não são alterados.
 
-**Instalação manual alternativa:** copie uma árvore de payload local autorizada preservando exatamente
-`custom/XeMFG XMX/dlssg/{dlssg_to_xefg_intel_is_better.dll,xefg_mfg_programs/...,LICENSE,LICENSE-MFG-Unlocker.txt,LICENSE-MinHook.txt,NOTICE.md}`
-e `plugins/dlssg_to_xefg_loader.asi` para a raiz do OptiScaler selecionado; não sobrescreva outro provedor DLL, `OptiScaler.ini` ou `libxess_fg.dll` e mantenha backup/hashes dos arquivos substituídos. O instalador oferece o mesmo caminho com validação prévia, transação e rollback.
+## Configuração e verificação no jogo (Linux)
 
-Preparação local isolada dos dados de programa (opcional):
+1. Inicie o jogo pelo Steam/Proton (ou Faugus) com o OptiScaler carregado.
+2. Abra o menu do OptiScaler, selecione **XeMFG XMX** como provedor DLSS-G, escolha **WMMA** como caminho de rede, ative DLSS-G/geração de quadros 3× e salve.
+3. Confira o log em `custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.log`:
+
+```bash
+grep -E 'programs_build|wmma_rdna2_profile|wmma_rdna2_dispatch|WMMA route|eval_summary|Session end' \
+  "/caminho/para/OptiScaler/custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.log" | tail -25
+```
+
+Sinais de sucesso:
+
+- `programs_build "state":"match","id":"<BUILD_ID>"` — build correto carregado.
+- `wmma_rdna2_profile` com `effective_profile":"hybrid7"` e `fallback_reason":"none"` quando Hybrid7 foi aceito; nas placas experimentais aparece `"experimental_adapter":true`.
+- `wmma_rdna2_dispatch` com `used_dot4":true`, `execute_success":true` e contadores Wave32/Stock coerentes.
+- `eval_summary` com `warn=0` e `fail=0`; encerramento com `Session end (clean exit)`.
+
+### Forçar Stock ou usar override explícito
+
+- Desmarque **RDNA 2 Hybrid7** no menu do OptiScaler ou defina `Rdna2Hybrid7 = false` no INI.
+- Por jogo, use `XEFG_RDNA2_PROFILE=stock` nas opções de inicialização do Steam (`%command%`) ou no Faugus.
+- Use `XEFG_RDNA2_DOT4=0` para desligar DOT4/WMMA e permanecer em Stock com WMMA ativo.
+- `XEFG_RDNA2_PROFILE=hybrid7-experimental` continua aceito como alias de override explícito; ele bloqueia a caixa de seleção durante a sessão. Remova as variáveis para voltar ao controle automático/menu.
+
+## Windows x64 — como testar
+
+O foco oficial é Linux/Proton, mas a release também fornece DLL/ASI PE x64 compilados e verificados pela CI. No Windows nativo:
+
+- A **RX 6950 XT** pode tentar Hybrid7 automático com WMMA; o caminho nativo ainda não foi validado em jogo.
+- As **outras RX 6000** permanecem em **Stock** no Windows nativo (`experimental_requires_wine`). O Hybrid7 experimental automático delas é restrito ao Linux/Wine/Proton.
+- O instalador `.sh` é para Linux; no Windows a instalação é **manual via PowerShell**: use `tools/prepare_local_deps.py` do tarball do instalador para extrair os dados locais do MFG-Unlocker, mescle-os ao payload em `xefg_mfg_programs`, copie `custom\XeMFG XMX` e `plugins\dlssg_to_xefg_loader.asi` para a raiz do OptiScaler (com backup), selecione **WMMA** e confira o log.
+
+O passo a passo completo, com comandos PowerShell, verificação de hashes, backup, logs e rollback, está em **[docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md)**.
+
+## Instalação manual alternativa e preparação local
+
+Se preferir não usar o instalador, copie o payload preservando exatamente:
+
+```text
+custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.dll
+custom/XeMFG XMX/dlssg/xefg_mfg_programs/...
+custom/XeMFG XMX/dlssg/LICENSE
+custom/XeMFG XMX/dlssg/LICENSE-MFG-Unlocker.txt
+custom/XeMFG XMX/dlssg/LICENSE-MinHook.txt
+custom/XeMFG XMX/dlssg/NOTICE.md
+plugins/dlssg_to_xefg_loader.asi
+```
+
+Não sobrescreva `OptiScaler.ini`, `libxess_fg.dll` nem outro provedor DLL; mantenha backup e hashes dos arquivos substituídos. O payload da release contém 530 arquivos A/C e `manifest.json`; os 145 arquivos locais do MFG-Unlocker (138 deles categoria E) ficam fora do ZIP e podem ser preparados com:
 
 ```bash
 python3 tools/prepare_local_deps.py \
   --mfg-unlocker "/caminho/para/MFGUnlocker-v1.7.3.zip" \
-  --output "/tmp/xefg-local-deps/xefg_mfg_programs"
+  --output "/caminho/para/prepared-deps"
 ```
 
-## Atualização, verificação, rollback e desinstalação
+O comando valida o ZIP/DLL oficial, extrai 54 programas DXIL, 83 modelos Vulkan, 3 `input_copy_*.spv`, manifestos, avisos e o fatbin, e não acessa a rede. Esses dados não são redistribuídos por este projeto.
 
-```bash
-./install.sh --optiscaler-dir "/caminho/OptiScaler" --verify
-python3 tools/verify_install.py --optiscaler-dir "/caminho/OptiScaler" --report "$HOME/xefg-verify.json"
-./install.sh --optiscaler-dir "/caminho/OptiScaler" --payload-dir "/caminho/novo-payload" --update
-./install.sh --optiscaler-dir "/caminho/OptiScaler" --rollback
-./install.sh --optiscaler-dir "/caminho/OptiScaler" --uninstall
-```
+## Solução de problemas e atualização
 
-`--update` preserva configurações pessoais e recusa arquivos gerenciados modificados manualmente; `--rollback` restaura o snapshot anterior (ou remove somente arquivos gerenciados após uma primeira instalação); `--uninstall` remove apenas componentes registrados no estado local. O instalador usa trava por instalação, validação completa antes da primeira escrita, journal de transação e recuperação de instalação interrompida. Consulte [INSTALLATION.md](docs/rdna2/INSTALLATION.md) e [TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md).
+- Consulte [docs/rdna2/INSTALLATION.md](docs/rdna2/INSTALLATION.md) para opções do instalador, estado local, rollback e desinstalação.
+- Consulte [docs/rdna2/TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md) para mensagens de erro e causas prováveis.
+- Consulte [docs/rdna2/LAUNCHER.md](docs/rdna2/LAUNCHER.md) para o launcher `tools/rdna2.py` e comparações A/B (Stock, Hybrid7, Wave32, Wave64).
+- Para comparar perfil, desative Hybrid7 pelo menu/INI ou use `XEFG_RDNA2_PROFILE=stock` apenas no processo do jogo.
 
-## Teste rápido, compilação local e GitHub Actions
+## Compilação local, testes e GitHub Actions
 
-Em um clone Git, com Bash, Python 3.10+, Git e GCC com suporte a C++20, ASan e UBSan, rode na raiz do projeto:
+Em um clone Git com Bash, Python 3.10+, Git e GCC com C++20/ASan/UBSan:
 
 ```bash
 python3 tools/check_source_tree.py
@@ -105,84 +187,190 @@ bash tools/audit-linux.sh quick
 python3 -B -m unittest discover -s tests/distribution -p 'test_*.py' -v
 ```
 
-A suíte completa em cópia isolada e a compilação cruzada opcional estão em [docs/rdna2/BUILD.md](docs/rdna2/BUILD.md). O fluxo público `.github/workflows/linux.yml` executa verificações de integridade, sintaxe, ShellCheck, testes Python/C++, instalador simulado, documentação, privacidade e estrutura de distribuição com `contents: read`, sem baixar componentes externos nem publicar binários. A preparação de um workflow de release separado está desativada em `docs/ci-disabled/release-distribution.yml` até autorização expressa; não há release pública publicada por esta edição.
+A suíte completa com os 91 insumos externos (em cópia separada) e a compilação cruzada opcional para Windows (clang-cl, lld-link, llvm-ml, MSVC SDK via xwin, Vulkan-Headers v1.4.363) estão em [docs/rdna2/BUILD.md](docs/rdna2/BUILD.md). O workflow público `linux.yml` executa integridade, ShellCheck, testes Python/C++ e verificações de distribuição; `windows-build.yml` compila DLL, ASI, shaders WMMA e empacota o payload limpo A/C. Ambos usam `contents: read` e não publicam releases automaticamente.
 
 ## Limitações, licenças e créditos
 
-- Esta edição pública distribui apenas fontes, testes, documentação, metadados e instalador; não contém DLL, ASI, shaders compilados, modelos, pesos ou runtime Intel.
-- O caminho Stock e o comportamento da RC11 foram preservados. Não há promessa de ganho de FPS, de compatibilidade universal com RDNA 2, de execução em todos os jogos/Proton ou de validação de qualidade visual nesta auditoria.
-- O instalador nunca baixa arquivos, nunca executa `curl | bash`, nunca aceita EULA/licença de terceiros e nunca modifica instalações reais de jogos sem `--optiscaler-dir` explícito.
-- Modificações RDNA 2 por Gatuno-linux, dezembro de 2026, a partir do [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) de kedaitinh12, linhagem de forks `FakeMichau/dlssg-to-xefg` → `realdody/dlssg-to-xefg-xmx` → `kedaitinh12/dlssg-to-xefg-xmx`. A [documentação original](README.upstream.md) descreve o projeto de origem, inclusive funcionalidades e downloads próprios.
-- A base integra componentes do [MFG-Unlocker de dashdogy](https://github.com/dashdogy/MFG-Unlocker) e adapta partes do [dlssg-to-xefg de FakeMichau](https://github.com/FakeMichau/dlssg-to-xefg), com créditos também a Coldwood1026/OptiScaler, Magpie Experimental e larp-dilih conforme [NOTICE.md](NOTICE.md). Os pacotes publicados por esses projetos são versões independentes; esta edição distribui apenas fontes, testes documentação e instalador.
-- Consulte a [GNU GPL v3](LICENSE), os [avisos de terceiros](NOTICE.md) e o [aviso sobre dados derivados do Intel XeSS](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt). Os hashes identificam arquivos externos e não concedem permissão para redistribuí-los. A licença Intel XeSS permite redistribuição apenas de binário não modificado com aviso e proíbe engenharia reversa/descompilação/desmontagem; os componentes classificados E não entram na distribuição pública proposta.
-- Ao relatar problemas, use os relatórios sanitizados (`--doctor --report`/`--verify --report`) e linhas relevantes de log sem tokens, nomes de conta, caminhos pessoais completos, números de série, UUIDs, saves ou capturas com dados pessoais.
+- **Validação física:** a RX 6950 XT foi validada em Final Fantasy XVI no Linux/Proton (RADV, 2560×1440, 3×, DOT4/Hybrid7). As demais RX 6000 têm cobertura sintética de política; o Windows nativo não foi validado em jogo. Não há promessa de ganho de FPS, qualidade visual, latência ou compatibilidade universal com RDNA 2.
+- **Sem dados Intel no Git:** o repositório não contém DLL, ASI, shaders compilados, modelos, pesos ou runtime Intel. O payload público da release contém 530 arquivos A/C (9 A, 521 C) e `manifest.json`; os 145 arquivos locais do MFG-Unlocker (incluindo 138 categoria E) ficam fora do ZIP. `libxess_fg.dll` e OptiScaler são dependências externas do usuário e não são redistribuídos.
+- **Licenças:** modificações RDNA 2 por Gatuno-linux, dezembro de 2026, sob GNU GPL v3 ou posterior (`LICENSE`). Base no [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) de kedaitinh12, linhagem `FakeMichau/dlssg-to-xefg` → `realdody/dlssg-to-xefg-xmx` → `kedaitinh12/dlssg-to-xefg-xmx`. Integra componentes do [MFG-Unlocker de dashdogy](https://github.com/dashdogy/MFG-Unlocker), com créditos adicionais a Coldwood1026/OptiScaler, Magpie Experimental e larp-dilih conforme [NOTICE.md](NOTICE.md). Consulte também [avisos de terceiros](NOTICE.md) e o [aviso sobre dados derivados do Intel XeSS](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt).
+- **Privacidade:** ao relatar problemas, use relatórios sanitizados (`--doctor --report`/`--verify --report`) e linhas relevantes do log sem tokens, nomes de conta, caminhos pessoais completos, números de série, UUIDs, saves ou capturas com dados pessoais.
+
+---
 
 ## English
 
-**0.2.0-rdna2 · Public source edition with local installer** · [Installation](docs/rdna2/INSTALLATION.md) · [Distribution](docs/rdna2/DISTRIBUTION.md) · [Dependencies](docs/rdna2/DEPENDENCIES.md) · [Original project](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
+**0.2.0-rdna2 · Public edition with source, Linux installer and verified builds** · [Installation](docs/rdna2/INSTALLATION.md) · [Windows x64](docs/rdna2/WINDOWS.md) · [Compatibility](docs/rdna2/COMPATIBILITY.md) · [Distribution](docs/rdna2/DISTRIBUTION.md) · [Dependencies](docs/rdna2/DEPENDENCIES.md) · [Original project](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 
-This public source edition adapts XeMFG XMX for AMD RDNA 2 under Proton, focused on the Radeon RX 6950 XT. The **XeMFG XMX RDNA2** tab reports GPU state, profile settings and optional diagnostics.
+This project adapts XeMFG XMX for frame generation on AMD RDNA 2 GPUs under Linux/Proton, with the **Radeon RX 6950 XT** as the reference target. The **XeMFG XMX RDNA2** tab in OptiScaler reports GPU state, active profile, settings and optional diagnostics.
 
-### RX 6000 on Linux · automatic experimental Hybrid7
+### What is new in 0.2.0-rdna2
 
-The RX 6950 XT retains its automatic selection and live controls. On the other [listed RX 6000 devices](docs/rdna2/COMPATIBILITY.md), experimental Hybrid7 is also selected automatically under Wine/Proton on the **WMMA** path when the active adapter, SM 6.6 and the seven shaders validate. No environment variable is required.
+- **Automatic Hybrid7 on the RX 6950 XT** (`1002:73a5`), preserving Auto, INI, menu controls and Stock fallback.
+- **Automatic experimental Hybrid7 on the other eligible RX 6000 cards** under Linux/Wine/Proton, with no environment variable required: `73af`, `73bf` (Navi 21), `73df` (Navi 22), `73e0`, `73ef`, `73ff` (Navi 23), and `7424`, `743f` (Navi 24).
+- **Safe Stock fallback** if identity, architecture, Wine/Proton, SM 6.6, DOT4, mask or the seven Wave32 shaders fail — the reason is recorded in `fallback_reason`.
+- **Policy and telemetry fixes:** `XEFG_RDNA2_DOT4=0` keeps WMMA active in Stock (no switch to XMX Port), and `used_dot4` now reports only real Wave32/Wave64 replacements.
+- **Transactional offline installer** with `--verify`, `--update`, `--rollback`, `--uninstall` and safe manifest/hash-based adoption.
+- **Cross-compiled PE x64 build** and verified A/C payload; `libxess_fg.dll`, OptiScaler and local MFG-Unlocker program data remain user-supplied.
 
-Select **WMMA** in OptiScaler. To force Stock, turn the option off in the menu/INI, set `XEFG_RDNA2_PROFILE=stock` in the Steam launch options, or set `XEFG_RDNA2_DOT4=0`; in Faugus set the variable for that game only. `XEFG_RDNA2_PROFILE=hybrid7-experimental` remains accepted as an explicit override. A foreign override locks the checkbox for that session. Inspect `wmma_rdna2_profile` and `wmma_rdna2_dispatch` in the log. This local candidate has no physical validation on the additional cards.
+### What Hybrid7 does
 
-### Purpose and differences from the original base
+**Hybrid7** runs Wave32/DP4a on seven of the 17 model-16 layers and keeps the other ten on the original Stock path. The fixed mask is `efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,55e5d6b9:w32,34517926:w32,3453044:w32` (`0x1C238`).
 
-**Hybrid7** requests Wave32 on seven of the 17 model-16 layers and keeps the other ten on the stock path. Automatic selection depends on adapter `1002:73a5` or an eligible RX 6000 device under Wine/Proton with the expected shaders. For a comparison reference in a compatible installation, set `XEFG_RDNA2_PROFILE=stock` only in the game process. Stock remains the safe path and fallback. Relative to the upstream XeMFG XMX base, this fork adds RDNA 2 Hybrid7/Stock profile handling, the RC11 menu cards/cleanup, Linux/Proton tests, launcher A/B tooling and cross-build tooling; the upstream lineage is FakeMichau's dlssg-to-xefg → realdody/dlssg-to-xefg-xmx → kedaitinh12/dlssg-to-xefg-xmx (build 460), with MFG-Unlocker code/components integrated and credited. Version 0.2.0 preserves the seven-layer mask and shaders.
+On Linux/Proton the automatic selection succeeds only when every requirement passes:
 
-### Tested hardware, compatibility and requirements
+1. AMD RDNA 2 GPU with trusted, unambiguous PCI identity (trusted/dxcore/d3dkmt/enum_display_devices source).
+2. RX 6950 XT or one of the eight eligible RX 6000 IDs listed above.
+3. **WMMA** network path selected in OptiScaler.
+4. Wine/Proton for experimental cards; discrete adapter (not an APU/iGPU).
+5. Shader Model 6.6, DOT4 enabled, no conflicting split/Wave64 mode and all seven Wave32 shaders present.
+6. No custom mask, or a custom mask exactly equal to `0x1C238`.
 
-- **RC11 development reference:** Final Fantasy XVI on Linux/Proton, RX 6950 XT (`1002:73a5`), RADV, Wayland, 2560×1440, model 16 and 3× multiplier. This does not demonstrate general FPS gains or compatibility with other cards; this audit did not run the game or measure performance.
-- **Known compatibility:** CachyOS/Arch Linux x86_64, Wayland, Steam/Proton and OptiScaler are the documented focus. Other RDNA 2 GPUs, RDNA 3/4, NVIDIA/CUDA and Intel were not verified; the automatic experimental profile requires a trusted discrete RDNA 2 adapter under Wine/Proton plus the seven shaders, and falls back to Stock if any eligibility check fails. Compatibility with the reference GPU is not proof of universal RDNA 2 compatibility.
-- **Minimum requirements:** Linux x86_64, Bash, Python 3.10+ (standard library only), an existing OptiScaler root with `OptiScaler.ini` and a compatible unmodified `libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) from an official source.
-- **External dependencies:** OptiScaler, Intel `libxess_fg.dll`, and for local preparation of the pinned program data the official `MFGUnlocker-v1.7.3.zip`/`MFGUnlocker.dll` supplied by the user. The installer neither downloads nor redistributes these components and never auto-accepts third-party licenses.
-- **Local payload:** required to install the provider DLL/ASI in this source edition; it may come from a locally authorized build or a future public payload after licensing review.
+On any failure the runtime stays on **Stock** and logs `fallback_reason`. Unlisted GPUs, APUs and other vendors remain on Stock.
 
-### Quick install, manual alternative and operations
+### Compatibility summary
 
-Start with read-only diagnosis:
+| GPU / environment | Linux + Steam/Proton | Native Windows |
+| --- | --- | --- |
+| RX 6950 XT (`1002:73a5`) | Validated reference in game; automatic Hybrid7 | May automatically select Hybrid7, but **not validated in native gameplay** |
+| Other RX 6000 cards in the list | Automatic experimental Hybrid7 with WMMA, Stock fallback | **Stock** on native Windows (`experimental_requires_wine`); use Linux/Proton to test Hybrid7 |
+| Other RDNA 2 / APUs | Stock | Stock |
+| RDNA 3/4, NVIDIA, Intel | Not validated in this audit | Not validated in this audit |
+
+See [docs/rdna2/COMPATIBILITY.md](docs/rdna2/COMPATIBILITY.md) for the full matrix and limitations. For step-by-step Windows testing instructions, see [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md).
+
+### Requirements
+
+#### Linux/Proton
+
+- Linux x86_64 (CachyOS/Arch, Wayland and Steam/Proton are the documented focus; RADV/Mesa).
+- Bash, Python 3.10+ (standard library only) and Git (source operations only).
+- Installed OptiScaler: root containing `OptiScaler.ini` and an official unmodified `libxess_fg.dll` compatible with XeFG **1.3.1.78** or **1.3.4.95** (not redistributed).
+- To install the public payload: official `MFGUnlocker-v1.7.3.zip` from https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3 (SHA-256 `004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222`). The installer downloads nothing and never auto-accepts third-party licenses.
+- A D3D12 game compatible with OptiScaler and a replaceable DLSS-G provider; **Final Fantasy XVI** is the reference test.
+
+#### Windows x64 (experimental)
+
+- Windows 10/11 x64, AMD RDNA 2 GPU, current Adrenalin driver.
+- OptiScaler with `OptiScaler.ini` and an official compatible `libxess_fg.dll`.
+- Python 3.10+ to run `tools/prepare_local_deps.py` locally, `tar.exe` or 7-Zip, and the release assets.
+- The native Windows path has **not been validated in game**; follow the manual guide [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md) and keep backups.
+
+### Quick install on Linux (from release assets)
+
+Download the release files below (the `<BUILD_ID>` suffix is the short build ID of the release) into one folder:
+
+- `XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip`
+- `XeFG-RDNA2-Linux-0.2.0-rdna2-source.tar.gz`
+- `XeFG-RDNA2-Linux-installer-0.2.0-rdna2.tar.gz`
+- `redistribution-report.json`
+- `SHA256SUMS`
+
+Verify checksums and extract the installer tarball:
 
 ```bash
-./install.sh --version
+sha256sum -c SHA256SUMS
+tar -xzf XeFG-RDNA2-Linux-installer-0.2.0-rdna2.tar.gz
+cd XeFG-RDNA2-Linux-0.2.0-rdna2-installer
+```
+
+Diagnose (read-only), preview and install offline:
+
+```bash
 ./install.sh --doctor
-./install.sh --help
+
+./install.sh --dry-run \
+  --optiscaler-dir "/path/to/OptiScaler" \
+  --payload-archive "/path/to/XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip" \
+  --mfg-unlocker "/path/to/MFGUnlocker-v1.7.3.zip" \
+  --offline
+
+./install.sh --install --offline --non-interactive --yes \
+  --optiscaler-dir "/path/to/OptiScaler" \
+  --payload-archive "/path/to/XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip" \
+  --mfg-unlocker "/path/to/MFGUnlocker-v1.7.3.zip"
 ```
 
-With a locally authorized payload directory or ZIP (and the official MFG-Unlocker release when the manifest has `mfg_unlocker` entries):
+After installation, use `--verify`, `--update`, `--rollback` or `--uninstall` against the selected OptiScaler root:
 
 ```bash
-./install.sh --optiscaler-dir "/path/to/OptiScaler" \
-  --payload-dir "/path/to/local-payload" \
-  --mfg-unlocker "/path/to/MFGUnlocker-v1.7.3.zip" \
-  --offline --dry-run
-./install.sh --optiscaler-dir "/path/to/OptiScaler" \
-  --payload-dir "/path/to/local-payload" \
-  --mfg-unlocker "/path/to/MFGUnlocker-v1.7.3.zip" \
-  --offline --install
+./install.sh --optiscaler-dir "/path/to/OptiScaler" --verify
+python3 tools/verify_install.py --optiscaler-dir "/path/to/OptiScaler" --report "$HOME/xefg-verify.json"
+./install.sh --optiscaler-dir "/path/to/OptiScaler" --rollback
+./install.sh --optiscaler-dir "/path/to/OptiScaler" --uninstall
 ```
 
-Without arguments, `./install.sh` offers a guided Brazilian Portuguese flow and changes nothing without confirmation. It writes only `custom/XeMFG XMX/dlssg/`, `plugins/dlssg_to_xefg_loader.asi` and local state `.xefg-rdna2/` inside the selected OptiScaler root; `OptiScaler.ini`, `libxess_fg.dll`, other providers, game files and Proton prefixes are untouched. A manual alternative is to copy a locally authorized payload tree preserving the exact managed layout shown in [INSTALLATION.md](docs/rdna2/INSTALLATION.md) without overwriting another DLL/`OptiScaler.ini`/`libxess_fg.dll`, keeping backups/hashes.
+The installer writes only `custom/XeMFG XMX/dlssg/`, `plugins/dlssg_to_xefg_loader.asi` and local state `.xefg-rdna2/` inside the selected OptiScaler root. `OptiScaler.ini`, `libxess_fg.dll`, other providers, game files and Proton prefixes are untouched.
 
-Verification, update, rollback and uninstall commands are:
+### In-game configuration and verification (Linux)
+
+1. Start the game through Steam/Proton (or Faugus) with OptiScaler loaded.
+2. Open the OptiScaler menu, select **XeMFG XMX** as the DLSS-G provider, choose **WMMA** as the network path, enable DLSS-G/frame generation 3× and save.
+3. Inspect `custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.log`:
 
 ```bash
-./install.sh --optiscaler-dir "/path/OptiScaler" --verify
-python3 tools/verify_install.py --optiscaler-dir "/path/OptiScaler" --report "$HOME/xefg-verify.json"
-./install.sh --optiscaler-dir "/path/OptiScaler" --payload-dir "/path/new-payload" --update
-./install.sh --optiscaler-dir "/path/OptiScaler" --rollback
-./install.sh --optiscaler-dir "/path/OptiScaler" --uninstall
+grep -E 'programs_build|wmma_rdna2_profile|wmma_rdna2_dispatch|WMMA route|eval_summary|Session end' \
+  "/path/to/OptiScaler/custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.log" | tail -25
 ```
 
-`--update` preserves personal configuration and refuses manually modified managed files; `--rollback` restores the previous snapshot (or removes only managed files after a first install); `--uninstall` removes only state-recorded components. The installer provides a per-installation lock, complete pre-write validation, transactional journal and interrupted-install recovery. See [INSTALLATION.md](docs/rdna2/INSTALLATION.md) and [TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md).
+Success signs:
 
-Local standalone program preparation is available with `python3 tools/prepare_local_deps.py --mfg-unlocker /path/MFGUnlocker-v1.7.3.zip --output /tmp/xefg-local-deps/xefg_mfg_programs`; it performs no network access and verifies pinned hashes.
+- `programs_build "state":"match","id":"<BUILD_ID>"` — expected build loaded.
+- `wmma_rdna2_profile` with `effective_profile":"hybrid7"` and `fallback_reason":"none"` when Hybrid7 is accepted; experimental adapters also log `"experimental_adapter":true`.
+- `wmma_rdna2_dispatch` with `used_dot4":true`, `execute_success":true` and consistent Wave32/Stock counters.
+- `eval_summary` with `warn=0` and `fail=0`; clean exit with `Session end (clean exit)`.
 
-### Local build, GitHub Actions, troubleshooting and limitations
+#### Force Stock or use an explicit override
 
-Run the fast public checks in a Git checkout:
+- Uncheck **RDNA 2 Hybrid7** in the OptiScaler menu or set `Rdna2Hybrid7 = false` in the INI.
+- Per game, use `XEFG_RDNA2_PROFILE=stock` in Steam launch options (`%command%`) or Faugus.
+- Use `XEFG_RDNA2_DOT4=0` to disable DOT4/WMMA while keeping WMMA active in Stock.
+- `XEFG_RDNA2_PROFILE=hybrid7-experimental` remains accepted as an explicit override alias; it locks the checkbox for that session. Remove overrides to return to automatic/menu control.
+
+### Windows x64 — how to test
+
+The officially validated focus is Linux/Proton, but the release also provides CI-verified x64 PE DLL/ASI binaries. On native Windows:
+
+- The **RX 6950 XT** may try automatic Hybrid7 with WMMA; the native gameplay path is still unvalidated.
+- The **other RX 6000 cards** remain on **Stock** on native Windows (`experimental_requires_wine`). Their automatic experimental Hybrid7 is restricted to Linux/Wine/Proton.
+- The `.sh` installer is Linux-only; on Windows, installation is **manual through PowerShell**: run `tools/prepare_local_deps.py` from the installer tarball to extract the local MFG-Unlocker data, merge it into the payload's `xefg_mfg_programs`, copy `custom\XeMFG XMX` and `plugins\dlssg_to_xefg_loader.asi` into the OptiScaler root (with backup), select **WMMA** and inspect the log.
+
+The complete step-by-step guide with PowerShell commands, hash verification, backup, logs and rollback is in **[docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md)**.
+
+### Manual alternative and local preparation
+
+To install without the installer, copy the payload preserving this exact layout:
+
+```text
+custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.dll
+custom/XeMFG XMX/dlssg/xefg_mfg_programs/...
+custom/XeMFG XMX/dlssg/LICENSE
+custom/XeMFG XMX/dlssg/LICENSE-MFG-Unlocker.txt
+custom/XeMFG XMX/dlssg/LICENSE-MinHook.txt
+custom/XeMFG XMX/dlssg/NOTICE.md
+plugins/dlssg_to_xefg_loader.asi
+```
+
+Do not overwrite `OptiScaler.ini`, `libxess_fg.dll` or another provider DLL; keep backups and hashes of replaced files. The release payload contains 530 A/C files plus `manifest.json`; the 145 local MFG-Unlocker files (138 of them category E) stay outside the ZIP and can be prepared with:
+
+```bash
+python3 tools/prepare_local_deps.py \
+  --mfg-unlocker "/path/to/MFGUnlocker-v1.7.3.zip" \
+  --output "/path/to/prepared-deps"
+```
+
+The command verifies the official ZIP/DLL, extracts 54 DXIL programs, 83 Vulkan models, 3 `input_copy_*.spv`, manifests, notices and the fatbin, and performs no network access. These files are not redistributed by this project.
+
+### Troubleshooting and updates
+
+- See [docs/rdna2/INSTALLATION.md](docs/rdna2/INSTALLATION.md) for installer options, local state, rollback and uninstallation.
+- See [docs/rdna2/TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md) for error messages and likely causes.
+- See [docs/rdna2/LAUNCHER.md](docs/rdna2/LAUNCHER.md) for the `tools/rdna2.py` launcher and A/B comparisons (Stock, Hybrid7, Wave32, Wave64).
+- For a Stock comparison, disable Hybrid7 from the menu/INI or set `XEFG_RDNA2_PROFILE=stock` only in the game process.
+
+### Local builds, tests and GitHub Actions
+
+In a Git checkout with Bash, Python 3.10+, Git and GCC with C++20/ASan/UBSan:
 
 ```bash
 python3 tools/check_source_tree.py
@@ -191,10 +379,11 @@ bash tools/audit-linux.sh quick
 python3 -B -m unittest discover -s tests/distribution -p 'test_*.py' -v
 ```
 
-The [build guide](docs/rdna2/BUILD.md) describes the 91 external inputs required for extended checks and build preparation. The public `.github/workflows/linux.yml` workflow runs tree integrity, syntax, ShellCheck, Python/C++ tests, simulated installer operations, documentation, privacy and distribution-structure checks with `contents: read`; it downloads no external components and publishes no binaries. A separate release-workflow template is inactive at `docs/ci-disabled/release-distribution.yml` until explicit authorization; this edition publishes no release. This repository does not include a game-ready download, compiled shaders, proprietary runtimes, model weights or Intel-derived binaries. See [TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md) for actionable errors and [COMPATIBILITY.md](docs/rdna2/COMPATIBILITY.md) for the compatibility matrix.
+The full suite with the 91 external inputs (in a separate copy) and the optional Windows cross-build (clang-cl, lld-link, llvm-ml, MSVC SDK via xwin, Vulkan-Headers v1.4.363) are described in [docs/rdna2/BUILD.md](docs/rdna2/BUILD.md). The public `linux.yml` workflow runs integrity, ShellCheck, Python/C++ tests and distribution checks; `windows-build.yml` builds the DLL, ASI, WMMA shaders and packages the clean A/C payload. Both use `contents: read` and do not publish releases automatically.
 
-### Credits, licenses and reporting problems
+### Limitations, licenses and credits
 
-Modifications RDNA 2 by Gatuno-linux, December 2026, based on [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) by kedaitinh12, with fork lineage `FakeMichau/dlssg-to-xefg` → `realdody/dlssg-to-xefg-xmx` → `kedaitinh12/dlssg-to-xefg-xmx`. The [original documentation](README.upstream.md) describes the upstream project. The base integrates components from [MFG-Unlocker by dashdogy](https://github.com/dashdogy/MFG-Unlocker) and adapts parts of [dlssg-to-xefg by FakeMichau](https://github.com/FakeMichau/dlssg-to-xefg); further credits are in [NOTICE.md](NOTICE.md). These projects' releases are independent versions; this edition distributes only source, tests, documentation and installer.
-
-See the [GNU GPL v3](LICENSE), [third-party notices](NOTICE.md) and the [Intel XeSS-derived program-data notice](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt). Hashes identify external files and do not grant permission to redistribute them. Intel's XeSS license allows only unmodified binary redistribution with notice and prohibits reverse engineering/decompilation/disassembly; category E components are excluded from the proposed public distribution. When reporting issues, include sanitized reports (`--doctor --report`/`--verify --report`) and relevant log lines without tokens, account names, full personal paths, serial numbers, UUIDs, saves or personal captures.
+- **Physical validation:** the RX 6950 XT was validated in Final Fantasy XVI on Linux/Proton (RADV, 2560×1440, 3×, DOT4/Hybrid7). Other RX 6000 cards have synthetic policy coverage only; native Windows was not validated in game. No FPS gain, visual quality, latency or universal RDNA 2 compatibility is promised.
+- **No Intel data in Git:** the repository contains no DLL, ASI, compiled shaders, models, weights or Intel runtime. The public release payload contains 530 A/C files (9 A, 521 C) plus `manifest.json`; the 145 local MFG-Unlocker files (including 138 category E) stay outside the ZIP. `libxess_fg.dll` and OptiScaler are external user dependencies and are not redistributed.
+- **Licenses:** RDNA 2 modifications by Gatuno-linux, December 2026, under GNU GPL v3.0-or-later (`LICENSE`). Based on [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) by kedaitinh12, lineage `FakeMichau/dlssg-to-xefg` → `realdody/dlssg-to-xefg-xmx` → `kedaitinh12/dlssg-to-xefg-xmx`. Integrates components from [MFG-Unlocker by dashdogy](https://github.com/dashdogy/MFG-Unlocker), with further credits to Coldwood1026/OptiScaler, Magpie Experimental and larp-dilih in [NOTICE.md](NOTICE.md). See also [third-party notices](NOTICE.md) and the [Intel XeSS-derived program-data notice](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt).
+- **Privacy:** when reporting issues, use sanitized reports (`--doctor --report`/`--verify --report`) and relevant log lines without tokens, account names, full personal paths, serial numbers, UUIDs, saves or captures containing personal data.
