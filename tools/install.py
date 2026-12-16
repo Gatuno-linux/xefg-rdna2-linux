@@ -441,13 +441,24 @@ def validate_optiscaler_root(path: Path) -> Path:
     ini = root / "OptiScaler.ini"
     if ini.is_symlink():
         raise DistError(f"link simbólico inesperado em {display_path(ini)}")
-    if not ini.is_file():
-        raise DistError(
-            f"OptiScaler.ini não encontrado em {display_path(root)}. "
-            "Selecione a pasta do OptiScaler extraída no jogo (a que contém OptiScaler.ini).")
-    if ini.stat().st_size == 0:
-        raise DistError(f"OptiScaler.ini vazio em {display_path(root)}")
-    return root
+    if ini.is_file():
+        if ini.stat().st_size == 0:
+            raise DistError(f"OptiScaler.ini vazio em {display_path(root)}")
+        sub = root / "OptiScaler"
+        if (not (root / "libxess_fg.dll").exists()
+                and not sub.is_symlink()
+                and sub.is_dir()
+                and (sub / "libxess_fg.dll").is_file()):
+            return sub.resolve(strict=True)
+        return root
+    parent_ini = root.parent / "OptiScaler.ini"
+    if root.name.lower() == "optiscaler" and not parent_ini.is_symlink() and parent_ini.is_file():
+        if parent_ini.stat().st_size == 0:
+            raise DistError(f"OptiScaler.ini vazio em {display_path(root.parent)}")
+        return root
+    raise DistError(
+        f"OptiScaler.ini não encontrado em {display_path(root)}. "
+        "Selecione a pasta do OptiScaler extraída no jogo (a que contém OptiScaler.ini).")
 
 
 def detect_gpu(sysfs_root: Path | None = None) -> dict:
@@ -1447,6 +1458,56 @@ def _resolve_payload(args, work_root: Path) -> tuple[dict, ResolvedSources, Path
     return manifest, resolved, payload_root, None
 
 
+def _discover_unmanaged_state(target: Path) -> dict | None:
+    files: dict[str, dict] = {}
+    custom_root = target / "custom" / "XeMFG XMX"
+    if custom_root.is_symlink():
+        raise DistError(f"link simbólico inesperado em {display_path(custom_root)}")
+    if custom_root.is_dir():
+        for path in sorted(custom_root.rglob("*")):
+            if path.is_symlink():
+                raise DistError(f"link simbólico inesperado em {display_path(path)}")
+            if not path.is_file() or path.suffix.lower() == ".log":
+                continue
+            rel = _check_rel_path(path.relative_to(target).as_posix(), "arquivo existente adotado")
+            if not is_managed_rel(rel):
+                continue
+            files[rel] = {
+                "size": path.stat().st_size,
+                "sha256": sha256_file(path),
+                "role": "adopted",
+                "category": "A",
+                "source": "adopted",
+                "mode": "0644",
+            }
+    loader = target / LOADER_REL
+    if loader.is_symlink():
+        raise DistError(f"link simbólico inesperado em {display_path(loader)}")
+    if loader.is_file():
+        files[LOADER_REL] = {
+            "size": loader.stat().st_size,
+            "sha256": sha256_file(loader),
+            "role": "loader_asi",
+            "category": "A",
+            "source": "adopted",
+            "mode": "0644",
+        }
+    if not files:
+        return None
+    bid_file = target / "custom" / "XeMFG XMX" / "dlssg" / "xefg_mfg_programs" / "build_id.txt"
+    raw_bid = bid_file.read_text(encoding="utf-8", errors="ignore").strip() if bid_file.is_file() else ""
+    build_id = raw_bid if BUILD_ID_RE.fullmatch(raw_bid) else "adopted0"
+    return {
+        "schema": STATE_SCHEMA,
+        "name": "XeFG RDNA 2 - Linux/Proton",
+        "version": "0.0.0-adopted",
+        "build_id": build_id,
+        "installed_at": utc_now(),
+        "files": files,
+        "rollback": None,
+    }
+
+
 def _check_conflicts_for_new_paths(target: Path, resolved: ResolvedSources, prev_state: dict | None) -> None:
     prev_files = prev_state["files"] if prev_state else {}
     for rel in resolved.files:
@@ -1527,7 +1588,7 @@ def plan_actions(target: Path, action: str, resolved: ResolvedSources | None,
     return lines
 
 
-def do_install(target: Path, resolved: ResolvedSources) -> int:
+def do_install(target: Path, resolved: ResolvedSources, adopt_existing: bool = False) -> int:
     with installation_lock(target):
         check_target_permissions(target, list(resolved.files), state_exists=(_state_file(target).exists()))
         recover_interrupted(target)
@@ -1540,9 +1601,13 @@ def do_install(target: Path, resolved: ResolvedSources) -> int:
                 print(f"[OK] Versão {state['version']} já instalada e íntegra em {display_path(target)}; nada a fazer.")
                 return 0
             raise DistError("instalação existente detectada; use --update para atualizar")
-        _check_conflicts_for_new_paths(target, resolved, None)
+        adopted = _discover_unmanaged_state(target) if adopt_existing else None
+        _check_conflicts_for_new_paths(target, resolved, adopted)
         check_target_permissions(target, list(resolved.files), state_exists=False)
-        state = apply_transaction(target, None, resolved)
+        if adopted is not None:
+            print(f"[INFO] Adotando instalação manual existente ({len(adopted['files'])} arquivos, "
+                  f"build {adopted['build_id']}) com backup automático para rollback.")
+        state = apply_transaction(target, adopted, resolved)
     print(f"[OK] Instalação concluída: {state['version']} (build {state['build_id']}) em {display_path(target)}")
     print(f"[INFO] {len(state['files'])} arquivos gerenciados; estado em {STATE_DIR_NAME}/state.json")
     return 0
@@ -1894,7 +1959,18 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
                     if problems:
                         raise DistError("instalação existente com arquivos modificados: " + "; ".join(problems[:5]))
                 elif resolved is not None:
-                    _check_conflicts_for_new_paths(root, resolved, None)
+                    adopted = _discover_unmanaged_state(root) if getattr(args, "adopt_existing", False) else None
+                    _check_conflicts_for_new_paths(root, resolved, adopted)
+                    if adopted is not None:
+                        lines = plan_actions(root, "update", resolved, adopted)
+                        check_target_permissions(root, list(resolved.files), state_exists=state_root_exists)
+                        print(f"[INFO] Simulação (--dry-run) de install (--adopt-existing, {len(adopted['files'])} arquivos atuais) em {display_path(root)}:")
+                        for line in lines[:50]:
+                            print(f"  - {line}")
+                        if len(lines) > 50:
+                            print(f"  - ... e mais {len(lines) - 50} ação(ões)")
+                        print("[OK] Simulação concluída; nenhuma alteração foi feita.")
+                        return 0
                 rels = list(resolved.files) if resolved else []
                 check_target_permissions(root, rels, state_exists=state_root_exists)
             elif action == "update":
@@ -1937,7 +2013,7 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
             return 0
         if action == "install":
             assert resolved is not None
-            return do_install(root, resolved)
+            return do_install(root, resolved, adopt_existing=bool(getattr(args, "adopt_existing", False)))
         if action == "update":
             assert resolved is not None
             return do_update(root, resolved)
@@ -1968,6 +2044,7 @@ def main(argv=None) -> int:
     parser.add_argument("--deps-dir")
     parser.add_argument("--mfg-unlocker")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--adopt-existing", action="store_true")
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--report")
