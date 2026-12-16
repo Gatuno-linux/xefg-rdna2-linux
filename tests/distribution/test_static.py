@@ -130,13 +130,9 @@ class StaticDistributionTest(unittest.TestCase):
                 self.assertTrue(resolved.exists(), msg=f"{path.relative_to(REPO)} -> {target} missing")
 
     def test_no_private_strings_or_forbidden_files_in_public_tree(self):
-        # Build patterns dynamically so this test file itself stays clean.
-        home_user = "hbe" + "nites"
         patterns = [
-            re.compile(r"/home/" + home_user + r"|" + home_user, re.I),
-            re.compile("xefg-rdna2-" + "private", re.I),
-            re.compile("dlssg-to-xefg-rdna2-" + "linux", re.I),
-            re.compile("xefg-evid" + "encias", re.I),
+            re.compile(r"/home/(?!user\b|username\b|<user>|example\b|FICTICIO\b)[a-zA-Z0-9._-]+(?:/|\b)"),
+            re.compile(r"[A-Za-z]:\\Users\\(?!user\b|username\b|<user>|Public\b)[a-zA-Z0-9._-]+", re.I),
             re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
             re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
             re.compile(r"AKIA[0-9A-Z]{16}"),

@@ -329,6 +329,7 @@ def validate_zip_archive(archive_path: Path, dest: Path) -> None:
             if "manifest.json" not in names:
                 raise DistError("pacote compactado não contém manifest.json na raiz")
             dest.mkdir(parents=True, exist_ok=True)
+            extracted_total = 0
             for info in infos:
                 raw = info.filename
                 if raw.endswith("/"):
@@ -339,8 +340,21 @@ def validate_zip_archive(archive_path: Path, dest: Path) -> None:
                 # Verify no pre-existing symlink in the fresh extraction root.
                 if target.is_symlink() or target.exists():
                     raise DistError(f"colisão ao extrair o pacote: {rel}")
+                written = 0
                 with archive.open(info) as src, target.open("xb") as dst:
-                    shutil.copyfileobj(src, dst, length=1 << 20)
+                    while True:
+                        chunk = src.read(1 << 20)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        extracted_total += len(chunk)
+                        if written > MAX_PAYLOAD_FILE_BYTES:
+                            raise DistError(f"arquivo grande demais ao extrair o pacote: {rel}")
+                        if extracted_total > MAX_ZIP_TOTAL_BYTES:
+                            raise DistError("conteúdo extraído do pacote excede o limite")
+                        dst.write(chunk)
+                if written != info.file_size:
+                    raise DistError(f"tamanho inconsistente ao extrair o pacote: {rel}")
     except DistError:
         raise
     except (zipfile.BadZipFile, RuntimeError, OSError) as exc:

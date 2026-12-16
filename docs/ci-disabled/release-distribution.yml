@@ -57,22 +57,35 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Build source-only candidate and enforce allowlist
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          version="${{ inputs.version }}"
+          version="${RELEASE_VERSION}"
           case "$version" in
             *[!A-Za-z0-9._+-]*|"") echo "invalid version" >&2; exit 1 ;;
           esac
           python3 tools/build_distribution.py public --output candidate --version "$version" --branch main
           python3 - <<'PY'
           from pathlib import Path
-          import json, tarfile, zipfile
+          import gzip, io, json, os, tarfile
           candidate = Path("candidate")
+          version = os.environ["RELEASE_VERSION"]
+          allowed_top_archives = {
+              f"XeFG-RDNA2-Linux-{version}-source.tar.gz",
+              f"XeFG-RDNA2-Linux-installer-{version}.tar.gz",
+          }
           forbidden = {"dll","asi","exe","spv","dxil","dxbc","fatbin","so","lib","dylib","sys","obj","pdb","zip","7z","rar","tar","gz","xz","zst","key","pem","pfx","p12"}
           for path in candidate.iterdir():
-              if path.is_file() and path.suffix.lower().lstrip(".") in forbidden:
+              if not path.is_file():
+                  continue
+              if path.name in allowed_top_archives:
+                  continue
+              if path.suffix.lower().lstrip(".") in forbidden:
                   raise SystemExit(f"forbidden artifact in candidate: {path.name}")
-          for archive_path in candidate.glob("*.tar.gz"):
-              import gzip, io
+          for archive_name in sorted(allowed_top_archives):
+              archive_path = candidate / archive_name
+              if not archive_path.is_file():
+                  raise SystemExit(f"expected archive missing: {archive_name}")
               raw = gzip.decompress(archive_path.read_bytes())
               with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
                   for member in archive.getmembers():

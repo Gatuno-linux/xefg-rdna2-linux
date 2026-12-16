@@ -9,6 +9,7 @@ paths, private repository names and common credential patterns.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -61,22 +62,24 @@ FORBIDDEN_EXTENSIONS = {
     "jar", "log", "key", "pem", "pfx", "p12", "dmp", "bin",
 }
 ALLOWED_BINARY_FIXTURE_SUFFIX = set()  # no committed binary fixtures
-# Build the personal/private patterns without literal forbidden tokens so this
-# checker does not flag its own source when scanning tracked files.
-_HOME_USER = "hbe" + "nites"
-_PRIVATE_REPO = "xefg-rdna2-" + "private"
-_PRIVATE_INTEGRATION = "dlssg-to-xefg-rdna2-" + "linux"
-_EVIDENCE_DIR = "xefg-evid" + "encias"
 PERSONAL_PATTERNS = [
-    ("home path or username", re.compile(r"/home/" + _HOME_USER + r"|" + _HOME_USER, re.I)),
-    ("private repository reference", re.compile(_PRIVATE_REPO + r"|" + _PRIVATE_INTEGRATION, re.I)),
-    ("local evidence path", re.compile(_EVIDENCE_DIR, re.I)),
+    ("absolute Linux home path", re.compile(r"/home/(?!user\b|username\b|<user>|example\b|FICTICIO\b)[a-zA-Z0-9._-]+(?:/|\b)")),
+    ("Windows user profile path", re.compile(r"[A-Za-z]:\\Users\\(?!user\b|username\b|<user>|Public\b)[a-zA-Z0-9._-]+", re.I)),
     ("GitHub classic token", re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")),
     ("GitHub fine-grained token", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
     ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("private key block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("Slack token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
 ]
+
+
+def active_personal_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    patterns = list(PERSONAL_PATTERNS)
+    extra = os.environ.get("XEFG_EXTRA_FORBIDDEN_PATTERNS", "")
+    for token in (item.strip() for item in extra.replace("\n", ",").split(",")):
+        if token:
+            patterns.append(("custom forbidden pattern", re.compile(re.escape(token), re.I)))
+    return patterns
 
 
 class CheckError(Exception):
@@ -127,7 +130,7 @@ def check_tracked_hygiene(repo: Path, files: list[str]) -> int:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for label, pattern in PERSONAL_PATTERNS:
+        for label, pattern in active_personal_patterns():
             match = pattern.search(text)
             if match:
                 errors.append(f"{label} found in {rel}: {match.group(0)[:60]!r}")

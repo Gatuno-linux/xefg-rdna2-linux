@@ -118,8 +118,8 @@ class PublicFlowTest(unittest.TestCase):
 
     def test_candidate_metadata_has_no_personal_paths(self):
         text = (REPO / "packaging/components.json").read_text(encoding="utf-8")
-        for suffix in ("/home/" + "hbe" + "nites", "xefg-rdna2-" + "private"):
-            self.assertNotIn(suffix, text)
+        self.assertIsNone(re.search(r"/home/(?!user\b|username\b|<user>|example\b|FICTICIO\b)[a-zA-Z0-9._-]+(?:/|\b)", text))
+        self.assertIsNone(re.search(r"[A-Za-z]:\\Users\\(?!user\b|username\b|<user>|Public\b)[a-zA-Z0-9._-]+", text, re.I))
 
 
 if __name__ == "__main__":
