@@ -1,5 +1,13 @@
 # Third-party notices
 
+This source edition preserves the original attributions and license texts.
+Distribution metadata classifies components as A–E in
+`packaging/components.json` and `docs/rdna2/DEPENDENCIES.md`. No binary payload,
+compiled shader, Intel runtime, model weight or Intel-derived program data is
+included in the public source repository. Local preparation from a
+user-supplied official MFG-Unlocker release is documented in
+`docs/rdna2/INSTALLATION.md`; it does not change the redistribution terms below.
+
 ## MFG-Unlocker
 
 `src/MfgPort/` and the model port in `src/MfgKernels.cpp` are ported from
@@ -32,7 +40,11 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 ## Intel XeSS Frame Generation program data
 
 This project does not ship Intel's XeSS SDK binaries, model weights or tensors, and it does not commit the ported
-program set either. The build downloads MFG-Unlocker's pinned v1.7.0 release dll, extracts `xefg_mfg_programs\programs.tsv`
+program set either. Intel's XeSS SDK license permits use and redistribution of the unmodified binary software only
+with the copyright notice and terms included, and prohibits reverse engineering, decompilation or disassembly of the
+software and modification or alteration of the software or its operation; the project does not rely on that license to
+redistribute modified/translated program data or derived witness tables. Components with indeterminate redistribution
+evidence are classified E and excluded from the proposed public distribution. The build downloads MFG-Unlocker's pinned v1.7.0 release dll, extracts `xefg_mfg_programs\programs.tsv`
 and the DXIL programs it lists, and verifies them against MFG-Unlocker's pinned manifest SHA-256. The dll reads that set
 from next to itself at runtime. The release dll itself is not redistributed by this project.
 
@@ -59,7 +71,15 @@ incorporate transactional patching and unlock site designs adapted from:
 - [Coldwood1026/OptiScaler](https://github.com/Coldwood1026/OptiScaler) (`@70676c5`, `XeFGUnlock.h`, `XeFGPacing.h`, GPL-3.0).
 - [Magpie Experimental 0.7.1](https://github.com/SAOG0721/Magpie/releases/tag/v0.7.1-experimental) (`XeSSFGPatchTransaction.h`, `XeSSFGCompatibility.h`, `XeSSFGPacing.h`, GPL-3.0).
 
-## Upstream dlssg-to-xefg
+## Upstream dlssg-to-xefg and fork lineage
+
+The public source edition credits the code lineage from
+[FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) through
+the intermediate fork
+[realdody/dlssg-to-xefg-xmx](https://github.com/realdody/dlssg-to-xefg-xmx) and
+[kedaitinh12/dlssg-to-xefg-xmx](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
+commit `cf71f1cf7576b0bb3340d2294209f643ad669156`. The specific RDNA 2 and
+Linux/Proton changes are documented in `README.md` and `docs/rdna2/`.
 
 `src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h`, `src/MfgPort/XeFGSplatPadded.hlsl`,
 `src/MfgPort/XeFGSplatPadded.h`, the `SPLAT_PADDED` edge-padding variant in `src/MfgPort/splat_motion_aware.hlsl`,
