@@ -11,12 +11,26 @@ permissions:
 jobs:
   source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Check tracked files
-        run: python3 tools/check_source_tree.py
+      - name: Check tracked files and packaging metadata
+        run: |
+          python3 tools/check_source_tree.py
+          python3 -m json.tool external-sha256.json >/dev/null
+          python3 tools/check_distribution.py
+      - name: Shell syntax and ShellCheck
+        run: |
+          bash -n install.sh tools/audit-linux.sh tools/cross-build-rdna2.sh tools/test-rdna2.sh tools/rdna2-inventory.sh tests/rdna2_inventory/run.sh
+          shellcheck -S warning install.sh
+      - name: Python syntax and distribution tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -m compileall -q -f tools tests
+          find tools tests -name __pycache__ -type d -prune -exec rm -rf {} +
+          python3 -B -m unittest discover -s tests/distribution -p 'test_*.py' -v
       - name: Run offline Linux tests
         run: bash tools/audit-linux.sh quick

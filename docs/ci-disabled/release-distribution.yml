@@ -1,0 +1,96 @@
+# INACTIVE TEMPLATE — kept outside .github/workflows until publication is
+# explicitly authorized. Do not move/activate or dispatch without approval.
+# It publishes only a source/installer draft release (no binary payload) and
+# fails if forbidden files or category E/B/C payload artifacts are present.
+name: Release distribution - source only (inactive template)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Distribution version, e.g. 0.1.0-rdna2"
+        required: true
+        type: string
+      confirm_source_only:
+        description: "Type yes to confirm this draft release contains no binary payload"
+        required: true
+        type: choice
+        options: [no, yes]
+        default: no
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate source and distribution metadata
+        run: |
+          test "${{ github.ref }}" = "refs/heads/main"
+          test "${{ inputs.confirm_source_only }}" = "yes"
+          python3 tools/check_source_tree.py
+          python3 -m json.tool external-sha256.json >/dev/null
+          python3 tools/check_distribution.py
+          bash -n install.sh tools/audit-linux.sh tools/cross-build-rdna2.sh tools/test-rdna2.sh tools/rdna2-inventory.sh tests/rdna2_inventory/run.sh
+          shellcheck -S warning install.sh
+          python3 -B -m unittest discover -s tests/distribution -p 'test_*.py' -v
+          bash tools/audit-linux.sh quick
+
+  draft-release:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && inputs.confirm_source_only == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build source-only candidate and enforce allowlist
+        run: |
+          version="${{ inputs.version }}"
+          case "$version" in
+            *[!A-Za-z0-9._+-]*|"") echo "invalid version" >&2; exit 1 ;;
+          esac
+          python3 tools/build_distribution.py public --output candidate --version "$version" --branch main
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, tarfile, zipfile
+          candidate = Path("candidate")
+          forbidden = {"dll","asi","exe","spv","dxil","dxbc","fatbin","so","lib","dylib","sys","obj","pdb","zip","7z","rar","tar","gz","xz","zst","key","pem","pfx","p12"}
+          for path in candidate.iterdir():
+              if path.is_file() and path.suffix.lower().lstrip(".") in forbidden:
+                  raise SystemExit(f"forbidden artifact in candidate: {path.name}")
+          for archive_path in candidate.glob("*.tar.gz"):
+              import gzip, io
+              raw = gzip.decompress(archive_path.read_bytes())
+              with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+                  for member in archive.getmembers():
+                      suffix = Path(member.name).suffix.lower().lstrip(".")
+                      if suffix in forbidden:
+                          raise SystemExit(f"forbidden file inside {archive_path.name}: {member.name}")
+          manifest = json.loads((candidate / "candidate-manifest.json").read_text())
+          assert manifest.get("public_binary_payload") is False
+          print("source-only candidate allowlist passed")
+          PY
+          (cd candidate && sha256sum -c SHA256SUMS)
+      - name: Create draft release (no publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ inputs.version }}"
+          gh release create "v${version}" candidate/* \
+            --draft \
+            --target "${{ github.sha }}" \
+            --title "XeFG RDNA 2 Linux ${version} - source candidate (draft)" \
+            --notes "Source-only candidate. No DLL, ASI, shader, model data or Intel-derived binary is included. Review docs/rdna2/DISTRIBUTION.md and the redistribution audit before publishing."

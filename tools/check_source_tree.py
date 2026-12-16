@@ -37,7 +37,8 @@ def main():
     if required - entries.keys():
         raise SystemExit("Missing license or notice")
     blocked = set("dll asi exe lib sys so obj o a pdb bin dxbc dxil fatbin spv ptx onnx "
-                  "safetensors zip 7z rar tar gz zst xz log key pem pfx p12 dmp".split())
+                  "safetensors zip 7z rar tar gz tgz bz2 zst xz log key pem pfx p12 dmp "
+                  "dylib whl msi iso img apk deb rpm nupkg jar class pyc pyo".split())
     errors = []
     for path, (mode, oid, stage) in entries.items():
         p = Path(path)
