@@ -88,11 +88,10 @@ class Nothing:
         return False
 
 
-results, chosen = read("RuntimeLayout.generated.h", tool.layout_discover, Nothing(), ROOT) or ({}, None)
-check({"fg78", "fg68", "fg95"} <= set(results), f"RuntimeLayout.generated.h: families {', '.join(sorted(results))}")
-# A family whose arrays can't be read is rejected at the step "start"; one that was read and found nowhere, at a witness
-check(bool(results) and all(error and error.startswith("witness 0: ") and "matched 0 times" in error for error in results.values())
-      and chosen is None, "RuntimeLayout.generated.h: every family's witnesses are read (and none is found in nothing)")
+results, chosen = read("RuntimeLayout.h", tool.layout_discover, Nothing(), ROOT) or ({}, None)
+check({"fg78", "fg95"} <= set(results), f"RuntimeLayout.h: builds {', '.join(sorted(results))}")
+check(bool(results) and all(error and error.startswith("identity: ") for error in results.values())
+      and chosen is None, "RuntimeLayout.h: every known build table is parsed (and none matches an empty image)")
 
 with tempfile.TemporaryDirectory() as folder:
     folder = Path(folder)

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #ifndef XEFG_BUILD_ID
 #define XEFG_BUILD_ID "local"
@@ -74,7 +75,7 @@ namespace
 				return {};
 
 			sha256_util::Hasher hasher;
-			std::array<char, 1 << 20> buffer;
+			std::vector<char> buffer(1 << 16);
 
 			while (file)
 			{

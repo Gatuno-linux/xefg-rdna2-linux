@@ -520,140 +520,64 @@ class LayoutFail(Exception):
 
 
 def layout_discover(pe, repo):
-    """Python port of xess_layout::Discover on the file image. Returns ({family: error or None}, addresses, shader port)."""
-    gen = (repo / "src" / "MfgPort" / "RuntimeLayout.generated.h").read_text(encoding="utf-8")
+    """Python port of xess_layout::Discover on the file image. Returns ({family: error or None}, chosen)."""
+    header = (repo / "src" / "MfgPort" / "RuntimeLayout.h").read_text(encoding="utf-8")
 
     def number(x):
+        x = x.strip().rstrip("uU")
         return int(x, 16) if x.lower().startswith("0x") else int(x)
 
-    def arrays(prefix):
-        witnesses = re.search(r"Witness\s+" + prefix + r"_witnesses\[\]=\{(.*?)\};", gen, re.S).group(1)
-        result = []
+    def entries_for(array_name):
+        body = table(header, r"RvaEntry\s+" + array_name + r"\[\]\s*=\s*\{(.*?)\};", "src/MfgPort/RuntimeLayout.h")
+        result = {}
+        for m in re.finditer(r"\{(0x[0-9a-fA-F]+u?|\d+u?)\s*,\s*(0x[0-9a-fA-F]+u?|\d+u?)\}", body):
+            result[number(m.group(1))] = number(m.group(2))
+        return result
 
-        for m in re.finditer(r"\{(\w+),sizeof\(\w+\),(\w+),(\d+),(true|false)\}", witnesses):
-            data = bytes(int(x) for x in re.search(r"unsigned char\s+" + m.group(1) + r"\[\]=\{([^}]*)\}", gen).group(1).split(","))
-            edges = re.search(r"Edge\s+" + m.group(2) + r"\[\]=\{(.*?)\};", gen, re.S).group(1)
-            parsed = [tuple(number(v) if v else 0 for v in t.split(",")) for t in re.findall(r"\{([^{}]*)\}", edges)]
-            result.append((data, parsed[:int(m.group(3))], m.group(4) == "true"))
-
-        bindings = re.search(r"Binding\s+" + prefix + r"_bindings\[\]=\{(.*?)\};", gen, re.S).group(1)
-        return result, [tuple(number(v) for v in t.split(",")) for t in re.findall(r"\{([^{}]*)\}", bindings)]
-
-    def target(start, edge):
-        offset, end, local, kind, _ = edge
-        raw = pe.read(start + offset, 4)
-
+    def target(start, disp_offset, instr_end, kind):
+        raw = pe.read(start + disp_offset, 4)
         if raw is None:
             raise LayoutFail("layout_edge_read")
-
-        t = start + end + struct.unpack("<i", raw)[0]
-
+        t = start + instr_end + struct.unpack("<i", raw)[0]
         if t <= 0 or t >= pe.size_of_image or not pe.in_range(t, 1, kind):
             raise LayoutFail("layout_edge_owner")
-
-        if local >= 0 and t != start + local:
-            raise LayoutFail("layout_local_branch")
-
         return t
 
-    def find(witness):
-        data, edges, unwind = witness
-        mask = bytearray([1]) * len(data)
-
-        for e in edges:
-            mask[e[0]:e[0] + 4] = b"\0\0\0\0"
-
-        found = []
-
-        def match(start):
-            raw = pe.read(start, len(data))
-
-            if raw is None or any(mask[i] and raw[i] != data[i] for i in range(len(data))):
-                return
-
-            try:
-                for e in edges:
-                    target(start, e)
-            except LayoutFail:
-                return
-
-            found.append(start)
-
-        if unwind:
-            for begin, end, _ in pe.functions():
-                if end - begin == len(data):
-                    match(begin)
-        else:
-            for s in pe.sections:
-                if not s["flags"] & EXEC or s["size"] < len(data):
-                    continue
-
-                code = pe.read(s["va"], s["size"])
-
-                for offset in range(0, s["size"] - len(data) + 1, 16):
-                    if code[offset] != data[0]:
-                        continue
-
-                    i = 1
-
-                    while i < len(data) and (not mask[i] or code[offset + i] == data[i]):
-                        i += 1
-
-                    if i == len(data):
-                        match(s["va"] + offset)
-
-        return found
-
-    families = table(gen, r"inline constexpr const Family\* fg\[\]=\{([^}]*)\}", "src/MfgPort/RuntimeLayout.generated.h")
+    builds_body = table(header, r"KnownBuild\s+kKnownFgBuilds\[\]\s*=\s*\{(.*?)\};", "src/MfgPort/RuntimeLayout.h")
     results = {}
     chosen = None
 
-    for name in re.findall(r"&(\w+)", families):
-        step = "start"
-
+    for m in re.finditer(
+        r'\{"(\w+)"\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(0x[0-9a-fA-F]+u?)\s*,\s*(0x[0-9a-fA-F]+u?)\s*,\s*\w+\s*,\s*(\w+)\s*,',
+        builds_body,
+    ):
+        name = m.group(1)
+        expected_ts = number(m.group(6))
+        expected_img = number(m.group(7))
+        array_name = m.group(8)
+        step = "identity"
         try:
-            witnesses, bindings = arrays(name)
-            found = []
-
-            for i, w in enumerate(witnesses):
-                step = f"witness {i}"
-                hits = find(w)
-
-                if len(hits) != 1:
-                    raise LayoutFail(f"witness {i} matched {len(hits)} times")
-
-                found.append(hits[0])
-
-            addresses = {}
-
-            for i, (key, witness, offset, end) in enumerate(bindings):
-                step = f"binding {i}"
-                addresses[key] = target(found[witness], (offset, end, -1, 0, 0)) if end else found[witness] + offset
-
-            for i, w in enumerate(witnesses):
-                step = f"witness {i} edges"
-
-                for e in w[1]:
-                    if e[4] and target(found[i], e) != addresses[e[4]]:
-                        raise LayoutFail("layout_edge_mismatch")
-
-            step = "getter"
-            getter = struct.unpack("<Q", pe.read(addresses[0x157C3A0] + 0x80, 8))[0]
-
-            if getter < pe.image_base or getter - pe.image_base > 0xFFFFFFFF:
-                raise LayoutFail("layout_getter_pointer")
-
-            thunk = getter - pe.image_base
-
-            if pe.read(thunk, 1)[0] != 0xE9 or target(thunk, (1, 5, -1, 1, 0)) != addresses[0x211AE0]:
-                raise LayoutFail("layout_getter_target")
-
+            addresses = entries_for(array_name)
+            pe_ts = getattr(pe, "timestamp", None)
+            if pe_ts is not None and pe_ts != expected_ts:
+                raise LayoutFail(f"timestamp_mismatch (0x{pe_ts:08x} != 0x{expected_ts:08x})")
+            if pe.size_of_image != expected_img:
+                raise LayoutFail(f"size_of_image_mismatch (0x{pe.size_of_image:x} != 0x{expected_img:x})")
+            step = "ranges"
+            for key, rva in addresses.items():
+                kind = 0 if key == 0x15BE920 else 1
+                if not pe.in_range(rva, 1, kind):
+                    raise LayoutFail(f"layout_rva_out_of_range (0x{key:x})")
             step = "decoder"
             decoder = addresses[0x11230]
-
-            if pe.read(decoder, 1)[0] != 0xE9 or target(decoder, (1, 5, -1, 1, 0)) != addresses[0x19FDA0]:
+            op = pe.read(decoder, 1)
+            if not op or op[0] != 0xE9 or target(decoder, 1, 5, 1) != addresses[0x19FDA0]:
                 raise LayoutFail("layout_decoder_target")
-
+            step = "callsite"
+            callsite = addresses[0x1AD217]
+            op = pe.read(callsite, 1)
+            if not op or op[0] != 0xE8 or target(callsite, 1, 5, 1) != decoder:
+                raise LayoutFail("layout_callsite_target")
             results[name] = None
             chosen = chosen or (name, addresses)
         except (LayoutFail, KeyError, TypeError, ValueError, IndexError, AttributeError, struct.error) as error:

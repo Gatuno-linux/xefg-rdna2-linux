@@ -1,0 +1,177 @@
+name: Windows clean A-only build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout official Khronos Vulkan-Headers v1.4.363
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: v1.4.363
+          path: _deps/Vulkan-Headers
+          persist-credentials: false
+
+      - name: Fetch official DXC v1.10.2611 and Khronos glslang 16.6.0 build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "_deps/tools" | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip" -OutFile "_deps/tools/dxc.zip"
+          Expand-Archive -Path "_deps/tools/dxc.zip" -DestinationPath "_deps/tools/dxc" -Force
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip" -OutFile "_deps/tools/glslang.zip"
+          Expand-Archive -Path "_deps/tools/glslang.zip" -DestinationPath "_deps/tools/glslang" -Force
+          $dxcExe = Get-ChildItem -Path "_deps/tools/dxc" -Recurse -Filter "dxc.exe" | Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Select-Object -First 1
+          $glslangExe = Get-ChildItem -Path "_deps/tools/glslang" -Recurse -Include "glslangValidator.exe","glslang.exe" | Select-Object -First 1
+          if (-not $dxcExe) { throw "dxc.exe (x64) not found in archive" }
+          if (-not $glslangExe) { throw "glslang.exe / glslangValidator.exe not found in archive" }
+          "DXC_EXE=$($dxcExe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "DXC_DIR=$($dxcExe.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "GLSLANG_EXE=$($glslangExe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Generate GPL HLSL shader headers with DXC
+        shell: pwsh
+        run: |
+          python tools/generate_shader_headers.py --dxc "$env:DXC_EXE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build provider DLL, loader ASI and WMMA shaders (Release x64)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:DXC_DIR;$env:PATH"
+          $buildId = "${{ github.sha }}".Substring(0, 12)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          if (-not $msbuild) { throw "MSBuild.exe not found" }
+          $vkInclude = (Resolve-Path "_deps/Vulkan-Headers/include").Path
+          & $msbuild dlssg-to-xefg.sln `
+            /m `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:XefgBuildId=$buildId `
+            /p:VulkanIncludeDir="$vkInclude"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Vulkan CoopMat, FlowUp and Splat replacement shaders
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $progDir = "bin/Release/xefg_mfg_programs"
+          New-Item -ItemType Directory -Force -Path "$progDir/vulkan/coopmat", "$progDir/replacements" | Out-Null
+          python tools/GenerateXeFgCoopMat.py --glslang "$env:GLSLANG_EXE" --no-opt --output "$progDir/vulkan/coopmat"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/CheckXeFgCoopMat.py "$progDir/vulkan/coopmat"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $env:GLSLANG_EXE -V --target-env vulkan1.3 -o "$progDir/replacements/splat_motion_aware.spv" "src/vulkan/shaders/xefg_splat_motion_aware.comp"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:GLSLANG_EXE -V --target-env vulkan1.3 -DSPLAT_INVERTED_DEPTH=1 -o "$progDir/replacements/splat_motion_aware_inverted.spv" "src/vulkan/shaders/xefg_splat_motion_aware.comp"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $env:DXC_EXE -spirv -T cs_6_2 -E main -O3 -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-use-dx-layout -Fo "$progDir/vulkan/XeFGFlowUp.spv" "src/MfgPort/XeFGFlowUp.hlsl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python tools/CheckXeFgWmma.py "$progDir/wmma"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate PE exports (DLL 25/25 and ASI 2/2)
+        shell: pwsh
+        run: |
+          python tools/CheckExports.py bin/Release/dlssg_to_xefg_intel_is_better.dll src/Exports.cpp src/ExportsVulkan.cpp src/Plugin.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/CheckExports.py bin/Release/dlssg_to_xefg_loader.asi src/loader/EarlyLoader.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage, omit category E files and package POSIX runtime payload ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $buildId = "${{ github.sha }}".Substring(0, 12)
+
+          # Fetch pinned MFG-Unlocker v1.7.3 ONLY to record SHA-256 entries with source='mfg_unlocker';
+          # --omit-mfg-from-payload excludes all MFG-Unlocker files from the produced payload ZIP.
+          Invoke-WebRequest -Uri "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip" -OutFile "_deps/tools/MFGUnlocker-v1.7.3.zip"
+          python tools/prepare_local_deps.py --mfg-unlocker "_deps/tools/MFGUnlocker-v1.7.3.zip" --output "_deps/mfg_extracted"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $staging = "_staging"
+          New-Item -ItemType Directory -Force -Path "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs", "$staging/plugins" | Out-Null
+          Copy-Item "bin/Release/dlssg_to_xefg_intel_is_better.dll" "$staging/custom/XeMFG XMX/dlssg/"
+          Copy-Item "bin/Release/dlssg_to_xefg_loader.asi" "$staging/plugins/"
+          Copy-Item -Recurse -Force "bin/Release/xefg_mfg_programs/wmma" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/"
+          Copy-Item -Recurse -Force "bin/Release/xefg_mfg_programs/replacements" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/"
+          Copy-Item -Recurse -Force "_deps/mfg_extracted/*" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/"
+          Copy-Item -Recurse -Force "bin/Release/xefg_mfg_programs/vulkan/coopmat" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/"
+          Copy-Item -Force "bin/Release/xefg_mfg_programs/vulkan/XeFGFlowUp.spv" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/XeFGFlowUp.spv"
+          Get-ChildItem -Path "$staging" -Recurse -Force -File | Where-Object { $_.Name.StartsWith(".") } | Remove-Item -Force
+
+          Set-Content -NoNewline -Encoding Ascii -Path "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt" -Value $buildId
+          Copy-Item "LICENSE" "$staging/custom/XeMFG XMX/dlssg/LICENSE"
+          Copy-Item "NOTICE.md" "$staging/custom/XeMFG XMX/dlssg/NOTICE.md"
+          Copy-Item "src/vulkan/LICENSE-MFG-Unlocker.txt" "$staging/custom/XeMFG XMX/dlssg/LICENSE-MFG-Unlocker.txt"
+          Copy-Item "third_party/minhook/LICENSE.txt" "$staging/custom/XeMFG XMX/dlssg/LICENSE-MinHook.txt"
+
+          python tools/build_distribution.py runtime `
+            --staging "$staging" `
+            --output "_payload-out" `
+            --version "0.1.0-rdna2" `
+            --build-id "$buildId" `
+            --mark-mfg-unlocker `
+            --omit-mfg-from-payload
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $pyScript = @'
+          import hashlib, json, sys, zipfile
+          from pathlib import Path
+
+          build_id = sys.argv[1]
+          out = Path("_payload-out")
+          report = json.loads((out / "redistribution-report.json").read_text(encoding="utf-8"))
+          assert report["publishable"] is True, report
+          assert report["blocking_category_e_count"] == 0, report
+
+          payload_root = out / "payload"
+          zip_path = out / f"XeFG-RDNA2-Linux-0.1.0-rdna2-payload-{build_id}.zip"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(payload_root.rglob("*")):
+                  if path.is_file():
+                      zf.write(path, path.relative_to(payload_root).as_posix())
+
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              names = zf.namelist()
+              assert "manifest.json" in names
+              assert all("\\" not in n and not n.startswith("/") and ".." not in n.split("/") for n in names)
+              manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+              expected = {e["path"]: (e["size"], e["sha256"]) for e in manifest["files"] if e["source"] == "payload"}
+              actual = set(names) - {"manifest.json"}
+              assert actual == set(expected), f"mismatch: extra={actual - set(expected)} missing={set(expected) - actual}"
+              for rel, (sz, digest) in expected.items():
+                  raw = zf.read(rel)
+                  assert len(raw) == sz and hashlib.sha256(raw).hexdigest() == digest, rel
+          print(f"Verified POSIX payload ZIP: {zip_path.name} ({zip_path.stat().st_size} bytes, {len(expected)} payload files + {sum(1 for e in manifest['files'] if e['source'] == 'mfg_unlocker')} local MFG entries), categories={report['payload_files_by_category']}")
+          '@
+          $pyScript | python -c "import textwrap, sys; code = textwrap.dedent(sys.stdin.read()); exec(compile(code, '<stage>', 'exec'))" "$buildId"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload clean runtime payload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xefg-rdna2-a-only-payload
+          path: |
+            _payload-out/XeFG-RDNA2-Linux-*.zip
+            _payload-out/redistribution-report.json
+            _payload-out/SHA256SUMS
+          retention-days: 14

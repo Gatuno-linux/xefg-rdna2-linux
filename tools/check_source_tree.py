@@ -14,7 +14,7 @@ def git(*args):
 def validate_manifest(manifest):
     expected = {"third_party/glslang/glslang.exe"}
     expected.update("src/MfgPort/" + name + ".h" for name in
-                    ("HalfInputs", "XeFGFlowUp", "XeFGSplatPadded", "RuntimeLayout.generated"))
+                    ("HalfInputs", "XeFGFlowUp", "XeFGSplatPadded"))
     for key in [*range(7400, 7483), "input_copy_0", "input_copy_1", "input_copy_2"]:
         expected.add(f"third_party/xefg_mfg_programs/vulkan/{key}.spv")
     if (set(manifest) != expected
@@ -37,7 +37,8 @@ def main():
     if required - entries.keys():
         raise SystemExit("Missing license or notice")
     blocked = set("dll asi exe lib sys so obj o a pdb bin dxbc dxil fatbin spv ptx onnx "
-                  "safetensors zip 7z rar tar gz zst xz log key pem pfx p12 dmp".split())
+                  "safetensors zip 7z rar tar gz tgz bz2 zst xz log key pem pfx p12 dmp "
+                  "dylib whl msi iso img apk deb rpm nupkg jar class pyc pyo".split())
     errors = []
     for path, (mode, oid, stage) in entries.items():
         p = Path(path)

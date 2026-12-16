@@ -1,0 +1,80 @@
+# Compatibility, tested hardware and requirements
+
+Compatibility statements here describe evidence collected up to 2026-12-16.
+They are not a promise of universal compatibility.
+
+## Reference environment
+
+| Item | Reference value / note |
+| --- | --- |
+| OS / architecture | CachyOS Linux x86_64 (Arch-family), kernel 7.3.x reference station |
+| CPU / GPU | AMD Ryzen 9 9900X3D; AMD Radeon RX 6950 XT (Navi 21, PCI `1002:73a5`, RADV, Mesa 26.3.x reference) |
+| Session / display | Wayland; reference display 2560x1440, VRR/HDR untouched by this work |
+| Compatibility layer | Steam/Proton on Linux; Proton-CachyOS and GE-Proton are the documented Proton families; exact versions vary and must be checked locally with `--doctor` |
+| Plugin host | OptiScaler v10 pre-release family (reference environment checked OptiScaler v10.0.0-pre1 2026-12 builds); public OptiScaler releases are GPL-3.0 and may differ |
+| Intel runtime | `libxess_fg.dll` XeFG 1.3.1 (reference 1.3.1.78 in OptiScaler package) or 1.3.4; must be unmodified from an official source |
+| RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, selected only on the validated `1002:73a5` identity and verified shader set; Stock remains the safe default/fallback |
+| Reference game scenario | Final Fantasy XVI on the reference station (RDNA 2 Linux/Proton checks from the RC11 development history); this distribution audit did not run the game or measure performance |
+
+The compatibility of this reference GPU **does not prove universal RDNA 2
+compatibility**.
+
+## Compatibility matrix
+
+| Platform / component | Status | Notes |
+| --- | --- | --- |
+| CachyOS / Arch Linux x86_64, Wayland, Steam + Proton | Supported focus | Installer is Python standard library + Bash; offline once payload/deps exist |
+| Other Linux distributions | Limited / not promised | Tools/tests use POSIX/Linux features; report issues with details; no universal promise |
+| Steam native | Detection supported (read-only known paths) | Detection is informational; installer never edits Steam or Proton prefixes |
+| Steam Flatpak | Detection supported (read-only known paths) | OptiScaler root must still be selected explicitly; no automatic game modification |
+| Heroic / Lutris / Faugus | Known paths detected (read-only) | Detection only; install behavior requires OptiScaler layout with `OptiScaler.ini` |
+| RX 6950 XT (`1002:73a5`) | Reference target | Hybrid7 opt-in validation is restricted to this adapter identity; Stock preserved |
+| Other AMD RDNA 2 GPUs | Not verified | Do not expect Hybrid7 optimization or enable it by guess; runtime falls back to Stock when profile identity/requirements fail |
+| AMD RDNA 3 / RDNA 4 | Not verified by this distribution audit | Cooperative-matrix outputs exist in RC11 payload but are not tested here |
+| NVIDIA GPUs / CUDA route | Not verified | Optional fatbin/CUDA path not needed for RDNA 2; not compiled or redistributed in this audit |
+| Intel Arc / XMX native | Not verified | Not part of RDNA 2 reference distribution |
+| OptiScaler other versions/layouts | Not guaranteed | Installer requires `OptiScaler.ini` and compatible plugin/custom-provider support; test with the official release/layout you use |
+| `libxess_fg.dll` 1.3.1 / 1.3.4 | Documented compatible families | Installer checks PE32+ x64 and version text; deep program compatibility is audited by `tools/CheckXeFgBuild.py` when available |
+| Windows / MSVC build | Not verified in this audit | Cross-build tooling exists; MSVC CRT/Windows SDK tree was absent and no license was auto-accepted |
+| Game execution, visual quality and performance | Not verified in this audit | No game, Proton prefix, driver or game install was modified or launched; no performance claims are made |
+
+## Requirements summary
+
+- Linux x86_64, Bash, Python 3.10+.
+- Existing OptiScaler root with `OptiScaler.ini` and compatible unmodified
+  `libxess_fg.dll` (1.3.1 or 1.3.4) from an official source.
+- A locally authorized payload for the provider DLL/ASI/shaders; this public
+  source edition currently ships no binary payload (see
+  [DISTRIBUTION.md](DISTRIBUTION.md)).
+- For local extraction of the pinned MFG-Unlocker program set: official
+  `MFGUnlocker-v1.7.3.zip` or `MFGUnlocker.dll` supplied by the user; the
+  installer/prepare tool verifies pinned SHA-256 and does no downloads.
+- For local shader regeneration: official DXC (Windows/Linux release as
+  applicable) and/or Linux `glslangValidator` (installed reference package
+  `1:1.4.363.0-1.1`). Windows `glslang.exe` is build-only and excluded.
+- For building the provider DLL/ASI: Windows MSVC/MSBuild/SDK or Linux
+  cross-build (`clang-cl`, `lld-link`, `llvm-ml`, MSVC CRT/SDK tree,
+  Vulkan-Headers v1.4.363); obtain toolchains under their own terms; not
+  verified in this audit.
+
+## External dependencies and licensing boundaries
+
+- OptiScaler (GPL-3.0), Intel `libxess_fg.dll` (Intel Simplified Software
+  License, binary only, unmodified redistribution permitted with notice; no
+  reverse engineering/disassembly/modification), MFG-Unlocker (MIT for its code,
+  Intel-derived program data excluded from MIT), glslang/SPIRV-Tools and
+  Vulkan-Headers (permissive licenses), MinHook (BSD-2-Clause).
+- The installer does not bundle or redistribute any of these user dependencies.
+  Category E components in this repository's audit (provider DLL with embedded
+  witness table, DXIL/Vulkan model program sets) are not part of the proposed
+  public package. See [DEPENDENCIES.md](DEPENDENCIES.md) and
+  [DISTRIBUTION-AUDIT.md](DISTRIBUTION-AUDIT.md).
+
+## Reporting compatibility issues
+
+Report the Linux distribution/kernel family, GPU vendor/device ID and driver
+name/version, Proton/OptiScaler/`libxess_fg.dll` versions, the selected profile
+(Stock/Hybrid7), game name/resolution/frame multiplier if relevant, and the
+installer `--doctor` report with paths/genuine personal details reviewed out.
+Do not include tokens, account names, serial numbers, UUIDs, full logs, saves or
+personal game captures.

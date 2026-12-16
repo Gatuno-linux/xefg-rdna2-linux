@@ -1,0 +1,964 @@
+{
+  "schema": 1,
+  "project": {
+    "name": "XeFG RDNA 2 - Linux/Proton",
+    "repository": "https://github.com/Gatuno-linux/xefg-rdna2-linux",
+    "license": "GPL-3.0-or-later",
+    "reference_revision": "RC11",
+    "public_reference_commit": "973bbcdcd43fed2d240a536f1c1372804a0eaedc",
+    "reference_build_id": "7388b8e97502",
+    "proposed_first_public_distribution": "0.1.0-rdna2",
+    "proposed_naming_rationale": "The public distribution starts at 0.1.0-rdna2 instead of reusing the internal RC numbers or the private v1.0.x tags; the suffix rdna2 identifies the RDNA 2 profile scope and avoids ambiguity with upstream XeMFG XMX releases."
+  },
+  "audit_date": "2026-12-16",
+  "category_definitions": {
+    "A": "Redistribution grounded: own code or component with demonstrated authorization and identified obligations.",
+    "B": "External user dependency: required component obtained by the user through an authorized source; not redistributed here.",
+    "C": "Local preparation: component whose local generation or preparation is technically possible and compatible with applicable terms.",
+    "D": "Exclusion: component unnecessary or prohibited in the intended distribution (for example build-only tools).",
+    "E": "Indeterminate: insufficient evidence to authorize redistribution; excluded from the proposed public distribution."
+  },
+  "distribution_summary": {
+    "chosen_strategy": "D - hybrid (source + installer + local dependency preparation)",
+    "public_source_package": [
+      "tracked source code, tests, tools, manifests, notices and documentation",
+      "install.sh and tools/install.py with packaging/components.json and packaging/manifest.schema.json",
+      "no DLL, ASI, SPIR-V, DXIL, DXBC, fatbin or archive binaries"
+    ],
+    "public_binary_payload_status": "blocked_until_licensing_clarified",
+    "blocking_components": [
+      "runtime-layout-generated",
+      "provider-dll",
+      "mfg-dxil-programs",
+      "mfg-vulkan-programs"
+    ],
+    "external_user_dependencies": [
+      "external-optiscaler",
+      "external-libxess-fg",
+      "external-mfg-unlocker"
+    ]
+  },
+  "components": [
+    {
+      "id": "project-source",
+      "name": "XeFG RDNA 2 source code and RDNA 2 modifications",
+      "function": "GPL-3.0-or-later source tree implementing the OptiScaler provider, early loader, RDNA 2 Hybrid7 policy, launcher and tests.",
+      "origin": "Gatuno-linux public source edition, adapted from kedaitinh12/dlssg-to-xefg-xmx commit cf71f1cf7576b0bb3340d2294209f643ad669156; lineage FakeMichau/dlssg-to-xefg -> realdody/dlssg-to-xefg-xmx -> kedaitinh12/dlssg-to-xefg-xmx.",
+      "version": "RC11 public source edition (973bbcd) plus feature/public-distribution changes",
+      "sha256": "git-tree (tracked files; no binary payload)",
+      "files": [
+        "LICENSE",
+        "NOTICE.md",
+        "README.md",
+        "src/",
+        "tests/",
+        "tools/",
+        "docs/"
+      ],
+      "generation": "Maintained in Git; source archive produced by tools/build_distribution.py.",
+      "license": "GPL-3.0-or-later",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Not applicable.",
+      "redistribution_conditions": "Include LICENSE, NOTICE.md and the third-party notices; provide complete corresponding source for any distributed compiled binary.",
+      "evidence": [
+        "https://github.com/Gatuno-linux/xefg-rdna2-linux (public repository, reference commit 973bbcd, consulted 2026-12-16)",
+        "https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156 (base build 460, consulted 2026-12-16)"
+      ],
+      "decision": "Include in the public source package.",
+      "category": "A"
+    },
+    {
+      "id": "installer-distribution-tools",
+      "name": "Linux installer, verifier, local dependency preparation and distribution tools",
+      "function": "Single-command pt-BR installer with doctor/dry-run/install/verify/update/rollback/uninstall, safe ZIP extraction, transactional state and local extraction of pinned MFG-Unlocker program resources.",
+      "origin": "New work by Gatuno-linux for this distribution task.",
+      "version": "0.1.0-rdna2",
+      "sha256": "git-tree (install.sh, tools/install.py, tools/verify_install.py, tools/prepare_local_deps.py, tools/build_distribution.py, tools/check_distribution.py)",
+      "files": [
+        "install.sh",
+        "tools/install.py",
+        "tools/verify_install.py",
+        "tools/prepare_local_deps.py",
+        "tools/build_distribution.py",
+        "tools/check_distribution.py"
+      ],
+      "generation": "Python 3 standard library and Bash; no network access at runtime.",
+      "license": "GPL-3.0-or-later",
+      "notices": [
+        "LICENSE"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Uses the existing audit/test tools where applicable; does not duplicate packaging checks from tools/check_rdna2_package.py.",
+      "redistribution_conditions": "GPL-3.0-or-later; include LICENSE and complete source.",
+      "evidence": [
+        "Repository documentation docs/rdna2/DISTRIBUTION.md and docs/rdna2/INSTALLATION.md",
+        "Consulted 2026-12-16"
+      ],
+      "decision": "Include in the public source package.",
+      "category": "A"
+    },
+    {
+      "id": "provider-dll",
+      "name": "Provider DLL dlssg_to_xefg_intel_is_better.dll (RC11 reference build)",
+      "function": "OptiScaler custom DLSS-G provider and NGX D3D12/Vulkan entry points; implements the RDNA 2 Hybrid7 and Stock selection.",
+      "origin": "Compiled by Gatuno-linux from the RC11 source tree; reference build ID 7388b8e97502; hash identifies the reference local build only.",
+      "version": "RC11 build 7388b8e97502",
+      "sha256": "e7efbb8160be1ee4a846084e64502c1d1b7666c2d023d1a66bda4130e472c77a",
+      "files": [
+        "custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.dll"
+      ],
+      "generation": "Windows MSVC/DXC build (GitHub Actions windows-latest) or cross-build with tools/cross-build-rdna2.sh; embeds the 3 project-owned HLSL headers (generated from tracked GPL HLSL via DXC), the MIT input-copy SPIR-V arrays and pure numeric RVA tables in src/MfgPort/RuntimeLayout.h (no Intel witness bytes).",
+      "license": "GPL-3.0-or-later for own code; MIT for MFG-Unlocker portions; BSD-2-Clause for MinHook; see NOTICE.md",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md",
+        "LICENSE-MFG-Unlocker.txt",
+        "LICENSE-MinHook.txt"
+      ],
+      "build_required": true,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": true,
+      "substitution": "Clean-room numeric RVA table in src/MfgPort/RuntimeLayout.h replaces RuntimeLayout.generated.h; rebuilds cleanly from tracked public sources with DXC + MSVC/Windows SDK + Vulkan-Headers.",
+      "redistribution_conditions": "Authorized under GPL-3.0-or-later when built from the clean public tree without RuntimeLayout.generated.h (category A), accompanied by LICENSE, NOTICE.md and third-party notices. Legacy RC11 builds that embedded RuntimeLayout.generated.h remain non-publishable.",
+      "evidence": [
+        "src/MfgPort/RuntimeLayout.h uses pure numeric RVAs keyed by module version + PE TimeDateStamp + SizeOfImage (zero Intel code bytes)",
+        "HalfInputs.hlsl, XeFGFlowUp.hlsl and XeFGSplatPadded.hlsl are tracked GPL-3.0 sources compiled via DXC",
+        "https://github.com/dashdogy/MFG-Unlocker/blob/main/NOTICE.md (consulted 2026-12-16)"
+      ],
+      "decision": "Eligible for public A-only binary release when built cleanly from the updated tree (category A); legacy RC11 witness-bearing DLL remains excluded.",
+      "category": "A"
+    },
+    {
+      "id": "loader-asi",
+      "name": "Early loader plugin dlssg_to_xefg_loader.asi",
+      "function": "Lightweight ASI plugin loaded by OptiScaler to initialize the provider early for Vulkan/Proton interop.",
+      "origin": "Compiled by Gatuno-linux from src/loader/EarlyLoader.cpp; reference build 7388b8e97502.",
+      "version": "RC11 build 7388b8e97502",
+      "sha256": "1f1ffc4cccc82964d8495c10267d0f4864a944c1fde5fa163463bc25d5e1787b",
+      "files": [
+        "plugins/dlssg_to_xefg_loader.asi"
+      ],
+      "generation": "tools/cross-build-rdna2.sh or the Visual Studio project; only project source is compiled.",
+      "license": "GPL-3.0-or-later",
+      "notices": [
+        "LICENSE"
+      ],
+      "build_required": true,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": true,
+      "substitution": "Can be rebuilt from the public source; no third-party data was identified in this binary.",
+      "redistribution_conditions": "Authorized under GPL-3.0-or-later with complete corresponding source and LICENSE; not included in the source-only public candidate until publication is authorized.",
+      "evidence": [
+        "tools/CheckExports.py validation: 2/2 declared ASI exports present in reference build",
+        "src/loader/EarlyLoader.cpp tracked in public repository"
+      ],
+      "decision": "Eligible for a future binary release under GPL-3.0-or-later; not included in the source-only public package yet.",
+      "category": "A"
+    },
+    {
+      "id": "runtime-layout-generated",
+      "name": "src/MfgPort/RuntimeLayout.generated.h",
+      "function": "82 byte witnesses and relocation edges used to discover function sites in known libxess_fg.dll builds (fg78/fg68/fg95 families).",
+      "origin": "Generated by MFG-Unlocker's tests/make_xefg_layout.py from bytes of Intel's libxess_fg.dll; distributed in MFG-Unlocker source under MIT, but the underlying bytes come from Intel's runtime.",
+      "version": "pinned external input for RC11; MFG-Unlocker family fg78/fg68/fg95",
+      "sha256": "c8fc3211b5ec57a2a1eda47001f5ff305b540d808c79cc73753a298516cee284",
+      "files": [
+        "src/MfgPort/RuntimeLayout.generated.h"
+      ],
+      "generation": "Cannot be generated from public repository sources; requires analysis of an Intel libxess_fg.dll binary. Identical to MFG-Unlocker source/native/xess/runtime_layout.generated.h, which is excluded from this Git tree and restored separately.",
+      "license": "MFG-Unlocker declares MIT on the repository, but the file contains Intel runtime code byte patterns; MIT coverage of Intel-derived bytes is not established.",
+      "notices": [
+        "NOTICE.md",
+        "src/vulkan/LICENSE-MFG-Unlocker.txt"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Replaced in src/MfgPort/RuntimeLayout.h by a pure numeric RVA table keyed by version + PE TimeDateStamp + SizeOfImage.",
+      "redistribution_conditions": "Category E (legacy/removed): never redistribute publicly. No longer required by the build or included in external-sha256.json.",
+      "evidence": [
+        "Removed from src/MfgPort/RuntimeLayout.h, dlssg-to-xefg.vcxproj and external-sha256.json",
+        "https://raw.githubusercontent.com/intel/xess/main/LICENSE.txt (consulted 2026-12-16)"
+      ],
+      "decision": "Removed from the build and permanently excluded from public distribution (category E).",
+      "category": "E"
+    },
+    {
+      "id": "halfinputs-header",
+      "name": "src/MfgPort/HalfInputs.h",
+      "function": "Compiled DXIL shader table generated from HalfInputs.hlsl; embedded in the provider DLL for optional half-size depth/motion inputs.",
+      "origin": "Ported from upstream dlssg-to-xefg (GPL-3.0-or-later); originally generated by upstream build.py from HalfInputs.hlsl, which is present in the public repository.",
+      "version": "pinned external input for RC11",
+      "sha256": "ea537cbc0694dbf7d6ab84d3f06dd28f22a72ebb9f4dee648afe18fa8add650a",
+      "files": [
+        "src/MfgPort/HalfInputs.h"
+      ],
+      "generation": "Compile src/MfgPort/HalfInputs.hlsl to DXIL with DXC and convert to the C++ uint8_t table using the upstream generator format; not committed to Git.",
+      "license": "GPL-3.0-or-later (source HalfInputs.hlsl and upstream port)",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": true,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Can be generated from the tracked HLSL source; requires an official DXC compiler. Optional runtime path (half-input feature), not required for the Stock path.",
+      "redistribution_conditions": "Authorized as a derivative of GPL-3.0-or-later source with source available, but unnecessary to distribute because it is a compiled artifact; prepare locally.",
+      "evidence": [
+        "external-sha256.json pins the file hash; source src/MfgPort/HalfInputs.hlsl tracked in public repository",
+        "NOTICE.md attribution to upstream dlssg-to-xefg",
+        "https://github.com/FakeMichau/dlssg-to-xefg (consulted 2026-12-16)"
+      ],
+      "decision": "Category C: generate locally from tracked HLSL for builds; do not include the generated header in the public package.",
+      "category": "C"
+    },
+    {
+      "id": "xefgflowup-header",
+      "name": "src/MfgPort/XeFGFlowUp.h",
+      "function": "Compiled DXIL shader table for XeFGFlowUp.hlsl; embedded in the provider DLL for the optional flow-upsample path.",
+      "origin": "Ported from upstream dlssg-to-xefg (GPL-3.0-or-later); generated from tracked src/MfgPort/XeFGFlowUp.hlsl.",
+      "version": "pinned external input for RC11",
+      "sha256": "a9ac396c6d4aa6530a3bc23ddbc22919a8623814d4751d65fac0e0fd7ade4d72",
+      "files": [
+        "src/MfgPort/XeFGFlowUp.h"
+      ],
+      "generation": "Compile src/MfgPort/XeFGFlowUp.hlsl to DXIL with DXC and emit the C++ table; generated artifact is excluded from Git.",
+      "license": "GPL-3.0-or-later (source XeFGFlowUp.hlsl)",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": true,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Generate from tracked HLSL with official DXC; optional feature path, not required for Stock.",
+      "redistribution_conditions": "Authorized under GPL-3.0-or-later if source is provided; omit the generated header and prepare locally.",
+      "evidence": [
+        "external-sha256.json pins the file hash; source src/MfgPort/XeFGFlowUp.hlsl tracked",
+        "NOTICE.md attribution to upstream dlssg-to-xefg"
+      ],
+      "decision": "Category C: local generation from source; exclude from public package.",
+      "category": "C"
+    },
+    {
+      "id": "xefgsplatpadded-header",
+      "name": "src/MfgPort/XeFGSplatPadded.h",
+      "function": "Compiled DXIL shader table for the edge-padded splat variant; embedded in the DLL for half-res/smaller-MV features.",
+      "origin": "Ported from upstream dlssg-to-xefg (GPL-3.0-or-later); generated from tracked src/MfgPort/XeFGSplatPadded.hlsl.",
+      "version": "pinned external input for RC11",
+      "sha256": "74a52e48e521bd63463ddfd21c59b5388f987a29bf2b9881fcfd9ff09d30259a",
+      "files": [
+        "src/MfgPort/XeFGSplatPadded.h"
+      ],
+      "generation": "Compile src/MfgPort/XeFGSplatPadded.hlsl to DXIL with DXC and emit the C++ table; generated artifact is excluded from Git.",
+      "license": "GPL-3.0-or-later (source XeFGSplatPadded.hlsl)",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": true,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Generate from tracked HLSL with official DXC; optional padded-splat path, not required for Stock.",
+      "redistribution_conditions": "Authorized under GPL-3.0-or-later if source is provided; omit the generated header and prepare locally.",
+      "evidence": [
+        "external-sha256.json pins the file hash; source src/MfgPort/XeFGSplatPadded.hlsl tracked",
+        "NOTICE.md attribution to upstream dlssg-to-xefg"
+      ],
+      "decision": "Category C: local generation from source; exclude from public package.",
+      "category": "C"
+    },
+    {
+      "id": "glslang-windows-exe",
+      "name": "third_party/glslang/glslang.exe",
+      "function": "Windows x64 glslang 16.6.0 compiler used only by BuildXeFgCoopMat.ps1 to compile cooperative-matrix SPIR-V during Windows builds.",
+      "origin": "KhronosGroup/glslang release 16.6.0 asset glslang-16.6.0-windows-x86_64-release.zip (pinned in third_party/glslang/README.md); not required at runtime.",
+      "version": "16.6.0 Windows x86-64",
+      "sha256": "9643709c02c83e26773f96b6a87f197ab2e84f78be0879ad8fb3619418b5d9ad",
+      "files": [
+        "third_party/glslang/glslang.exe"
+      ],
+      "generation": "Obtain from the official Khronos release or replace with the distribution's glslangValidator; the existing Python generator tools/GenerateXeFgCoopMat.py already accepts --glslang and works with Linux glslangValidator (native package 1:1.4.363.0-1.1 installed in the reference environment).",
+      "license": "Apache-2.0/BSD-style glslang notices; see third_party/glslang/LICENSE.txt",
+      "notices": [
+        "third_party/glslang/LICENSE.txt",
+        "third_party/glslang/README.md",
+        "third_party/glslang/SHA256.txt"
+      ],
+      "build_required": true,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Use the official Linux glslangValidator package or upstream release for local shader preparation; the Windows executable is not needed on Linux.",
+      "redistribution_conditions": "Build-only tool; do not include in a runtime distribution. Obtain from official sources and respect its notices if redistributed separately.",
+      "evidence": [
+        "third_party/glslang/README.md pins source/asset SHA-256",
+        "external-sha256.json pins executable hash; Linux glslangValidator available as system package 1:1.4.363.0-1.1"
+      ],
+      "decision": "Category D: exclude from public distribution and replace by the official Linux/upstream compiler for local preparation.",
+      "category": "D"
+    },
+    {
+      "id": "mfg-dxil-programs",
+      "name": "Pinned DXIL program set (54 programs + programs.tsv)",
+      "function": "Ported XeFG model programs loaded from xefg_mfg_programs next to the provider DLL at runtime; required for model 16 Stock/Hybrid7 paths.",
+      "origin": "Extracted from official MFG-Unlocker v1.7.3 MFGUnlocker.dll (RCDATA resources; manifest SHA-256 d74bd783... same pinned set as MFG-Unlocker v1.7.0 used by GenerateXeFgPrograms.ps1). 46+ programs are Intel XeSS SDK derivatives per MFG-Unlocker NOTICE; the rest are MFG-Unlocker translations/own programs.",
+      "version": "MFG-Unlocker v1.7.3 pinned program manifest d74bd783d29280ed372653701ce9b0395362e381faace1213206e0bdd9bfc9e5",
+      "sha256": "a6f1cc3ab2475a4b3205e71a5a94ee042e711b2305eddb79a427094f3ab5a606 (aggregate of 54 files; manifest hash d74bd783...)",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/programs.tsv",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/*.dxil"
+      ],
+      "generation": "Local extraction with tools/prepare_local_deps.py from the user-supplied official MFG-Unlocker v1.7.3 ZIP/DLL after pinned SHA-256 checks; all 54 outputs verified against the manifest rows.",
+      "license": "MFG-Unlocker MIT for its own translations; Intel-derived program data is Intel's work and remains subject to Intel's XeSS SDK license, not covered by MFG-Unlocker's MIT license.",
+      "notices": [
+        "third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt",
+        "third_party/xefg_mfg_programs/vulkan/LICENSE"
+      ],
+      "build_required": false,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": true,
+      "substitution": "Can be prepared locally from the official MFG-Unlocker release without access to any private repository; cannot be replaced by Intel's unmodified SDK binaries because the port expects these pinned program hashes.",
+      "redistribution_conditions": "Category E: do not redistribute. Intel's license allows only unmodified binary redistribution with notice and prohibits modification/reverse engineering; MFG-Unlocker's NOTICE explicitly excludes this program data from MIT. Obtain locally by the user from the official MFG-Unlocker release and accept responsibility for applicable terms.",
+      "evidence": [
+        "tools/prepare_local_deps.py lab extraction from MFGUnlocker-v1.7.3.zip (sha256 004a2274...) produced all 54 DXIL matching pinned manifest d74bd783...",
+        "https://github.com/dashdogy/MFG-Unlocker/blob/main/NOTICE.md (consulted 2026-12-16)",
+        "https://raw.githubusercontent.com/intel/xess/main/LICENSE.txt (consulted 2026-12-16)"
+      ],
+      "decision": "Exclude from public payload (category E); the installer can prepare locally only from a user-supplied official MFG-Unlocker file.",
+      "category": "E"
+    },
+    {
+      "id": "mfg-vulkan-programs",
+      "name": "Pinned Vulkan model set (83 SPIR-V programs + programs.tsv)",
+      "function": "Vulkan model programs in xefg_mfg_programs/vulkan used by the built-in D3D12-on-Vulkan layer and Vulkan/Proton paths.",
+      "origin": "Extracted from official MFG-Unlocker v1.7.3 MFGUnlocker.dll resources; same 83 IDs and per-file SHA-256 as the tracked public programs.tsv (MFG-Unlocker builds 1.7.1/1.7.3). 57 are translations of Intel XeSS SDK programs; the rest are MFG-Unlocker own programs.",
+      "version": "pinned public programs.tsv sha256 b2e2822b3281c31fc1f71e048e29ce283fc4e83e7f1b65651489ab1d9da5b37e",
+      "sha256": "b208990d9490e4cef3a07c503d47cc04bcbfeb1bdddb8dd1287a2278b4645b09 (aggregate of 83 SPV files)",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/programs.tsv",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/7400.spv ... 7482.spv"
+      ],
+      "generation": "Local extraction with tools/prepare_local_deps.py from official MFG-Unlocker v1.7.3 ZIP/DLL; every SPIR-V matches the tracked programs.tsv and external-sha256.json pins.",
+      "license": "Mixed: Intel-derived translations are Intel's work under Intel XeSS terms; MFG-Unlocker own programs are MIT.",
+      "notices": [
+        "third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt",
+        "third_party/xefg_mfg_programs/vulkan/LICENSE",
+        "third_party/xefg_mfg_programs/vulkan/SOURCE.txt"
+      ],
+      "build_required": false,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": true,
+      "substitution": "Can be prepared locally from official MFG-Unlocker release with hash verification; no private repository needed.",
+      "redistribution_conditions": "Category E: do not redistribute while Intel-derived translations remain; Intel license permits only unmodified binary redistribution and prohibits modification/reverse engineering, and MFG-Unlocker's NOTICE excludes Intel-derived program data from MIT. 26/27 own programs cannot be cleanly separated from the runtime manifest requirement.",
+      "evidence": [
+        "Lab extraction from MFGUnlocker-v1.7.3.zip matched all 83 hashes and 86 external SPIR-V entries incl. input-copy",
+        "https://raw.githubusercontent.com/intel/xess/main/LICENSE.txt and MFG-Unlocker NOTICE.md (consulted 2026-12-16)"
+      ],
+      "decision": "Exclude from public payload (category E); local extraction only from user-supplied official MFG-Unlocker release.",
+      "category": "E"
+    },
+    {
+      "id": "mfg-input-copy-spirv",
+      "name": "Input-copy SPIR-V shaders (input_copy_0..2.spv)",
+      "function": "Depth/motion-vector resampling shaders output by ExtractXeFgVulkanPrograms.py; the same modules are compiled into the provider DLL through src/vulkan/VulkanInputCopy.h.",
+      "origin": "MFG-Unlocker's own xess/vulkan/vk_input_copy.comp (MIT, Copyright (c) 2026 Michael Robles), compiled by its generator; hashes pinned by src/vulkan/VulkanInputCopy.h.",
+      "version": "pinned by src/vulkan/VulkanInputCopy.h for RC11",
+      "sha256": "179a2cce375c7361d308882ac1d7d8838fab9cadcaff26834c2c2dbf5a8793dd (aggregate of 3 modules: f6f48f06..., 112a67e0..., 2e34c018...)",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/input_copy_0.spv",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/input_copy_1.spv",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/input_copy_2.spv"
+      ],
+      "generation": "Recovered byte-exactly from the tracked src/vulkan/VulkanInputCopy.h arrays by tools/prepare_local_deps.py; not required for the embedded runtime path but produced for RC11 layout parity.",
+      "license": "MIT (MFG-Unlocker own shader)",
+      "notices": [
+        "NOTICE.md",
+        "src/vulkan/LICENSE-MFG-Unlocker.txt"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Already embedded in src/vulkan/VulkanInputCopy.h; local preparation recovers the standalone files.",
+      "redistribution_conditions": "Authorized under MIT with copyright/notice preserved; not needed in the source-only public package because the header and notice are already tracked.",
+      "evidence": [
+        "src/vulkan/VulkanInputCopy.h pins the three SHA-256 values; external-sha256.json lists them",
+        "https://github.com/dashdogy/MFG-Unlocker (MIT, consulted 2026-12-16)"
+      ],
+      "decision": "Category A metadata/shader; generated locally as needed, omitted from public payload to keep it minimal.",
+      "category": "A"
+    },
+    {
+      "id": "mfg-cuda-fatbin",
+      "name": "xefg_cuda_layers.fatbin (tensor-core kernels)",
+      "function": "CUDA fatbin for the NVIDIA tensor-core route (NvAPI D3D12); not used on AMD RDNA 2 and not required for the RX 6950 XT profile.",
+      "origin": "Extracted from MFG-Unlocker v1.7.3 RCDATA 7300 (built from tracked MIT source src/MfgPort/Cuda/xefg_cuda_layers.cu with CUDA 13.2) or rebuilt locally with GenerateXeFgCuda.ps1 / nvcc.",
+      "version": "pinned fatbin sha256 2ffae52e7878ae7e374ff953b864204f079c3199dc904b2ce7ecf8b37ee130f7",
+      "sha256": "2ffae52e7878ae7e374ff953b864204f079c3199dc904b2ce7ecf8b37ee130f7",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/xefg_cuda_layers.fatbin"
+      ],
+      "generation": "Local extraction from official MFG-Unlocker v1.7.3 by tools/prepare_local_deps.py, or rebuild from MIT CUDA source with a user-obtained CUDA Toolkit; not compiled in this audit.",
+      "license": "MIT for the CUDA kernel source; NVIDIA CUDA Toolkit terms may apply to compilation tools; no CUDA runtime is shipped.",
+      "notices": [
+        "NOTICE.md"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Not needed for RDNA 2 HYBRID7/Stock; optional extraction/rebuild only if the NVIDIA route is desired.",
+      "redistribution_conditions": "Not distributed in the RDNA 2 public package because it is unnecessary for RDNA 2 and avoids NVIDIA toolchain/output questions. Local preparation from user-supplied MFG-Unlocker is supported.",
+      "evidence": [
+        "src/MfgPort/Cuda/xefg_cuda_layers.cu tracked MIT source; NOTICE.md explains extraction/rebuild",
+        "Lab extraction from MFGUnlocker-v1.7.3.zip produced pinned hash 2ffae52e..."
+      ],
+      "decision": "Category C: local preparation only; excluded from the reduced RDNA 2 public package.",
+      "category": "C"
+    },
+    {
+      "id": "wmma-dxbc",
+      "name": "D3D12 WMMA/DOT4 layer shaders (wmma base, dot4_split, wave64)",
+      "function": "17 program overrides per variant (base Wave32, dot4_split, wave64) required by the RDNA 2 Hybrid7 and model 16 WMMA/dot4 routes.",
+      "origin": "Compiled from tracked MIT source src/MfgPort/Wmma/xefg_wmma_layers.hlsl with tools/GenerateXeFgWmma.ps1 (DXC cs_6_6 -O3) through the Windows build workflow; 102 tracked-in-package files including alias names and manifests.",
+      "version": "RC11 reference build 7388b8e97502; three manifest hashes pinned in components metadata",
+      "sha256": "286d28501abdc227943308618d1732b7020877532a5175de59385b2a8cc42a9d (aggregate of 102 files; manifests 43e6338f..., 7a65f62b..., 5c451807...)",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/*.dxbc",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/wmma_layers.tsv",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/dot4_split/",
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/wave64/"
+      ],
+      "generation": "Compile xefg_wmma_layers.hlsl with DXC cs_6_6 for base/dot4_split/wave64 definitions and generate wmma_layers.tsv manifests; deterministic given the compiler version.",
+      "license": "MIT (SPDX MIT in xefg_wmma_layers.hlsl and GenerateXeFgWmma.ps1); direct port of MFG-Unlocker MIT CUDA kernels",
+      "notices": [
+        "NOTICE.md",
+        "src/vulkan/LICENSE-MFG-Unlocker.txt"
+      ],
+      "build_required": false,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": true,
+      "substitution": "Can be regenerated locally from tracked HLSL with official DXC; no proprietary inputs.",
+      "redistribution_conditions": "Authorized under MIT with copyright/notice preserved, subject to reproducing the DXC-generated outputs from public source. Until a clean local rebuild is verified, classify as local preparation C rather than shipping reference-workspace binaries.",
+      "evidence": [
+        "tools/CheckXeFgWmma.py verifies 17 overrides and hashes in each variant; source SPDX MIT",
+        "DXC tool was not available in the reference Linux station; rebuild remains not verified here"
+      ],
+      "decision": "Category C: generate locally from public source (or include in a future payload after clean rebuild verification); not in the source-only public package.",
+      "category": "C"
+    },
+    {
+      "id": "vulkan-coopmat",
+      "name": "Vulkan cooperative-matrix shaders (coopmat kernels and aliases)",
+      "function": "16 unique kernels and 17 aliases per variant for VK_KHR_cooperative_matrix RDNA 3/4/Intel routes; not used by RX 6950 XT Hybrid7 but part of the RC11 full payload.",
+      "origin": "Compiled from tracked MIT source src/vulkan/shaders/xefg_coopmat_layers.comp with tools/GenerateXeFgCoopMat.py and glslangValidator 16.6.0/1.4.363; 412 files in the reference package.",
+      "version": "RC11 reference build 7388b8e97502",
+      "sha256": "36acd419577b91ae1d3bc4ba5470abfa69f23e7f560d3d817eaa0218c70a9a94 (aggregate of 412 files)",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/coopmat/"
+      ],
+      "generation": "Run python tools/GenerateXeFgCoopMat.py --output DIR --glslang $(command -v glslangValidator) with optional spirv-opt; Linux glslangValidator is already available as an official distribution package.",
+      "license": "MIT (SPDX MIT source)",
+      "notices": [
+        "NOTICE.md"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Generate locally with Linux glslangValidator; no proprietary input.",
+      "redistribution_conditions": "Authorized under MIT with notice; kept as local preparation to minimize public binary artifacts and because RDNA 2 does not use cooperative matrices.",
+      "evidence": [
+        "tools/GenerateXeFgCoopMat.py and CheckXeFgCoopMat.py tracked; tools/CheckXeFgCoopMat.py verified reference package",
+        "SPDX MIT in xefg_coopmat_layers.comp"
+      ],
+      "decision": "Category C: local generation; excluded from the reduced RDNA 2 public package.",
+      "category": "C"
+    },
+    {
+      "id": "vulkan-flowup-spv",
+      "name": "vulkan/XeFGFlowUp.spv",
+      "function": "SPIR-V flow-upsample shader used by the Vulkan route; compiled from tracked src/MfgPort/XeFGFlowUp.hlsl.",
+      "origin": "Built during the Windows workflow with dxc.exe -spirv -T cs_6_2 from src/MfgPort/XeFGFlowUp.hlsl (GPL-3.0-or-later source).",
+      "version": "RC11 reference build 7388b8e97502",
+      "sha256": "9b7746730ece6f54631b0926dc6c270181416ca05f819b713e7ac4299d1e4fb8",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/XeFGFlowUp.spv"
+      ],
+      "generation": "Compile XeFGFlowUp.hlsl with official DXC: dxc -spirv -T cs_6_2 -E main -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-use-dx-layout -Fo XeFGFlowUp.spv; requires DXC with SPIR-V support.",
+      "license": "GPL-3.0-or-later (source XeFGFlowUp.hlsl)",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Generate locally from tracked HLSL; optional Vulkan path, not required for Stock.",
+      "redistribution_conditions": "Could be redistributed under GPL-3.0-or-later with source, but no clean rebuild was verified in this audit; prepare locally.",
+      "evidence": [
+        "docs/ci-disabled/build.yml records the exact DXC invocation inherited in private docs; source tracked GPL-3.0-or-later",
+        "DXC not installed on the Linux station; no clean rebuild verified"
+      ],
+      "decision": "Category C: local generation from source; excluded from public package.",
+      "category": "C"
+    },
+    {
+      "id": "splat-replacements",
+      "name": "Motion-aware splat replacement shaders (replacements/*.dxil and *.spv)",
+      "function": "Optional motion-aware splat shader replacements (DXIL for D3D12 and SPIR-V for Vulkan, including padded/inverted variants).",
+      "origin": "Compiled from tracked src/MfgPort/splat_motion_aware.hlsl and src/vulkan/shaders/xefg_splat_motion_aware.comp (MIT plus GPL-3.0-or-later padded variant from upstream dlssg-to-xefg).",
+      "version": "RC11 reference build 7388b8e97502",
+      "sha256": "4f390337abd31dfba8b31ff567e7141da4a43d8c17cc72aee105b42d1e0a8483 (aggregate of 6 files)",
+      "files": [
+        "custom/XeMFG XMX/dlssg/xefg_mfg_programs/replacements/"
+      ],
+      "generation": "Compile HLSL variants with DXC cs_6_6 (SPLAT_INVERTED_DEPTH/SPLAT_PADDED) and compile GLSL with glslangValidator; build scripts in tools/docs/ci-disabled document flags.",
+      "license": "MIT for splat_motion_aware.hlsl/.comp; GPL-3.0-or-later for the SPLAT_PADDED variant adapted from upstream dlssg-to-xefg",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": true,
+      "substitution": "Generate locally from tracked shader sources with official DXC/glslang.",
+      "redistribution_conditions": "Authorized under compatible MIT/GPL terms if built from source; no clean rebuild verified here, so keep as local preparation.",
+      "evidence": [
+        "Sources tracked with SPDX headers and NOTICE.md attribution; reference package aggregates 6 files",
+        "tools and build documentation describe generation flags"
+      ],
+      "decision": "Category C: local preparation; excluded from the reduced RDNA 2 public package.",
+      "category": "C"
+    },
+    {
+      "id": "vulkan-model-metadata",
+      "name": "Vulkan programs.tsv, SOURCE.txt and XEFG-PROGRAMS-NOTICE.txt",
+      "function": "Public manifest of 83 Vulkan program IDs/hashes/origins, provenance note and Intel-derived program-data notice.",
+      "origin": "Tracked in public repository under third_party/xefg_mfg_programs/vulkan/ and copied into package payloads.",
+      "version": "MFG-Unlocker 1.7.1/1.7.3 pinned metadata, sha256 b2e2822b3281c31fc1f71e048e29ce283fc4e83e7f1b65651489ab1d9da5b37e for programs.tsv",
+      "sha256": "b2e2822b3281c31fc1f71e048e29ce283fc4e83e7f1b65651489ab1d9da5b37e (programs.tsv)",
+      "files": [
+        "third_party/xefg_mfg_programs/vulkan/programs.tsv",
+        "third_party/xefg_mfg_programs/vulkan/SOURCE.txt",
+        "third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt"
+      ],
+      "generation": "Maintained as text metadata in Git; no binary generation.",
+      "license": "Project metadata plus MFG-Unlocker notice/license attribution",
+      "notices": [
+        "third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt"
+      ],
+      "build_required": false,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": false,
+      "substitution": "Programs.tsv is required at runtime to validate the 83 SPIR-V files; hashes cannot be changed without changing runtime expectations.",
+      "redistribution_conditions": "Public metadata/notices already tracked under GPL-compatible repository terms; does not grant rights to the SPIR-V binaries themselves.",
+      "evidence": [
+        "Tracked files in public repository; hashes verified against reference package and local extraction"
+      ],
+      "decision": "Include in public source package as metadata and required notice.",
+      "category": "A"
+    },
+    {
+      "id": "runtime-licenses-notices",
+      "name": "Project and third-party license/notice files",
+      "function": "GPL-3.0 LICENSE, NOTICE.md, MFG-Unlocker MIT license, MinHook BSD-2 license, glslang notices and program-data notice.",
+      "origin": "Tracked public repository files and copied next to installed binaries when a payload is assembled.",
+      "version": "RC11 public source edition / distribution branch",
+      "sha256": "LICENSE 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986 (project LICENSE); NOTICE.md hash updated in distribution branch",
+      "files": [
+        "LICENSE",
+        "NOTICE.md",
+        "src/vulkan/LICENSE-MFG-Unlocker.txt",
+        "third_party/minhook/LICENSE.txt",
+        "third_party/glslang/LICENSE.txt",
+        "third_party/xefg_mfg_programs/vulkan/LICENSE"
+      ],
+      "generation": "Maintained text; no generation.",
+      "license": "GPL-3.0, MIT, BSD-2-Clause and Apache/BSD notices as identified in NOTICE.md",
+      "notices": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Must be preserved verbatim in redistributions.",
+      "redistribution_conditions": "Include all applicable notices in any source or binary distribution; never remove existing copyright/license text.",
+      "evidence": [
+        "Public repository license files verified by tools/check_source_tree.py required-license check"
+      ],
+      "decision": "Include verbatim in public source package and generated payloads.",
+      "category": "A"
+    },
+    {
+      "id": "external-optiscaler",
+      "name": "OptiScaler host installation",
+      "function": "GPL-3.0 game-side plugin host providing OptiScaler.ini, custom provider loading, plugin SDK and Vulkan/D3D12 hooks.",
+      "origin": "Official OptiScaler releases (github.com/optiscaler/OptiScaler) or nightly builds; reference environment used OptiScaler v10.0.0-pre1 20261212/20261215 checks.",
+      "version": "User-provided; reference v10.0.0-pre1 (consulted 2026-12-16; latest GitHub release at audit date v0.9.5)",
+      "sha256": "not redistributed; validated dynamically in the selected OptiScaler root",
+      "files": [
+        "OptiScaler.ini",
+        "OptiScaler/",
+        "custom/",
+        "plugins/"
+      ],
+      "generation": "Obtained by the user from the official OptiScaler project.",
+      "license": "GPL-3.0",
+      "notices": [
+        "OptiScaler LICENSE in the user's installation"
+      ],
+      "build_required": false,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": false,
+      "substitution": "Required host; no alternative integrated launcher is provided by this project.",
+      "redistribution_conditions": "Not redistributed by this project; user installs it from official sources. Installer only reads OptiScaler.ini and writes inside custom/XeMFG XMX/dlssg and plugins/dlssg_to_xefg_loader.asi after explicit target selection.",
+      "evidence": [
+        "https://github.com/optiscaler/OptiScaler (GPL-3.0, consulted 2026-12-16)",
+        "README.upstream.md and README-VI.md compatibility notes in public/private docs"
+      ],
+      "decision": "Category B: external user dependency; require explicit --optiscaler-dir and preserve host files.",
+      "category": "B"
+    },
+    {
+      "id": "external-libxess-fg",
+      "name": "Intel XeSS Frame Generation runtime libxess_fg.dll",
+      "function": "XeFG runtime library proxied/patched in-process by the provider DLL; must be placed in the OptiScaler root (or OptiScaler/ folder) by the user.",
+      "origin": "Intel XeSS SDK/runtime shipped with OptiScaler or games; reference compatible build 1.3.1.78 sha256 ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27 and 1.3.4 family supported by CheckXeFgBuild.py.",
+      "version": "XeFG 1.3.1 or 1.3.4 (user-provided)",
+      "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27 (reference OptiScaler 1.3.1.78 build only)",
+      "files": [
+        "libxess_fg.dll",
+        "OptiScaler/libxess_fg.dll"
+      ],
+      "generation": "User obtains the unmodified Intel binary from an official OptiScaler release or game installation together with Intel's license notice (Licenses/XeSS_LICENSE.txt).",
+      "license": "Intel Simplified Software License (Version October 2022); binary only, unmodified redistribution permitted with copyright/terms; no reverse engineering/decompilation/disassembly or modification.",
+      "notices": [
+        "Licenses/XeSS_LICENSE.txt in OptiScaler package"
+      ],
+      "build_required": false,
+      "runtime_required": true,
+      "rdna2_required": true,
+      "local_generation": false,
+      "substitution": "No; the port targets known XeFG builds and patches the loaded runtime. Installer validates PE32+ x64 and compatible 1.3.1/1.3.4 version strings and never redistributes the DLL.",
+      "redistribution_conditions": "Category B: not redistributed here. User must obtain the unmodified runtime from an authorized source; installer refuses missing/incompatible files before any write.",
+      "evidence": [
+        "https://raw.githubusercontent.com/intel/xess/main/LICENSE.txt (consulted 2026-12-16)",
+        "OptiScaler pre1 package includes OptiScaler/libxess_fg.dll and Licenses/XeSS_LICENSE.txt (read-only audit of user-provided release)",
+        "tools/CheckXeFgBuild.py documents compatible 1.3.1/1.3.4 builds"
+      ],
+      "decision": "Category B: external user dependency; validate locally, never distribute.",
+      "category": "B"
+    },
+    {
+      "id": "external-mfg-unlocker",
+      "name": "MFG-Unlocker v1.7.3 official release archive/DLL",
+      "function": "Official upstream release used locally as the source of the pinned program set (54 DXIL, 83 SPIR-V, tensor-core fatbin) and reference for MIT notices.",
+      "origin": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3: MFGUnlocker-v1.7.3.zip sha256 004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222; MFGUnlocker.dll sha256 ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c; SHA256SUMS.txt verified.",
+      "version": "v1.7.3",
+      "sha256": "004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222 (ZIP); ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c (DLL)",
+      "files": [
+        "MFGUnlocker-v1.7.3.zip",
+        "MFGUnlocker.dll"
+      ],
+      "generation": "Downloaded by the user from the official GitHub release; installer/prepare tool reads it strictly locally and verifies pinned hashes.",
+      "license": "MIT for MFG-Unlocker code; Intel XeSS program data embedded in the DLL is excluded from MIT and remains subject to Intel terms per MFG-Unlocker NOTICE.md.",
+      "notices": [
+        "NOTICE.md from MFG-Unlocker",
+        "XEFG-PROGRAMS-NOTICE.txt"
+      ],
+      "build_required": false,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Used only as local preparation input for category E program data; tools/prepare_local_deps.py verifies manifest and per-file hashes. It is not required at runtime after preparation.",
+      "redistribution_conditions": "Category B: never redistributed here. The user obtains it from the official release and is responsible for applicable terms; the installer does not accept licenses automatically.",
+      "evidence": [
+        "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3 (ZIP + SHA256SUMS, consulted 2026-12-16)",
+        "https://github.com/dashdogy/MFG-Unlocker/blob/main/NOTICE.md and BUILD.md (consulted 2026-12-16)",
+        "Lab extraction verified all 54 DXIL rows, 83 SPIR-V files, 3 input-copy modules and fatbin hashes"
+      ],
+      "decision": "Category B: optional local preparation input; never distribute.",
+      "category": "B"
+    },
+    {
+      "id": "build-toolchain-windows",
+      "name": "Windows MSVC CRT/Windows SDK and xwin toolchain for cross-build",
+      "function": "Build-only toolchain required by tools/cross-build-rdna2.sh (clang-cl, lld-link, llvm-ml plus MSVC CRT/Windows SDK tree and Vulkan-Headers v1.4.363) or Visual Studio/MSBuild for Windows builds.",
+      "origin": "Microsoft Visual Studio Build Tools/Windows SDK (official licensed sources; xwin 0.10.0 is a user-installed helper that downloads those packages) and Khronos Vulkan-Headers v1.4.363 (Apache-2.0).",
+      "version": "clang-cl/lld-link/llvm-ml 23.1.7 present on Linux reference; xwin 0.10.0 and MSVC CRT/SDK tree were absent in this audit; Vulkan-Headers 1.4.363 expected",
+      "sha256": "not redistributed; user obtains official toolchain under its own licenses",
+      "files": [],
+      "generation": "User installs official toolchain and obtains MSVC CRT/Windows SDK under Microsoft terms; do not auto-accept licenses.",
+      "license": "Microsoft toolchain licenses and Apache-2.0/LLVM licenses for open components",
+      "notices": [
+        "Microsoft license terms, Khronos Vulkan-Headers license"
+      ],
+      "build_required": true,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "This audit did not install or accept the MSVC SDK license; cross-build verification remains pending.",
+      "redistribution_conditions": "Category D: build-only; exclude from distribution. Do not bundle Microsoft CRT/SDK files or rely on unverified mirrors.",
+      "evidence": [
+        "tools/cross-build-rdna2.sh checks XEFG_MSVC_DIR and Vulkan-Headers; this station lacks the MSVC tree and xwin",
+        "docs/rdna2/BUILD.md documents the official requirement and prior unverified status"
+      ],
+      "decision": "Category D: exclude from distribution; cross-build NÃO VERIFICADO in this audit.",
+      "category": "D"
+    },
+    {
+      "id": "build-toolchain-shader",
+      "name": "Shader/build tools (DXC official releases, Vulkan-Headers, glslangValidator)",
+      "function": "Build-time compilers for generating DXIL/DXBC/SPIR-V shaders from tracked sources; not used at runtime.",
+      "origin": "Microsoft DirectXShaderCompiler GitHub releases (DXC), Khronos glslang official releases or Linux distribution package glslangValidator 1:1.4.363.0-1.1, Vulkan-Headers v1.4.363.",
+      "version": "DXC not installed locally; Linux glslangValidator 1:1.4.363.0-1.1 present; helper scripts accept --glslang",
+      "sha256": "not redistributed",
+      "files": [],
+      "generation": "Obtain official tools; tools/GenerateXeFgCoopMat.py --glslang supports Linux glslangValidator. Do not auto-accept external licenses.",
+      "license": "Apache-2.0/LLVM/BSD-style notices of respective tools",
+      "notices": [
+        "Tool license texts from official distributions"
+      ],
+      "build_required": true,
+      "runtime_required": false,
+      "rdna2_required": false,
+      "local_generation": false,
+      "substitution": "Use official Linux packages where available; no Windows executable is required for Linux-only local preparation of SPIR-V.",
+      "redistribution_conditions": "Category D: build-only; exclude from runtime distribution. If a generated shader is distributed later, keep its complete source and license notices.",
+      "evidence": [
+        "tools/GenerateXeFgCoopMat.py accepts --glslang; glslangValidator present in system packages",
+        "third_party/glslang/README.md pins official upstream asset"
+      ],
+      "decision": "Category D: exclude tools from runtime distribution; document official sources for local preparation.",
+      "category": "D"
+    }
+  ],
+  "runtime_rules": [
+    {
+      "match": "^custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better\\.dll$",
+      "component": "provider-dll",
+      "role": "provider_dll",
+      "category": "A"
+    },
+    {
+      "match": "^plugins/dlssg_to_xefg_loader\\.asi$",
+      "component": "loader-asi",
+      "role": "loader_asi",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/LICENSE$",
+      "component": "runtime-licenses-notices",
+      "role": "license",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/LICENSE-MFG-Unlocker\\.txt$",
+      "component": "runtime-licenses-notices",
+      "role": "license",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/LICENSE-MinHook\\.txt$",
+      "component": "runtime-licenses-notices",
+      "role": "license",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/NOTICE\\.md$",
+      "component": "runtime-licenses-notices",
+      "role": "notice",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id\\.txt$",
+      "component": "provider-dll",
+      "role": "build_id",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/LICENSE$",
+      "component": "runtime-licenses-notices",
+      "role": "license",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/programs\\.tsv$",
+      "component": "mfg-dxil-programs",
+      "role": "program_manifest",
+      "category": "E"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/[0-9]+\\.dxil$",
+      "component": "mfg-dxil-programs",
+      "role": "program",
+      "category": "E"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/xefg_cuda_layers\\.fatbin$",
+      "component": "mfg-cuda-fatbin",
+      "role": "program",
+      "category": "C"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/programs\\.tsv$",
+      "component": "vulkan-model-metadata",
+      "role": "vulkan_manifest",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/SOURCE\\.txt$",
+      "component": "vulkan-model-metadata",
+      "role": "notice",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/LICENSE$",
+      "component": "runtime-licenses-notices",
+      "role": "license",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE\\.txt$",
+      "component": "vulkan-model-metadata",
+      "role": "notice",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/(74[0-9]{2})\\.spv$",
+      "component": "mfg-vulkan-programs",
+      "role": "program",
+      "category": "E"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/input_copy_[0-2]\\.spv$",
+      "component": "mfg-input-copy-spirv",
+      "role": "program",
+      "category": "A"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/XeFGFlowUp\\.spv$",
+      "component": "vulkan-flowup-spv",
+      "role": "program",
+      "category": "C"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/coopmat/.+\\.spv$",
+      "component": "vulkan-coopmat",
+      "role": "program",
+      "category": "C"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/coopmat/.+\\.tsv$",
+      "component": "vulkan-coopmat",
+      "role": "coopmat_manifest",
+      "category": "C"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/.+\\.dxbc$",
+      "component": "wmma-dxbc",
+      "role": "program",
+      "category": "C"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/.+\\.tsv$",
+      "component": "wmma-dxbc",
+      "role": "wmma_manifest",
+      "category": "C"
+    },
+    {
+      "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/replacements/.+\\.(dxil|spv)$",
+      "component": "splat-replacements",
+      "role": "program",
+      "category": "C"
+    }
+  ],
+  "external_requirements": [
+    {
+      "id": "libxess_fg",
+      "filename": "libxess_fg.dll",
+      "category": "B",
+      "required": true,
+      "versions": [
+        "1.3.1",
+        "1.3.4"
+      ],
+      "description": "Intel XeSS runtime from official OptiScaler/game installation; verified locally, never redistributed."
+    },
+    {
+      "id": "optiscaler",
+      "filename": "OptiScaler.ini",
+      "category": "B",
+      "required": true,
+      "description": "OptiScaler host installation selected by the user."
+    },
+    {
+      "id": "mfg_unlocker",
+      "filename": "MFGUnlocker-v1.7.3.zip",
+      "category": "B",
+      "required": false,
+      "description": "Optional user-supplied official MFG-Unlocker v1.7.3 release used to prepare category E program data locally."
+    }
+  ],
+  "local_preparation_sources": {
+    "mfg_unlocker_v1_7_3": {
+      "zip_sha256": "004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222",
+      "dll_sha256": "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c",
+      "manifest_sha256": "d74bd783d29280ed372653701ce9b0395362e381faace1213206e0bdd9bfc9e5",
+      "fatbin_sha256": "2ffae52e7878ae7e374ff953b864204f079c3199dc904b2ce7ecf8b37ee130f7",
+      "tool": "tools/prepare_local_deps.py"
+    },
+    "generated_headers": {
+      "HalfInputs.h": "ea537cbc0694dbf7d6ab84d3f06dd28f22a72ebb9f4dee648afe18fa8add650a",
+      "XeFGFlowUp.h": "a9ac396c6d4aa6530a3bc23ddbc22919a8623814d4751d65fac0e0fd7ade4d72",
+      "XeFGSplatPadded.h": "74a52e48e521bd63463ddfd21c59b5388f987a29bf2b9881fcfd9ff09d30259a",
+      "RuntimeLayout.generated.h": "c8fc3211b5ec57a2a1eda47001f5ff305b540d808c79cc73753a298516cee284"
+    }
+  },
+  "proposed_public_package_tree": [
+    "XeFG-RDNA2-Linux-0.1.0-rdna2/",
+    "  README.md",
+    "  LICENSE",
+    "  NOTICE.md",
+    "  AGENTS.md",
+    "  install.sh",
+    "  tools/",
+    "  packaging/components.json",
+    "  packaging/manifest.schema.json",
+    "  packaging/README.md",
+    "  docs/rdna2/DISTRIBUTION.md",
+    "  docs/rdna2/DISTRIBUTION-AUDIT.md",
+    "  docs/rdna2/DEPENDENCIES.md",
+    "  docs/rdna2/INSTALLATION.md",
+    "  docs/rdna2/TROUBLESHOOTING.md",
+    "  docs/rdna2/COMPATIBILITY.md",
+    "  src/ tests/ third_party/ (source and public metadata only)"
+  ]
+}

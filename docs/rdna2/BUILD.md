@@ -35,6 +35,8 @@ O script lê objetos Git locais e valida os SHA-256 antes de gravar. Se um arqui
 
 A suíte completa acrescenta verificações dos programas Vulkan, do leitor de layouts e da sintaxe com Clang e GCC. Parte desses testes usa substitutos locais das APIs Windows. O script de restauração não executa o compilador Windows nem faz downloads. Os 91 arquivos ficam fora do Git. Para compartilhar fontes, use `git archive HEAD` em vez de compactar a pasta de trabalho.
 
+Para preparar localmente o conjunto de programas externos a partir de uma release oficial do MFG-Unlocker fornecida pelo usuário, use `python3 tools/prepare_local_deps.py --mfg-unlocker CAMINHO/MFGUnlocker-v1.7.3.zip --output DIR`; o script valida hashes fixados e não acessa a rede. O `glslang.exe` Windows é apenas ferramenta de build: em Linux, `tools/GenerateXeFgCoopMat.py --glslang` aceita o `glslangValidator` oficial da distribuição. Consulte [INSTALAÇÃO](INSTALLATION.md), [DISTRIBUIÇÃO](DISTRIBUTION.md) e [DEPENDÊNCIAS](DEPENDENCIES.md).
+
 ## 3. Compilação cruzada opcional
 
 A compilação para Windows x64 exige `clang-cl`, `lld-link`, `llvm-ml`, uma árvore local MSVC CRT/Windows SDK no formato xwin e Vulkan-Headers v1.4.363. Confira as condições dos fornecedores antes de obter as dependências. Use uma pasta de saída nova.
@@ -55,3 +57,5 @@ Use a Git checkout with Bash, Git, Python 3.10+, GCC with C++20, ASan and UBSan,
 For extended tests, also install Clang. In a separate working copy, point `upstream` in section 2 at an authorized local clone containing the pinned build 460 commit. The restore tool checks 86 SPIR-V files, one glslang executable and four generated headers against [SHA-256 hashes](../../external-sha256.json). It refuses conflicting files. Keep all restored inputs local.
 
 Section 3 requires the MSVC CRT and Windows SDK in xwin layout, Vulkan-Headers v1.4.363 and the LLVM tools listed above. The cross-build emits a provider DLL and loader ASI. Neither the Linux tests nor the cross-build validate gameplay.
+
+For a locally authorized installation flow with a prepared payload, and for local extraction of pinned program data from a user-supplied official MFG-Unlocker v1.7.3 archive, see [INSTALLATION.md](INSTALLATION.md), [DISTRIBUTION.md](DISTRIBUTION.md) and [DEPENDENCIES.md](DEPENDENCIES.md). The Windows `glslang.exe` is build-only; the Python generator accepts a Linux `glslangValidator` via `--glslang`.
