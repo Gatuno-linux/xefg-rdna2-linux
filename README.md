@@ -1,5 +1,7 @@
 # XeFG RDNA 2 · Linux / Proton
 
+[![Linux source checks](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/linux.yml)
+
 **RC11 · Código-fonte experimental** · [English](#english) · [Testes e compilação](docs/rdna2/BUILD.md) · [Projeto original](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 
 Adaptação do XeMFG XMX para estudar a geração de quadros em GPUs AMD RDNA 2 com Proton. O foco é a Radeon RX 6950 XT. A aba **XeMFG XMX RDNA2** reúne o estado da GPU, os ajustes do perfil e os diagnósticos opcionais.
@@ -39,5 +41,7 @@ Run the two commands above in a Git checkout for offline Linux tests. The [build
 ## Créditos e licenças
 
 Modificações RDNA 2 por Gatuno-linux, dezembro de 2026, a partir do [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) de kedaitinh12. A [documentação original](README.upstream.md) descreve o projeto de origem, inclusive funcionalidades e downloads próprios.
+
+A base integra componentes do [MFG-Unlocker de dashdogy](https://github.com/dashdogy/MFG-Unlocker) e adapta partes do [dlssg-to-xefg de FakeMichau](https://github.com/FakeMichau/dlssg-to-xefg). Os pacotes publicados por esses projetos são versões independentes. Esta edição distribui apenas fontes, testes e documentação.
 
 Consulte a [GNU GPL v3](LICENSE), os [avisos de terceiros](NOTICE.md) e o [aviso sobre dados derivados do Intel XeSS](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt). Os hashes identificam arquivos externos e não concedem permissão para redistribuí-los.

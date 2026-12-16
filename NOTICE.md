@@ -69,7 +69,7 @@ D3D12-to-Vulkan interop layer (`ID3D12DXVKInteropDevice` / `ID3D12DXVKInteropDev
 probe, resource/layout mapping, Begin/End command-buffer interop, and frame-pair side-switch policy in
 `src/vulkan/Vkd3dInterop.h`, `src/vulkan/Vkd3dInterop.cpp`, and `src/vulkan/Vkd3dInteropPolicy.h`, adapted from upstream
 `src/Exports.cpp:19–47, 109–243, 368–398`) are ported or adapted from upstream
-[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
+[dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (GPL-3.0-or-later).
 
 ## larp-dilih (DropItLikeItsHot)
 
