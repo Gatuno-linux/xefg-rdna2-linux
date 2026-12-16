@@ -48,6 +48,12 @@ def make_pe(embedded_id: str | None = None, version_text: str | None = None) -> 
     if embedded_id is not None:
         data.extend(b"\n" + embedded_id.encode("ascii") + b"\0")
     if version_text is not None:
+        stamp, size = {
+            "1.3.1.78": (0x69CB0F4D, 0x15ED000),
+            "1.3.4.95": (0x6A95ED0F, 0x15D7000),
+        }.get(version_text, (0, 0))
+        struct.pack_into("<I", data, 0x88, stamp)
+        struct.pack_into("<I", data, optional + 56, size)
         # Keep UTF-16LE alignment and make the marker searchable near EOF.
         data.extend(b"\0\0" + version_text.encode("utf-16le") + b"\0\0")
     return bytes(data)

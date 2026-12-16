@@ -73,7 +73,11 @@ TXID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 PROG_KEY_RE = re.compile(r"^[0-9]{4,24}$")
 
 REFERENCE_GPU = ("1002", "73a5")
-XESS_COMPATIBLE_PREFIXES = ("1.3.1", "1.3.4")
+# RuntimeLayout.h kKnownFgBuilds: PE TimeDateStamp and SizeOfImage.
+XESS_BUILDS = {
+    "1.3.1.78": (0x69CB0F4D, 0x15ED000),
+    "1.3.4.95": (0x6A95ED0F, 0x15D7000),
+}
 
 
 class DistError(Exception):
@@ -365,7 +369,7 @@ def validate_zip_archive(archive_path: Path, dest: Path) -> None:
 # PE / runtime externo / estado de ambiente
 # ---------------------------------------------------------------------------
 
-def inspect_pe32plus(path: Path, label: str) -> None:
+def inspect_pe32plus(path: Path, label: str) -> tuple[int, int]:
     if path.is_symlink() or not path.is_file():
         raise DistError(f"{label} ausente ou inválido: {display_path(path)}")
     try:
@@ -383,8 +387,12 @@ def inspect_pe32plus(path: Path, label: str) -> None:
     optional = lfanew + 24
     if machine != 0x8664:
         raise DistError(f"{label} não é PE x86-64 (machine 0x{machine:04x})")
-    if optional + 2 > len(head) or struct.unpack_from("<H", head, optional)[0] != 0x20B:
+    if optional_size < 60 or optional + optional_size > len(head):
+        raise DistError(f"{label} com cabeçalho opcional inválido")
+    if struct.unpack_from("<H", head, optional)[0] != 0x20B:
         raise DistError(f"{label} não é PE32+ (x64)")
+    return (struct.unpack_from("<I", head, lfanew + 8)[0],
+            struct.unpack_from("<I", head, optional + 56)[0])
 
 
 def read_xess_version(path: Path) -> str | None:
@@ -406,13 +414,13 @@ def read_xess_version(path: Path) -> str | None:
 
 
 def validate_libxess(path: Path) -> str:
-    inspect_pe32plus(path, "libxess_fg.dll")
+    identity = inspect_pe32plus(path, "libxess_fg.dll")
     version = read_xess_version(path)
-    if version is None or not version.startswith(XESS_COMPATIBLE_PREFIXES):
+    if version is None or XESS_BUILDS.get(version) != identity:
         found = version or "desconhecida"
         raise DistError(
             "libxess_fg.dll incompatível: versão "
-            f"{found} (esperadas XeFG {', '.join(XESS_COMPATIBLE_PREFIXES)}). "
+            f"{found} (verifique TimeDateStamp e SizeOfImage para XeFG {', '.join(XESS_BUILDS)}). "
             "Use uma cópia oficial do OptiScaler/jogo ou consulte docs/rdna2/COMPATIBILITY.md.")
     return version
 
@@ -427,7 +435,7 @@ def find_libxess(optiscaler_root: Path) -> tuple[Path, str]:
             return candidate, version
     raise DistError(
         "libxess_fg.dll não encontrado na raiz do OptiScaler nem em OptiScaler/. "
-        "Copie uma versão oficial compatível (XeFG 1.3.1 ou 1.3.4) antes de instalar; "
+        "Copie uma versão oficial compatível (XeFG 1.3.1.78 ou 1.3.4.95) antes de instalar; "
         "o instalador não baixa nem redistribui esse runtime.")
 
 
@@ -1458,45 +1466,22 @@ def _resolve_payload(args, work_root: Path) -> tuple[dict, ResolvedSources, Path
     return manifest, resolved, payload_root, None
 
 
-def _discover_unmanaged_state(target: Path) -> dict | None:
-    files: dict[str, dict] = {}
-    custom_root = target / "custom" / "XeMFG XMX"
-    if custom_root.is_symlink():
-        raise DistError(f"link simbólico inesperado em {display_path(custom_root)}")
-    if custom_root.is_dir():
-        for path in sorted(custom_root.rglob("*")):
-            if path.is_symlink():
-                raise DistError(f"link simbólico inesperado em {display_path(path)}")
-            if not path.is_file() or path.suffix.lower() == ".log":
-                continue
-            rel = _check_rel_path(path.relative_to(target).as_posix(), "arquivo existente adotado")
-            if not is_managed_rel(rel):
-                continue
-            files[rel] = {
-                "size": path.stat().st_size,
-                "sha256": sha256_file(path),
-                "role": "adopted",
-                "category": "A",
-                "source": "adopted",
-                "mode": "0644",
-            }
-    loader = target / LOADER_REL
-    if loader.is_symlink():
-        raise DistError(f"link simbólico inesperado em {display_path(loader)}")
-    if loader.is_file():
-        files[LOADER_REL] = {
-            "size": loader.stat().st_size,
-            "sha256": sha256_file(loader),
-            "role": "loader_asi",
-            "category": "A",
-            "source": "adopted",
-            "mode": "0644",
-        }
+def _discover_unmanaged_state(target: Path, manifest: dict) -> dict | None:
+    """Adopt only byte-identical manifest entries. Leave other paths unmanaged."""
+    files = {}
+    for entry in manifest["files"]:
+        rel = entry["path"]
+        path = _assert_no_symlink_components(target, rel)
+        if not path.exists():
+            continue
+        if (not path.is_file() or path.stat().st_size != entry["size"]
+                or sha256_file(path) != entry["sha256"]):
+            raise DistError(f"adoção recusada: arquivo diferente do manifesto em {rel}")
+        files[rel] = {key: entry[key] for key in ("size", "sha256", "role", "category", "source")}
+        files[rel]["mode"] = "0644"
     if not files:
         return None
-    bid_file = target / "custom" / "XeMFG XMX" / "dlssg" / "xefg_mfg_programs" / "build_id.txt"
-    raw_bid = bid_file.read_text(encoding="utf-8", errors="ignore").strip() if bid_file.is_file() else ""
-    build_id = raw_bid if BUILD_ID_RE.fullmatch(raw_bid) else "adopted0"
+    build_id = manifest["build_id"]
     return {
         "schema": STATE_SCHEMA,
         "name": "XeFG RDNA 2 - Linux/Proton",
@@ -1601,7 +1586,7 @@ def do_install(target: Path, resolved: ResolvedSources, adopt_existing: bool = F
                 print(f"[OK] Versão {state['version']} já instalada e íntegra em {display_path(target)}; nada a fazer.")
                 return 0
             raise DistError("instalação existente detectada; use --update para atualizar")
-        adopted = _discover_unmanaged_state(target) if adopt_existing else None
+        adopted = _discover_unmanaged_state(target, resolved.manifest) if adopt_existing else None
         _check_conflicts_for_new_paths(target, resolved, adopted)
         check_target_permissions(target, list(resolved.files), state_exists=False)
         if adopted is not None:
@@ -1801,6 +1786,7 @@ Uso:
 Opções:
   --optiscaler-dir PATH    pasta do OptiScaler (contém OptiScaler.ini)
   --game-dir PATH          pasta do jogo (usada apenas para detecção/leitura)
+  --adopt-existing         assume somente arquivos idênticos ao manifesto na instalação
   --payload-dir DIR        pacote de payload local com manifest.json
   --payload-archive ZIP    pacote de payload local em ZIP (extração segura)
   --deps-dir DIR           dependências locais fornecidas pelo usuário
@@ -1959,7 +1945,8 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
                     if problems:
                         raise DistError("instalação existente com arquivos modificados: " + "; ".join(problems[:5]))
                 elif resolved is not None:
-                    adopted = _discover_unmanaged_state(root) if getattr(args, "adopt_existing", False) else None
+                    adopted = (_discover_unmanaged_state(root, resolved.manifest)
+                               if getattr(args, "adopt_existing", False) else None)
                     _check_conflicts_for_new_paths(root, resolved, adopted)
                     if adopted is not None:
                         lines = plan_actions(root, "update", resolved, adopted)
