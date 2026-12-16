@@ -1,6 +1,6 @@
 # Distribution architecture — XeFG RDNA 2 Linux/Proton
 
-> **0.2.0-rdna2** adds an opt-in RX 6000 policy and launcher mode.
+> **0.2.0-rdna2** adds automatic experimental Hybrid7 for listed RX 6000 adapters (with Stock opt-out) and launcher modes.
 > The historical comparison below describes 0.1.0. For current requirements
 > and the unchanged reference profile see [Compatibility](COMPATIBILITY.md).
 
@@ -67,7 +67,7 @@ flow.
 | 6. Prepare necessary components locally | `tools/prepare_local_deps.py` extracts pinned program set from user-supplied official MFG-Unlocker v1.7.3 ZIP/DLL; `--deps-dir`/`--mfg-unlocker` integrate with installer; shader generation tools documented | Partly automated; local extraction verified; shader regeneration requires DXC/glslang availability | User must obtain official MFG-Unlocker release and a locally authorized payload/DLL build for now |
 | 7. Install RDNA 2 variant | `--install` transactional copy of validated payload, state manifest, hash before/after, lock, recovery | Yes, verified in isolated fixtures | Requires a local payload manifest (currently blocked category E DLL cannot be published) |
 | 8. Open game through usual launcher | Not performed in this audit; no game files/prefixes touched | No | User action; game/launcher compatibility not universally promised |
-| 9. Use Hybrid7 or Stock | Profile logic preserved from RC11; Hybrid7 requires RX 6950 XT identity and shaders; Stock selectable via `XEFG_RDNA2_PROFILE=stock` | No installer profile changes; no OptiScaler.ini editing | User menu/environment choice; game test not done here |
+| 9. Use Hybrid7 or Stock | RX 6950 XT selects Hybrid7 automatically; listed RX 6000 adapters select experimental Hybrid7 automatically under Wine/Proton when identity, SM 6.6 and shaders pass; Stock selectable via menu/INI, `XEFG_RDNA2_PROFILE=stock` or `XEFG_RDNA2_DOT4=0` | No installer profile changes; no OptiScaler.ini editing | User menu/environment choice; additional RX 6000 physical game test not done here |
 | 10. Update/uninstall/restore without losing files | `--verify`, `--update`, `--rollback`, `--uninstall`; only managed files touched; backups and journal; user files preserved | Yes, tested in isolated fixtures | None |
 
 ## 4. Exact public/local/external split

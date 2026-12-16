@@ -2,7 +2,8 @@
 
 ## 0.2.0-rdna2 · local candidate
 
-- Add `hybrid7-experimental` for selected discrete Navi 21–24 RX 6000 IDs under Wine/Proton.
+- Enable experimental Hybrid7 automatically for selected discrete Navi 21–24 RX 6000 IDs under Wine/Proton when runtime eligibility checks pass; keep Stock opt-out/fallback and accept `hybrid7-experimental` as an explicit override alias.
+- Keep WMMA active in Stock when `XEFG_RDNA2_DOT4=0` and report actual Wave32/Wave64 replacement dispatches in `used_dot4`.
 - Preserve RX 6950 XT Auto, INI, live toggle and explicit Stock. Keep the fixed seven-layer Wave32 mask.
 - Update launcher, menu, installer diagnostics, versioned packages and policy tests.
 - Hardware validation on additional adapters remains pending.

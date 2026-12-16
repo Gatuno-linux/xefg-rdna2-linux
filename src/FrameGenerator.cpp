@@ -2827,7 +2827,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 					? (xefg_wmma::Rdna2DefaultStockActive()
 						? "stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
 						: (xefg_wmma::Rdna2OfficialHybrid7Active()
-							? "RDNA 2 Hybrid7 (opt-in)"
+							? "RDNA 2 Hybrid7"
 							: "D3D12 DP4a / dot4"))
 				: "stock D3D12 DXIL fallback";
 			Log::Info("WMMA path active on {} (0x{:04X}): backend={}, cooperative matrix cores: {}",

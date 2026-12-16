@@ -66,6 +66,7 @@ std::atomic<uint64_t> gRdna2RuntimeState{0};
 std::atomic<uint32_t> gShapeRejectLoggedMask{0};
 std::atomic<bool> gRdna2Hybrid7Eligible{false};
 std::atomic<bool> gRdna2ExperimentalRequest{false};
+std::atomic<bool> gRdna2ExperimentalAdapter{false};
 std::atomic<bool> gRdna2StockRequest{false};
 std::atomic<uint32_t> gUnavailableDot4{~0u};
 // Last executed recording route for logs. Hooks run synchronously on the Execute caller thread and
@@ -1411,6 +1412,9 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                 (dec.officialHybrid7
                     ? (std::string(",\"mask\":\"") + std::string(xefg_ab::kRdna2OfficialHybrid7Mask) + "\"")
                     : std::string{}) +
+                (xefg_ab::IsExperimentalRx6000(probe.vendorId, probe.deviceId)
+                    ? std::string(",\"experimental_adapter\":true")
+                    : std::string{}) +
                 (!dec.parseError.empty() ? (",\"parse_error\":\"" + escapeJsonField(dec.parseError) + "\"") : std::string{}));
         };
 
@@ -1469,6 +1473,11 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         const Arch arch = (probe.vendorId == 0x1002)
             ? DetectAmdArch(probe.vendorId, probe.deviceId, probe.description)
             : Arch::Unknown;
+        const bool rdna2ExperimentalAdapter = arch == Arch::Rdna2 &&
+            probe.vendorId == xefg_ab::kRdna2OfficialHybrid7VendorId &&
+            probe.deviceId != xefg_ab::kRdna2OfficialHybrid7DeviceId &&
+            xefg_ab::IsExperimentalRx6000(probe.vendorId, probe.deviceId);
+        gRdna2ExperimentalAdapter.store(rdna2ExperimentalAdapter, std::memory_order_release);
 
         if (probe.vendorId != 0x1002)
         {
@@ -1919,13 +1928,16 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         eligPin.hybridEnv = "";
         const bool rdna2Hybrid7Eligible = (arch == Arch::Rdna2) && useD3D12Dot4 &&
             xefg_ab::ResolveRdna2Profile(eligPin).officialHybrid7;
-        // Auto and saved INI settings use reference eligibility only.
+        // Auto and saved INI settings use eligibility for the reference GPU and listed experimental RX 6000 adapters.
         // External environment override takes strict precedence over INI / Auto / live UI toggles.
         const bool rdna2ExternalControl = rdna2ProfileEnvRes.present || rdna2HybridEnvRes.present || rdna2Dot4OptInEnv || rdna2EnvOff;
-        // When no explicit env override is set: UI mode 1 = ON, -1 (Auto) = ON on validated RX 6950 XT (1002:73A5), 0 = OFF (Stock).
+        // When no explicit env override is set: UI mode 1 = ON, -1 (Auto) = ON on the validated RX 6950 XT
+        // and eligible RX 6000 experimental adapters under Wine/Proton, 0 = OFF (Stock).
         const bool useUiHybrid7 = !rdna2ExternalControl &&
             (rdna2Hybrid7UiMode > 0 || (rdna2Hybrid7UiMode < 0 && rdna2Hybrid7Eligible));
-        if (useUiHybrid7)
+        const bool autoExperimentalAttempt = !rdna2ExternalControl &&
+            rdna2Hybrid7UiMode < 0 && rdna2ExperimentalAdapter;
+        if (useUiHybrid7 || autoExperimentalAttempt)
             rdna2Pin.profileEnv = "hybrid7";
         const auto rdna2Decision = xefg_ab::ResolveRdna2Profile(rdna2Pin);
         // An experimental request is process-local and always locks the live UI.
@@ -2399,10 +2411,15 @@ bool Rdna2ExperimentalRequested() noexcept
     return IsRdna2() && gRdna2ExperimentalRequest.load(std::memory_order_acquire);
 }
 
-// Auto must not substitute DP4A Performance for Stock after a rejected experiment.
+bool Rdna2ExperimentalAdapter() noexcept
+{
+    return IsRdna2() && gRdna2ExperimentalAdapter.load(std::memory_order_acquire);
+}
+
+// Auto must not substitute DP4A Performance for Stock on an experimental RX 6000 adapter or after a rejected experiment.
 bool Rdna2PreferWmmaPath() noexcept
 {
-    return Rdna2Hybrid7Eligible() || Rdna2ExperimentalRequested() ||
+    return Rdna2Hybrid7Eligible() || Rdna2ExperimentalRequested() || Rdna2ExperimentalAdapter() ||
         (IsRdna2() && gRdna2StockRequest.load(std::memory_order_acquire));
 }
 

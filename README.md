@@ -6,19 +6,15 @@
 
 Adaptação do XeMFG XMX para estudar a geração de quadros em GPUs AMD RDNA 2 com Proton. O foco é a Radeon RX 6950 XT. A aba **XeMFG XMX RDNA2** reúne o estado da GPU, os ajustes do perfil e os diagnósticos opcionais.
 
-### RX 6000 no Linux · opção experimental
+### RX 6000 no Linux · Hybrid7 experimental automático
 
-A RX 6950 XT mantém a seleção automática e o controle no menu. Para testar outra RX 6000 da [lista de compatibilidade](docs/rdna2/COMPATIBILITY.md), selecione **WMMA** no OptiScaler e use nas opções de inicialização do Steam:
+A RX 6950 XT mantém a seleção automática e o controle no menu. Nas demais RX 6000 da [lista de compatibilidade](docs/rdna2/COMPATIBILITY.md), o Hybrid7 experimental também é ativado automaticamente no Wine/Proton com o caminho **WMMA**, desde que a GPU ativa, o SM 6.6 e os sete shaders sejam validados. Não é preciso variável de ambiente.
 
-```sh
-XEFG_RDNA2_PROFILE=hybrid7-experimental %command%
-```
-
-No Faugus, defina essa variável somente para o jogo. Para voltar ao Stock, troque o valor por `stock`. Remova a variável para devolver o controle ao menu. O perfil externo bloqueia a caixa de seleção durante a sessão. Confira `wmma_rdna2_profile` e `wmma_rdna2_dispatch` no log. A versão 0.2.0 é candidata local, sem validação física nas placas adicionais.
+Selecione **WMMA** no OptiScaler. Para voltar ao Stock, desative a opção no menu/INI, use `XEFG_RDNA2_PROFILE=stock` nas opções de inicialização do Steam ou `XEFG_RDNA2_DOT4=0`; no Faugus, defina a variável somente para o jogo. A variável `XEFG_RDNA2_PROFILE=hybrid7-experimental` continua aceita como override explícito. Um override externo bloqueia a caixa de seleção durante a sessão. Confira `wmma_rdna2_profile` e `wmma_rdna2_dispatch` no log. A versão 0.2.0 é candidata local, sem validação física nas placas adicionais.
 
 ## O que o perfil faz
 
-O **Hybrid7** solicita Wave32 em sete das 17 camadas do modelo 16 e mantém as outras dez no caminho original. A seleção automática depende do adaptador `1002:73a5` e dos shaders esperados. Para usar a referência de comparação em uma instalação compatível, defina `XEFG_RDNA2_PROFILE=stock` apenas no processo do jogo. O perfil Stock permanece o caminho seguro e fallback; a máscara e os shaders permanecem iguais aos da 0.1.0.
+O **Hybrid7** solicita Wave32 em sete das 17 camadas do modelo 16 e mantém as outras dez no caminho original. A seleção automática depende do adaptador `1002:73a5` ou de uma RX 6000 elegível no Wine/Proton com os shaders esperados. Para usar a referência de comparação em uma instalação compatível, defina `XEFG_RDNA2_PROFILE=stock` apenas no processo do jogo. O perfil Stock permanece o caminho seguro e fallback; a máscara e os shaders permanecem iguais aos da 0.1.0.
 
 | Recurso | Onde começar |
 | --- | --- |
@@ -35,7 +31,7 @@ O **Hybrid7** solicita Wave32 em sete das 17 camadas do modelo 16 e mantém as o
 ## Hardware testado, compatibilidade e requisitos
 
 - **Referência de desenvolvimento da RC11:** Final Fantasy XVI no Linux com Proton, RX 6950 XT (`1002:73a5`), RADV, Wayland, 2560 × 1440, modelo 16 e multiplicador 3×. Esse cenário não demonstra ganho geral de FPS nem compatibilidade com outras placas; esta auditoria não executou o jogo nem mediu desempenho.
-- **Compatibilidade conhecida:** CachyOS/Arch Linux x86_64 com Wayland, Steam/Proton e OptiScaler é o foco documentado. Outras GPUs RDNA 2, RDNA 3/4, NVIDIA/CUDA e Intel não foram verificadas; O modo experimental exige identificação confiável e os sete shaders. Se a verificação falhar, o perfil retorna a Stock. A ausência de cooperação/consulta de matrizes no RADV NAVI21 já está refletida no comportamento RC11.
+- **Compatibilidade conhecida:** CachyOS/Arch Linux x86_64 com Wayland, Steam/Proton e OptiScaler é o foco documentado. Outras GPUs RDNA 2, RDNA 3/4, NVIDIA/CUDA e Intel não foram verificadas; o modo experimental automático exige identificação confiável, adaptador discreto, Wine/Proton e os sete shaders. Se a verificação falhar, o perfil retorna a Stock. A ausência de cooperação/consulta de matrizes no RADV NAVI21 já está refletida no comportamento RC11.
 - **Requisitos mínimos:** Linux x86_64, Bash, Python 3.10+ (somente biblioteca padrão), uma instalação existente do OptiScaler com `OptiScaler.ini` e `libxess_fg.dll` compatível não modificado (XeFG 1.3.1.78 ou 1.3.4.95) obtido de fonte oficial.
 - **Dependências externas:** OptiScaler, `libxess_fg.dll` da Intel e, para preparação local dos dados de programa, a release oficial `MFGUnlocker-v1.7.3.zip`/`MFGUnlocker.dll` fornecida pelo usuário. O instalador não baixa nem redistribui esses componentes e não aceita licenças de terceiros automaticamente.
 - **Payload local:** necessário para instalar o provedor DLL/ASI nesta edição de código-fonte; pode vir de uma compilação local autorizada ou de um payload público futuro após revisão de licenciamento.
@@ -127,18 +123,20 @@ A suíte completa em cópia isolada e a compilação cruzada opcional estão em 
 
 This public source edition adapts XeMFG XMX for AMD RDNA 2 under Proton, focused on the Radeon RX 6950 XT. The **XeMFG XMX RDNA2** tab reports GPU state, profile settings and optional diagnostics.
 
-### RX 6000 on Linux · experimental opt-in
+### RX 6000 on Linux · automatic experimental Hybrid7
 
-The RX 6950 XT retains its automatic selection and live controls. For another [listed RX 6000 device](docs/rdna2/COMPATIBILITY.md), select **WMMA** in OptiScaler and set the Steam launch options to `XEFG_RDNA2_PROFILE=hybrid7-experimental %command%`. In Faugus set the variable for that game only. Use `stock` to force Stock or remove the variable to restore normal UI control. The external override locks the checkbox for that session. Inspect `wmma_rdna2_profile` and `wmma_rdna2_dispatch` in the log. This local candidate has no physical validation on the additional cards.
+The RX 6950 XT retains its automatic selection and live controls. On the other [listed RX 6000 devices](docs/rdna2/COMPATIBILITY.md), experimental Hybrid7 is also selected automatically under Wine/Proton on the **WMMA** path when the active adapter, SM 6.6 and the seven shaders validate. No environment variable is required.
+
+Select **WMMA** in OptiScaler. To force Stock, turn the option off in the menu/INI, set `XEFG_RDNA2_PROFILE=stock` in the Steam launch options, or set `XEFG_RDNA2_DOT4=0`; in Faugus set the variable for that game only. `XEFG_RDNA2_PROFILE=hybrid7-experimental` remains accepted as an explicit override. A foreign override locks the checkbox for that session. Inspect `wmma_rdna2_profile` and `wmma_rdna2_dispatch` in the log. This local candidate has no physical validation on the additional cards.
 
 ### Purpose and differences from the original base
 
-**Hybrid7** requests Wave32 on seven of the 17 model-16 layers and keeps the other ten on the stock path. Automatic selection depends on adapter `1002:73a5` and expected shaders. For a comparison reference in a compatible installation, set `XEFG_RDNA2_PROFILE=stock` only in the game process. Stock remains the safe path and fallback. Relative to the upstream XeMFG XMX base, this fork adds RDNA 2 Hybrid7/Stock profile handling, the RC11 menu cards/cleanup, Linux/Proton tests, launcher A/B tooling and cross-build tooling; the upstream lineage is FakeMichau's dlssg-to-xefg → realdody/dlssg-to-xefg-xmx → kedaitinh12/dlssg-to-xefg-xmx (build 460), with MFG-Unlocker code/components integrated and credited. Version 0.2.0 preserves the seven-layer mask and shaders.
+**Hybrid7** requests Wave32 on seven of the 17 model-16 layers and keeps the other ten on the stock path. Automatic selection depends on adapter `1002:73a5` or an eligible RX 6000 device under Wine/Proton with the expected shaders. For a comparison reference in a compatible installation, set `XEFG_RDNA2_PROFILE=stock` only in the game process. Stock remains the safe path and fallback. Relative to the upstream XeMFG XMX base, this fork adds RDNA 2 Hybrid7/Stock profile handling, the RC11 menu cards/cleanup, Linux/Proton tests, launcher A/B tooling and cross-build tooling; the upstream lineage is FakeMichau's dlssg-to-xefg → realdody/dlssg-to-xefg-xmx → kedaitinh12/dlssg-to-xefg-xmx (build 460), with MFG-Unlocker code/components integrated and credited. Version 0.2.0 preserves the seven-layer mask and shaders.
 
 ### Tested hardware, compatibility and requirements
 
 - **RC11 development reference:** Final Fantasy XVI on Linux/Proton, RX 6950 XT (`1002:73a5`), RADV, Wayland, 2560×1440, model 16 and 3× multiplier. This does not demonstrate general FPS gains or compatibility with other cards; this audit did not run the game or measure performance.
-- **Known compatibility:** CachyOS/Arch Linux x86_64, Wayland, Steam/Proton and OptiScaler are the documented focus. Other RDNA 2 GPUs, RDNA 3/4, NVIDIA/CUDA and Intel were not verified; The experimental profile falls back to Stock if any eligibility check fails. Compatibility with the reference GPU is not proof of universal RDNA 2 compatibility.
+- **Known compatibility:** CachyOS/Arch Linux x86_64, Wayland, Steam/Proton and OptiScaler are the documented focus. Other RDNA 2 GPUs, RDNA 3/4, NVIDIA/CUDA and Intel were not verified; the automatic experimental profile requires a trusted discrete RDNA 2 adapter under Wine/Proton plus the seven shaders, and falls back to Stock if any eligibility check fails. Compatibility with the reference GPU is not proof of universal RDNA 2 compatibility.
 - **Minimum requirements:** Linux x86_64, Bash, Python 3.10+ (standard library only), an existing OptiScaler root with `OptiScaler.ini` and a compatible unmodified `libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) from an official source.
 - **External dependencies:** OptiScaler, Intel `libxess_fg.dll`, and for local preparation of the pinned program data the official `MFGUnlocker-v1.7.3.zip`/`MFGUnlocker.dll` supplied by the user. The installer neither downloads nor redistributes these components and never auto-accepts third-party licenses.
 - **Local payload:** required to install the provider DLL/ASI in this source edition; it may come from a locally authorized build or a future public payload after licensing review.

@@ -898,7 +898,8 @@ namespace
 
 		if (isD3D12 && xefg_wmma::IsRdna2())
 		{
-			const bool experimental = xefg_wmma::Rdna2ExperimentalRequested();
+			const bool experimental = xefg_wmma::Rdna2ExperimentalRequested() ||
+				xefg_wmma::Rdna2ExperimentalAdapter();
 			const bool h7Eligible = xefg_wmma::Rdna2Hybrid7Eligible();
 			const bool h7External = xefg_wmma::Rdna2ProfileExternallyControlled();
 			const bool isWmmaPath = (path == (int32_t)Plugin::Path::Wmma);
@@ -929,13 +930,16 @@ namespace
 					? "RDNA 2 Hybrid7 is armed for WMMA only (inactive while Network path is not WMMA)."
 					: "RDNA 2 Hybrid7 applies only when Network path is set to WMMA.");
 			HelpMarker(experimental
-				? "Experimental RX 6000 profile under Wine/Proton. Check wmma_rdna2_profile in the log for fallback reasons."
+				? "Experimental RX 6000 profile: listed discrete RX 6000 adapters select Hybrid7 automatically\n"
+				  "under Wine/Proton on the WMMA path when identity, SM 6.6 and the seven Wave32 shaders validate.\n"
+				  "Check wmma_rdna2_profile for fallback reasons. Disable this checkbox, set XEFG_RDNA2_PROFILE=stock\n"
+				  "or set XEFG_RDNA2_DOT4=0 to force Stock."
 				: h7Eligible
 				? "RDNA 2 profile validated on RX 6950 XT (1002:73A5, Linux/RADV): runs Wave32 DP4a on the 7 winning\n"
 				  "layers and keeps Stock DXIL on the other 10 layers. Applies on WMMA path at pair boundaries;\n"
 				  "click 'Save Settings' to persist in OptiScaler.ini (read-only when overridden by XEFG_RDNA2_PROFILE / A/B)."
-				: "Auto requires a validated RX 6950 XT and all seven Wave32 shaders. On other supported RX 6000 cards,\n"
-				  "start the game with XEFG_RDNA2_PROFILE=hybrid7-experimental under Wine/Proton to opt in.");
+				: "Auto requires a supported AMD RDNA 2 adapter with verified identity and all seven Wave32 shaders.\n"
+				  "Other GPUs safely remain on Stock; check wmma_rdna2_profile in the log for fallback reasons.");
 		}
 
 		bool hudlessUi = Plugin::options.hudlessUi;

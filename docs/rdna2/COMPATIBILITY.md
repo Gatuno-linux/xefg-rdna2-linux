@@ -13,7 +13,7 @@ They are not a promise of universal compatibility.
 | Compatibility layer | Steam/Proton on Linux; Proton-CachyOS and GE-Proton are the documented Proton families; exact versions vary and must be checked locally with `--doctor` |
 | Plugin host | OptiScaler v10 pre-release family (reference environment checked OptiScaler v10.0.0-pre1 2026-12 builds); public OptiScaler releases are GPL-3.0 and may differ |
 | Intel runtime | `libxess_fg.dll` XeFG 1.3.1.78 or 1.3.4.95; must be unmodified from an official source |
-| RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, automatically selected only on the validated `1002:73a5` identity and verified shader set; Stock remains the safe default/fallback |
+| RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, automatically selected on the validated `1002:73a5` identity and, experimentally, on listed RX 6000 identities under Wine/Proton with the verified shader set; Stock remains the safe fallback and explicit opt-out |
 | Reference game scenario | Final Fantasy XVI on the reference station (RDNA 2 Linux/Proton checks from the RC11 development history); this distribution audit did not run the game or measure performance |
 
 The compatibility of this reference GPU **does not prove universal RDNA 2
@@ -29,11 +29,11 @@ compatibility**.
 | Steam Flatpak | Detection supported (read-only known paths) | OptiScaler root must still be selected explicitly; no automatic game modification |
 | Heroic / Lutris / Faugus | Known paths detected (read-only) | Detection only; install behavior requires OptiScaler layout with `OptiScaler.ini` |
 | RX 6950 XT (`1002:73a5`) | Reference target | Reference Hybrid7 Auto, INI and live toggle preserved |
-| RX 6000 Navi 21 | Experimental | AMD `73af`, `73bf` (6900 XT and 6800 series) |
-| RX 6000 Navi 22 | Experimental | AMD `73df` (6700/6750 series and mobile variants) |
-| RX 6000 Navi 23 | Experimental | AMD `73e0`, `73ef`, `73ff` (6600/6650 series and related variants) |
-| RX 6000 Navi 24 | Experimental | AMD `7424`, `743f` (6300/6400/6500 series and related variants) |
-| Other RDNA 2 IDs, APUs | Not eligible | Stock profile on experimental request |
+| RX 6000 Navi 21 | Experimental (automatic) | AMD `73af`, `73bf` (6900 XT and 6800 series); Hybrid7 auto under Wine/Proton when checks pass, Stock opt-out |
+| RX 6000 Navi 22 | Experimental (automatic) | AMD `73df` (6700/6750 series and mobile variants); Hybrid7 auto under Wine/Proton when checks pass, Stock opt-out |
+| RX 6000 Navi 23 | Experimental (automatic) | AMD `73e0`, `73ef`, `73ff` (6600/6650 series and related variants); Hybrid7 auto under Wine/Proton when checks pass, Stock opt-out |
+| RX 6000 Navi 24 | Experimental (automatic) | AMD `7424`, `743f` (6300/6400/6500 series and related variants); Hybrid7 auto under Wine/Proton when checks pass, Stock opt-out |
+| Other RDNA 2 IDs, APUs | Not eligible | Stock profile automatically and for override requests |
 | AMD RDNA 3 / RDNA 4 | Not verified by this distribution audit | Cooperative-matrix outputs exist in RC11 payload but are not tested here |
 | NVIDIA GPUs / CUDA route | Not verified | Optional fatbin/CUDA path not needed for RDNA 2; not compiled or redistributed in this audit |
 | Intel Arc / XMX native | Not verified | Not part of RDNA 2 reference distribution |
@@ -91,20 +91,30 @@ Several revisions and mobile models share IDs. The list indicates eligibility,
 not confirmed performance or exact retail model identification. The installer
 reports candidates. Only the active D3D12 adapter determines the runtime result.
 
-On Linux/Wine or Proton, request `XEFG_RDNA2_PROFILE=hybrid7-experimental`
-per game with the WMMA network path. The driver must report a trusted,
+On Linux/Wine or Proton, the listed RX 6000 adapters select experimental
+Hybrid7 automatically on the WMMA network path when the runtime checks pass;
+no environment variable is required. The driver must report a trusted,
 unambiguous discrete RDNA 2 adapter, SM 6.6 and the seven Wave32 shaders.
 Missing requirements, DOT4 disabled, split/Wave64 mode or a conflicting
-mask reject the profile. Inspect `fallback_reason` in `wmma_rdna2_profile`.
+mask reject the profile and fall back to Stock. Inspect `fallback_reason` in
+`wmma_rdna2_profile` (listed experimental adapters log `"experimental_adapter":true`).
 On success, expect `effective_profile=hybrid7` and verify actual dispatch
 with `used_dot4=true`, `execute_success=true` and zero fallback dispatches.
-An explicit non-WMMA path remains the user's choice. No VRAM or speed guarantee.
+To force Stock, disable the menu/INI option, set `XEFG_RDNA2_PROFILE=stock`
+or set `XEFG_RDNA2_DOT4=0` for the game process. The explicit
+`XEFG_RDNA2_PROFILE=hybrid7-experimental` value remains accepted as an override
+alias. An explicit non-WMMA path remains the user's choice. No VRAM or speed guarantee.
 
 Em RDNA 2 compatível, `XEFG_RDNA2_DOT4=0` mantém WMMA em Stock.
 No evento `wmma_rdna2_dispatch`, espere `used_dot4=false`, zero despachos
 Wave32 e Wave64 e `execute_success=true`. Remova a variável e reinicie
-o jogo para voltar ao perfil habitual.
+o jogo para voltar ao perfil habitual. Nas RX 6000 adicionais elegíveis,
+o Hybrid7 experimental é automático no Wine/Proton com WMMA; para forçar
+Stock, desative no menu/INI ou use `XEFG_RDNA2_PROFILE=stock`.
 
 On supported RDNA 2 adapters, `XEFG_RDNA2_DOT4=0` keeps WMMA in Stock mode.
 The `used_dot4` field reports actual Wave32 or Wave64 replacements.
 Successful Stock dispatches report `used_dot4=false` and `execute_success=true`.
+On additional eligible RX 6000 adapters, experimental Hybrid7 is automatic
+under Wine/Proton with WMMA; use the menu/INI option off or
+`XEFG_RDNA2_PROFILE=stock` to force Stock.

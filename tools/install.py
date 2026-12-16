@@ -501,9 +501,9 @@ def detect_gpu(sysfs_root: Path | None = None) -> dict:
     note = ("AMD Radeon RX 6950 XT (1002:73a5) compatível com o perfil de referência."
             if reference else "Nenhuma GPU de referência (1002:73a5) encontrada. Stock disponível.")
     if experimental:
-        note += (" RX 6000 candidata a Hybrid7 experimental no Wine/Proton. "
-                 "Use XEFG_RDNA2_PROFILE=hybrid7-experimental por jogo. "
-                 "O runtime verifica a GPU ativa e os shaders antes de habilitar o perfil.")
+        note += (" RX 6000 elegível: Hybrid7 experimental é ativado automaticamente no Wine/Proton "
+                 "quando a GPU ativa e os sete shaders são validados. "
+                 "Use o menu/INI, XEFG_RDNA2_PROFILE=stock ou XEFG_RDNA2_DOT4=0 para forçar Stock.")
     return {"cards": cards, "reference_found": reference, "note": note}
 
 
@@ -1756,7 +1756,7 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
     if not payload_available and "Payload:" not in "\n".join(lines):
         lines.append("Payload: não incluído nesta edição de código-fonte (use --payload-dir/--payload-archive)")
     if len(cards) and not env["gpu"]["reference_found"]:
-        lines.append("[INFO] Instalação não ativa Hybrid7 automaticamente e não modifica OptiScaler.ini.")
+        lines.append("[INFO] Instalação não modifica OptiScaler.ini nem fixa perfis; o runtime decide pela GPU ativa.")
     text = "\n".join(lines)
     return 0, {"environment": env, "payload_available": payload_available, "text": text}, text
 

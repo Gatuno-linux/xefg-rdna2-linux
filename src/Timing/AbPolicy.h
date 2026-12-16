@@ -325,7 +325,7 @@ inline bool ParseHybridLayerList(std::string_view text, uint32_t& w32Mask, uint3
 	return true;
 }
 
-// Fixed seven-layer mask shared by the reference and opt-in experimental routes.
+// Fixed seven-layer mask shared by the reference and experimental RX 6000 routes.
 inline constexpr std::string_view kRdna2OfficialHybrid7Mask =
 	"efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,55e5d6b9:w32,34517926:w32,3453044:w32";
 inline constexpr uint32_t kRdna2OfficialHybrid7VendorId = 0x1002u;
@@ -507,7 +507,8 @@ inline Rdna2ProfileDecision ResolveRdna2Profile(const Rdna2ProfileInput& in)
 		return out;
 	}
 
-	// Official opt-in hybrid7 profile: any failure falls back strictly to Stock (never full DOT4).
+	// Hybrid7 profile: automatic on the reference GPU and eligible RX 6000 adapters under Wine/Proton.
+	// Any failure falls back strictly to Stock (never full DOT4).
 	auto failToStock = [&](const char* reason) -> Rdna2ProfileDecision {
 		out.effectiveRoute = Rdna2EffectiveRoute::Stock;
 		out.effectiveProfileName = "stock";
@@ -530,9 +531,11 @@ inline Rdna2ProfileDecision ResolveRdna2Profile(const Rdna2ProfileInput& in)
 		return failToStock("identity_uncertain");
 	if (!in.isRdna2)
 		return failToStock("arch_not_rdna2");
-	if (in.vendorId != kRdna2OfficialHybrid7VendorId || in.deviceId != kRdna2OfficialHybrid7DeviceId)
+	const bool referenceDevice = in.vendorId == kRdna2OfficialHybrid7VendorId &&
+		in.deviceId == kRdna2OfficialHybrid7DeviceId;
+	if (!referenceDevice)
 	{
-		if (!experimental || !IsExperimentalRx6000(in.vendorId, in.deviceId))
+		if (!IsExperimentalRx6000(in.vendorId, in.deviceId))
 			return failToStock("device_not_validated");
 		if (!in.wineOrProton)
 			return failToStock("experimental_requires_wine");
@@ -559,7 +562,7 @@ inline Rdna2ProfileDecision ResolveRdna2Profile(const Rdna2ProfileInput& in)
 			return failToStock("mask_mismatch");
 	}
 
-	if (experimental && !in.checkLoadedShaders)
+	if ((experimental || !referenceDevice) && !in.checkLoadedShaders)
 		return failToStock("shader_inventory_unknown");
 	if (in.checkLoadedShaders &&
 		(in.loadedW32Mask & kRdna2OfficialHybrid7W32Mask) != kRdna2OfficialHybrid7W32Mask)

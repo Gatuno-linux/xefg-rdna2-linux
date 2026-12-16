@@ -171,13 +171,15 @@ class InstallerTest(unittest.TestCase):
         self.assert_rc(result, 0)
         self.assertIn("Nenhuma GPU de referência", result.stdout)
         self.assertIn("Stock", result.stdout)
-        self.assertIn("não ativa Hybrid7", result.stdout)
-        self.assertIn("XEFG_RDNA2_PROFILE=hybrid7-experimental", result.stdout)
+        self.assertIn("não modifica OptiScaler.ini", result.stdout)
+        self.assertIn("Hybrid7 experimental é ativado automaticamente", result.stdout)
+        self.assertIn("XEFG_RDNA2_PROFILE=stock", result.stdout)
         (device / "device").write_text("0x164e", encoding="ascii")
         result = run_cli("--doctor", home=self.home,
                          extra_env={"XEFG_INSTALL_SYSFS_DRM": str(sysfs)})
         self.assert_rc(result, 0)
-        self.assertNotIn("hybrid7-experimental", result.stdout)
+        self.assertNotIn("Hybrid7 experimental é ativado automaticamente", result.stdout)
+        self.assertNotIn("XEFG_RDNA2_PROFILE=stock", result.stdout)
         self.assertEqual(snapshot_tree(self.home), {})
 
     def test_optiscaler_absent(self):

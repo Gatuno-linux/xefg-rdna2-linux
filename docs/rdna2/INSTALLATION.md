@@ -32,8 +32,10 @@ this documentation is in English.
   optional but required when the payload manifest marks entries with
   `source: "mfg_unlocker"`.
 - The RX 6950 XT / RDNA 2 profile is the reference hardware. On other GPUs the
-  installer prints a clear notice; it never activates Hybrid7 or edits
-  `OptiScaler.ini`. See [experimental eligibility](COMPATIBILITY.md) for other RX 6000 GPUs.
+  installer prints a clear notice; it never edits `OptiScaler.ini` or fixes a
+  profile. On listed RX 6000 cards under Wine/Proton, the runtime selects
+  experimental Hybrid7 automatically when the eligibility checks pass. See
+  [experimental eligibility](COMPATIBILITY.md) for the ID list and fallback rules.
 
 ## 2. Obtain components from official sources
 
@@ -180,12 +182,16 @@ Safety properties implemented and covered by tests:
 The installer does not edit `OptiScaler.ini` and does not launch games. Follow
 the OptiScaler/custom-provider layout already supported by your installation and
 select **XeMFG XMX** as the DLSSG replacement/provider in OptiScaler's menu,
-save settings, and restart the game. For a Stock comparison, keep the Stock
-selection or set `XEFG_RDNA2_PROFILE=stock` in the game's launch environment
-only. The RX 6950 XT retains automatic Hybrid7. For other eligible RX 6000
-cards select WMMA and set `XEFG_RDNA2_PROFILE=hybrid7-experimental` for
-the game process under Wine/Proton. Existing INI values alone never activate
-the experimental profile. Remove the override to return to normal settings.
+save settings, and restart the game. Select **WMMA** as the network path. The
+RX 6950 XT retains automatic Hybrid7; the other listed RX 6000 cards also
+select experimental Hybrid7 automatically under Wine/Proton when identity,
+SM 6.6 and the seven Wave32 shaders validate. No environment variable is
+required. For a Stock comparison, disable the RDNA 2 Hybrid7 option in the
+menu/INI, set `XEFG_RDNA2_PROFILE=stock`, or set `XEFG_RDNA2_DOT4=0` in the
+game's launch environment only. `XEFG_RDNA2_PROFILE=hybrid7-experimental`
+remains accepted as an explicit override; remove it to return to automatic UI
+control. Missing requirements fall back to Stock with `fallback_reason` in
+`wmma_rdna2_profile`.
 
 ## 7. Verification, update, rollback, uninstall
 
