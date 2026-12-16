@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_VERSION = "0.1.0-rdna2"
+DEFAULT_VERSION = "0.2.0-rdna2"
 MANIFEST_NAME = "manifest.json"
 MFG_PREP_PATHS = re.compile(
     r"^custom/XeMFG XMX/dlssg/xefg_mfg_programs/"
@@ -56,6 +56,7 @@ PUBLIC_INSTALLER_FILES = [
     "third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt",
     "third_party/xefg_mfg_programs/vulkan/programs.tsv",
     "docs/rdna2/BUILD.md",
+    "docs/rdna2/WINDOWS.md",
     "docs/rdna2/LAUNCHER.md",
     "docs/rdna2/INSTALLATION.md",
     "docs/rdna2/TROUBLESHOOTING.md",

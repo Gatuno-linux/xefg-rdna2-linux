@@ -15,7 +15,7 @@ from pathlib import Path
 from statistics import median
 
 NAMES = ('stock', 'wave32', 'wave64')
-MODES = (*NAMES, 'hybrid7', 'ab', 'report')
+MODES = (*NAMES, 'hybrid7', 'hybrid7-experimental', 'ab', 'report')
 HYBRID7_MASK = ('efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,'
                 '55e5d6b9:w32,34517926:w32,3453044:w32')
 HEADER = ['set', 'frames', 'median_ms', 'mean_ms', 'min_ms', 'p90_ms',
@@ -240,8 +240,8 @@ def run(mode, root, cmd):
         env['XEFG_RDNA2_PROFILE'] = 'stock'
     else:
         env['XEFG_RDNA2_DOT4'] = '1'
-    if mode == 'hybrid7':
-        env['XEFG_RDNA2_PROFILE'] = 'hybrid7'
+    if mode in ('hybrid7', 'hybrid7-experimental'):
+        env['XEFG_RDNA2_PROFILE'] = mode
         env['XEFG_RDNA2_HYBRID'] = HYBRID7_MASK
     elif mode == 'wave64':
         wave64_line = next(

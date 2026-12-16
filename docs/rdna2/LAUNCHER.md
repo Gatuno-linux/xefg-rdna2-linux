@@ -9,6 +9,7 @@ do ambiente do processo. Os testes usam apenas fixtures temporárias.
 ```bash
 python3 tools/rdna2.py stock   "$ROOT" -- steam -applaunch 123
 python3 tools/rdna2.py hybrid7 "$ROOT" -- steam -applaunch 123
+python3 tools/rdna2.py hybrid7-experimental "$ROOT" -- wine jogo.exe
 python3 tools/rdna2.py wave32  "$ROOT" -- steam -applaunch 123
 python3 tools/rdna2.py wave64  "$ROOT" -- steam -applaunch 123
 python3 tools/rdna2.py ab      "$ROOT" -- steam -applaunch 123
@@ -26,8 +27,9 @@ launcher.
 
 | Modo | Efeito no processo filho |
 |---|---|
-| `stock` | Remove as chaves de rota e define explicitamente `XEFG_RDNA2_PROFILE=stock` (força `stock` mesmo se o `OptiScaler.ini` ou o padrão da RX 6950 XT ativarem `Hybrid7`). |
-| `hybrid7` | Opt-in oficial RC3 para **AMD Radeon RX 6950 XT (`1002:73a5`, RADV NAVI 21)**: define `XEFG_RDNA2_PROFILE=hybrid7`, `XEFG_RDNA2_DOT4=1` e `XEFG_RDNA2_HYBRID=efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,55e5d6b9:w32,34517926:w32,3453044:w32`. Em qualquer outra GPU, identidade incerta/ambígua, máscara divergente ou shader ausente, o runtime faz fallback automático para `stock` com motivo explícito no log (`wmma_rdna2_profile`). |
+| `stock` | Remove as chaves de rota e define explicitamente `XEFG_RDNA2_PROFILE=stock` (força `stock` mesmo se o `OptiScaler.ini` ou o padrão da RX 6950 XT / RX 6000 elegível ativarem `Hybrid7`). |
+| `hybrid7-experimental` | Override explícito compatível para a máscara fixa do Hybrid7 nas RX 6000 elegíveis no Wine/Proton. O perfil já é automático nessas placas; a seleção explícita é por processo e volta a Stock se os requisitos falharem. Veja [IDs e diagnóstico](COMPATIBILITY.md). |
+| `hybrid7` | Solicita o perfil Hybrid7 oficial/automático para **AMD Radeon RX 6950 XT (`1002:73a5`, RADV NAVI 21)** e para as RX 6000 elegíveis no Wine/Proton: define `XEFG_RDNA2_PROFILE=hybrid7`, `XEFG_RDNA2_DOT4=1` e `XEFG_RDNA2_HYBRID=efbe3788:w32,50f0c205:w32,a3c3caa1:w32,748b0baf:w32,55e5d6b9:w32,34517926:w32,3453044:w32`. Em GPU não elegível, identidade incerta/ambígua, máscara divergente ou shader ausente, o runtime faz fallback automático para `stock` com motivo explícito no log (`wmma_rdna2_profile`). |
 | `wave32` | Define `XEFG_RDNA2_DOT4=1`. |
 | `wave64` | Define `XEFG_RDNA2_DOT4=1` e `XEFG_RDNA2_HYBRID` com a lista `layers=` de `tools/rdna2-ab.txt`. |
 | `ab` | Igual ao perfil de ensaio: copia `tools/rdna2-ab.txt` para `dlssg_to_xefg_ab.txt` durante a execução e o remove ao final. |
@@ -157,3 +159,5 @@ O teste também é chamado por `tools/audit-linux.sh quick`.
   os arquivos CSV originais fora do repositório.
 - O comportamento do jogo ao receber sinais e o fechamento do processo não são
   controlados por este script.
+
+No Steam já aberto, use `XEFG_RDNA2_PROFILE=hybrid7-experimental %command%` como override explícito nas opções do jogo (nas RX 6000 elegíveis o Hybrid7 experimental já é automático no Wine/Proton com WMMA; para forçar Stock, use `XEFG_RDNA2_PROFILE=stock`). O cliente existente pode não herdar o ambiente de um segundo processo Steam. Para o teste direto, passe ao launcher o executável que inicia o jogo com o prefixo correto.

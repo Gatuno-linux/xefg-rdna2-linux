@@ -2186,7 +2186,11 @@ int main()
 		using M = VulkanPolicy::Dot4OverrideMode;
 		using A = VulkanPolicy::AmdArch;
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, false, false) == M::Wave32);
-		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, true, false, false, false) == M::None);
+		// DOT4=0 must keep the WMMA backend available even with conflicting variant flags.
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, true, false, false, false) == M::Wave32);
+		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, true, true, true, false) == M::Wave32);
+		CHECK(VulkanPolicy::ResolveEffectiveD3D12ExecRoute(A::Rdna2, false, false, false, 0)
+			== VulkanPolicy::EffectiveD3D12ExecRoute::Stock);
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, true, false, false) == M::Wave32Split);
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, true, false) == M::Wave64);
 		CHECK(VulkanPolicy::SelectD3D12Dot4OverrideMode(A::Rdna2, false, false, true, true) == M::Wave32);

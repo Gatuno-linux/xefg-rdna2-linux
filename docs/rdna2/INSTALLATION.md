@@ -4,15 +4,15 @@ This guide describes the Linux installer (`install.sh` / `tools/install.py`) and
 the local payload workflow. Installation messages are in Brazilian Portuguese;
 this documentation is in English.
 
-> **Current public state:** this repository is a source-only edition and does
-> not publish a downloadable binary payload. The installer is functional with a
-> locally authorized payload (for example a build from this source or a future
-> authorized release), validates all inputs before writing, and can prepare the
-> pinned MFG-Unlocker program set locally from a user-supplied official
-> MFG-Unlocker v1.7.3 archive. It never downloads files and never accepts
-> third-party licenses on your behalf. See
-> [DISTRIBUTION.md](DISTRIBUTION.md) for why the reference provider DLL is not
-> published yet.
+> **Current public state:** release `v0.2.0-rdna2` ships source and installer
+> tarballs, a 530-file category A/C payload ZIP (including the provider DLL,
+> loader ASI, WMMA/coopmat shaders and manifests) and a redistribution report.
+> `libxess_fg.dll`, OptiScaler and the 145 local MFG-Unlocker program files
+> (category E) are **not** redistributed: the installer extracts the pinned
+> MFG-Unlocker data locally from a user-supplied official v1.7.3 archive after
+> SHA-256 verification. It never downloads files or accepts third-party
+> licenses on your behalf. The Windows x64 build is experimental/manual; see
+> [WINDOWS.md](WINDOWS.md).
 
 ## 1. Requirements
 
@@ -32,17 +32,16 @@ this documentation is in English.
   optional but required when the payload manifest marks entries with
   `source: "mfg_unlocker"`.
 - The RX 6950 XT / RDNA 2 profile is the reference hardware. On other GPUs the
-  installer prints a clear notice; it never activates Hybrid7 or edits
-  `OptiScaler.ini`. Hybrid7 falls back to Stock according to the RC11 runtime
-  policy.
+  installer prints a clear notice; it never edits `OptiScaler.ini` or fixes a
+  profile. On listed RX 6000 cards under Wine/Proton, the runtime selects
+  experimental Hybrid7 automatically when the eligibility checks pass. See
+  [experimental eligibility](COMPATIBILITY.md) for the ID list and fallback rules.
 
 ## 2. Obtain components from official sources
 
 1. Clone or download this public repository (source edition) and run the
    commands below from its root.
-2. Prepare a local payload from a locally authorized build, or wait for a
-   future authorized public binary payload. You can validate the manifest and
-   installer behavior with synthetic fixtures using the test suite.
+2. Download the payload ZIP from the release (`XeFG-RDNA2-Linux-0.2.0-rdna2-payload-<BUILD_ID>.zip`) or prepare a local payload from a locally authorized build. You can validate the manifest and installer behavior with synthetic fixtures using the test suite.
 3. If the payload manifest uses `mfg_unlocker` entries, download the official
    MFG-Unlocker v1.7.3 release ZIP from
    `https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3`. The installer
@@ -181,11 +180,16 @@ Safety properties implemented and covered by tests:
 The installer does not edit `OptiScaler.ini` and does not launch games. Follow
 the OptiScaler/custom-provider layout already supported by your installation and
 select **XeMFG XMX** as the DLSSG replacement/provider in OptiScaler's menu,
-save settings, and restart the game. For a Stock comparison, keep the Stock
-selection or set `XEFG_RDNA2_PROFILE=stock` in the game's launch environment
-only; Hybrid7 is an explicit opt-in on the validated RX 6950 XT (`1002:73a5`)
-RADV identity and falls back to Stock elsewhere. The menu layout and profile
-selection are from RC11 and were not changed by this distribution work.
+save settings, and restart the game. Select **WMMA** as the network path. The
+RX 6950 XT retains automatic Hybrid7; the other listed RX 6000 cards also
+select experimental Hybrid7 automatically under Wine/Proton when identity,
+SM 6.6 and the seven Wave32 shaders validate. No environment variable is
+required. For a Stock comparison, disable the RDNA 2 Hybrid7 option in the
+menu/INI, set `XEFG_RDNA2_PROFILE=stock`, or set `XEFG_RDNA2_DOT4=0` in the
+game's launch environment only. `XEFG_RDNA2_PROFILE=hybrid7-experimental`
+remains accepted as an explicit override; remove it to return to automatic UI
+control. Missing requirements fall back to Stock with `fallback_reason` in
+`wmma_rdna2_profile`.
 
 ## 7. Verification, update, rollback, uninstall
 

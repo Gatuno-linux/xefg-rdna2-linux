@@ -1672,7 +1672,7 @@ void FrameGenerator::ProbeSupport(ID3D12Device* device)
 			const auto curPath = Plugin::options.path.load(std::memory_order_relaxed);
 			const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
 			const bool pathExplicit = Plugin::options.pathExplicit.load(std::memory_order_relaxed);
-			const bool autoRdna2Dp4a = !xefg_wmma::Rdna2Hybrid7Eligible() &&
+			const bool autoRdna2Dp4a = !xefg_wmma::Rdna2PreferWmmaPath() &&
 				xefg_dp4a_perf::ShouldAutoSelectDp4aPerformance(
 					vid, xefg_wmma::IsRdna2(), /*isD3D12=*/true, pathExplicit);
 			const auto resolved = Plugin::ResolveEffectivePath(
@@ -1721,7 +1721,7 @@ static Plugin::Path EffectiveD3D12Path(bool xmxReady)
 	const auto requested = Plugin::options.path.load(std::memory_order_relaxed);
 	const bool needPort = VulkanPolicy::NeedsD3D12PortInstall(static_cast<int32_t>(requested), xmxReady);
 	const uint32_t vid = Plugin::gpuVendorId.load(std::memory_order_relaxed);
-	const bool autoRdna2Dp4a = !xefg_wmma::Rdna2Hybrid7Eligible() &&
+	const bool autoRdna2Dp4a = !xefg_wmma::Rdna2PreferWmmaPath() &&
 		xefg_dp4a_perf::ShouldAutoSelectDp4aPerformance(
 			vid, xefg_wmma::IsRdna2(), /*isD3D12=*/true, Plugin::options.pathExplicit.load(std::memory_order_relaxed));
 	return Plugin::ResolveEffectivePath(
@@ -2827,7 +2827,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 					? (xefg_wmma::Rdna2DefaultStockActive()
 						? "stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
 						: (xefg_wmma::Rdna2OfficialHybrid7Active()
-							? "RDNA 2 Hybrid7 (opt-in)"
+							? "RDNA 2 Hybrid7"
 							: "D3D12 DP4a / dot4"))
 				: "stock D3D12 DXIL fallback";
 			Log::Info("WMMA path active on {} (0x{:04X}): backend={}, cooperative matrix cores: {}",

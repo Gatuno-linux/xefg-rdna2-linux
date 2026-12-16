@@ -1,5 +1,10 @@
 # Distribution architecture — XeFG RDNA 2 Linux/Proton
 
+> **0.2.0-rdna2** adds automatic experimental Hybrid7 for listed RX 6000 adapters (with Stock opt-out), launcher modes and a bilingual Windows x64 testing guide ([WINDOWS.md](WINDOWS.md)).
+>
+> **Current release state (0.2.0-rdna2):** public releases provide source and installer tarballs, a 530-file category A/C payload ZIP (provider DLL, loader ASI, WMMA/coopmat shaders, manifests and `redistribution-report.json`) and `SHA256SUMS`. Category E/B/C local preparation data (the 145 MFG-Unlocker program files, `libxess_fg.dll` and OptiScaler) are not bundled; the 138 category E files remain outside the public ZIP and `blocked` from redistribution. The server-side source tree itself still commits no binaries. The historical strategy comparison below describes the 0.1.0 audit and remains as design rationale; for current requirements see [Compatibility](COMPATIBILITY.md).
+
+
 Decision date: 2026-12-16. Public, sanitized version. See
 [`DISTRIBUTION-AUDIT.md`](DISTRIBUTION-AUDIT.md) for evidence and
 [`DEPENDENCIES.md`](DEPENDENCIES.md) for the component classes.
@@ -62,7 +67,7 @@ flow.
 | 6. Prepare necessary components locally | `tools/prepare_local_deps.py` extracts pinned program set from user-supplied official MFG-Unlocker v1.7.3 ZIP/DLL; `--deps-dir`/`--mfg-unlocker` integrate with installer; shader generation tools documented | Partly automated; local extraction verified; shader regeneration requires DXC/glslang availability | User must obtain official MFG-Unlocker release and a locally authorized payload/DLL build for now |
 | 7. Install RDNA 2 variant | `--install` transactional copy of validated payload, state manifest, hash before/after, lock, recovery | Yes, verified in isolated fixtures | Requires a local payload manifest (currently blocked category E DLL cannot be published) |
 | 8. Open game through usual launcher | Not performed in this audit; no game files/prefixes touched | No | User action; game/launcher compatibility not universally promised |
-| 9. Use Hybrid7 or Stock | Profile logic preserved from RC11; Hybrid7 requires RX 6950 XT identity and shaders; Stock selectable via `XEFG_RDNA2_PROFILE=stock` | No installer profile changes; no OptiScaler.ini editing | User menu/environment choice; game test not done here |
+| 9. Use Hybrid7 or Stock | RX 6950 XT selects Hybrid7 automatically; listed RX 6000 adapters select experimental Hybrid7 automatically under Wine/Proton when identity, SM 6.6 and shaders pass; Stock selectable via menu/INI, `XEFG_RDNA2_PROFILE=stock` or `XEFG_RDNA2_DOT4=0` | No installer profile changes; no OptiScaler.ini editing | User menu/environment choice; additional RX 6000 physical game test not done here |
 | 10. Update/uninstall/restore without losing files | `--verify`, `--update`, `--rollback`, `--uninstall`; only managed files touched; backups and journal; user files preserved | Yes, tested in isolated fixtures | None |
 
 ## 4. Exact public/local/external split

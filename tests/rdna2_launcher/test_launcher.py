@@ -291,6 +291,7 @@ class LauncherTest(unittest.TestCase):
             'wave32': (None, '1', None),
             'wave64': (None, '1', 'aa016078:w64'),
             'hybrid7': ('hybrid7', '1', rdna2.HYBRID7_MASK),
+            'hybrid7-experimental': ('hybrid7-experimental', '1', rdna2.HYBRID7_MASK),
         }
         old_profile = os.environ.get('XEFG_RDNA2_PROFILE')
         os.environ['XEFG_RDNA2_PROFILE'] = 'hybrid7'
@@ -307,7 +308,7 @@ class LauncherTest(unittest.TestCase):
                     self.assertEqual(payload['dot4'], dot4)
                     if hybrid is None:
                         self.assertIsNone(payload['hybrid'])
-                    elif mode == 'hybrid7':
+                    elif mode in ('hybrid7', 'hybrid7-experimental'):
                         self.assertEqual(payload['hybrid'], hybrid)
                     else:
                         self.assertIn(hybrid, payload['hybrid'])

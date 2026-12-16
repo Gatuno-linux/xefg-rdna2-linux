@@ -127,7 +127,7 @@ jobs:
           python tools/build_distribution.py runtime `
             --staging "$staging" `
             --output "_payload-out" `
-            --version "0.1.0-rdna2" `
+            --version "0.2.0-rdna2" `
             --build-id "$buildId" `
             --mark-mfg-unlocker `
             --omit-mfg-from-payload
@@ -144,7 +144,7 @@ jobs:
           assert report["blocking_category_e_count"] == 0, report
 
           payload_root = out / "payload"
-          zip_path = out / f"XeFG-RDNA2-Linux-0.1.0-rdna2-payload-{build_id}.zip"
+          zip_path = out / f"XeFG-RDNA2-Linux-0.2.0-rdna2-payload-{build_id}.zip"
           with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
               for path in sorted(payload_root.rglob("*")):
                   if path.is_file():

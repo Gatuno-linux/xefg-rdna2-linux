@@ -13,7 +13,7 @@ selected OptiScaler root.
 | `OptiScaler.ini vazio` | Your OptiScaler installation is incomplete; re-extract OptiScaler from an official release. The installer will not write there. |
 | `libxess_fg.dll não encontrado` | Copy the unmodified compatible `libxess_fg.dll` (XeFG 1.3.1.78 or 1.3.4.95) from an official OptiScaler/game installation to the OptiScaler root (or `OptiScaler/libxess_fg.dll`). Do not copy an unknown or renamed file. |
 | `libxess_fg.dll incompatível: versão ...` | The runtime version is outside the compatibility range documented in [COMPATIBILITY.md](COMPATIBILITY.md). Use the official compatible OptiScaler/runtime; the installer does not redistribute it. |
-| `payload binário não encontrado` | This public source edition has no bundled binary payload. Supply a locally authorized payload with `--payload-dir`/`--payload-archive` or see [DISTRIBUTION.md](DISTRIBUTION.md). |
+| `payload binário não encontrado` | No payload path was supplied. Download the release payload ZIP or build one locally and pass it with `--payload-dir`/`--payload-archive`; see [INSTALLATION.md](INSTALLATION.md) and [DISTRIBUTION.md](DISTRIBUTION.md). For manual Windows testing see [WINDOWS.md](WINDOWS.md). |
 | `manifesto do payload inválido` / `schema não suportado` | The payload `manifest.json` is missing, not JSON, wrong schema, has unsafe paths or missing fields. Rebuild the payload with `tools/build_distribution.py runtime` and inspect it with `python3 -m json.tool`. |
 | `SHA-256 divergente para ...` / `tamanho divergente` | A payload or dependency file is corrupt, mixed from another revision, or changed after manifest generation. Do not bypass; regenerate the payload/dependency from a trusted local source. |
 | `build_id.txt ... difere do manifesto` or `a DLL não contém o identificador compilado` | The payload mixes files from different builds/revisions. Use a single consistent build; the installer refuses before writing. |
@@ -28,8 +28,8 @@ selected OptiScaler root.
 | `snapshot de rollback ausente ou corrompido` | The rollback backup in `.xefg-rdna2/backups` is missing. Restore from your own backup; the installer will not invent a previous state. |
 | `instalação existente detectada; use --update` | A managed installation already exists and the new payload differs. Use `--update` (or `--install` with the same version for an idempotent check). |
 | `rollback concluído` after first install | For a first install there was no earlier managed state; rollback removed only managed files and left user files intact. |
-| GPU notice outside `1002:73a5` | Informational. The installer does not enable Hybrid7 or change `OptiScaler.ini`. On other GPUs use the documented Stock path; Hybrid7 fallback is handled by the runtime. |
-| `Payload: não incluído nesta edição de código-fonte` in doctor | Expected for the public source-only edition. The installer itself and local dependency preparation are available; see [DISTRIBUTION.md](DISTRIBUTION.md). |
+| GPU notice outside `1002:73a5` | Informational. The installer does not edit `OptiScaler.ini` or fix profiles. On listed RX 6000 cards under Wine/Proton, the runtime selects experimental Hybrid7 automatically when the [eligibility](COMPATIBILITY.md) checks pass. Check the active GPU, WMMA path, shaders and `fallback_reason` in `wmma_rdna2_profile`; disable the menu/INI option or set `XEFG_RDNA2_PROFILE=stock` for Stock. |
+| `Payload: não incluído nesta edição de código-fonte` in doctor | Expected when `--payload-dir`, `--payload-archive` or `XEFG_PAYLOAD_DIR` is omitted. Download the release payload ZIP or point the installer to a local payload; see [INSTALLATION.md](INSTALLATION.md). |
 | Invalid ZIP error (`nome proibido`, `link simbólico`, `caminho absoluto`, `tamanho`) | The archive failed the safe extraction policy. Do not extract it into the OptiScaler folder manually; rebuild/repackage it from trusted local files. |
 
 ## State, logs and reporting
