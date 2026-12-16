@@ -1,0 +1,93 @@
+name: Windows clean A-only build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout official Khronos Vulkan-Headers v1.4.363
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: v1.4.363
+          path: _deps/Vulkan-Headers
+          persist-credentials: false
+
+      - name: Generate GPL HLSL shader headers with DXC
+        shell: pwsh
+        run: |
+          python tools/generate_shader_headers.py
+
+      - name: Build provider DLL and loader ASI (Release x64)
+        shell: pwsh
+        run: |
+          $buildId = "${{ github.sha }}".Substring(0, 12)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          if (-not $msbuild) { throw "MSBuild.exe not found" }
+          $vkInclude = (Resolve-Path "_deps/Vulkan-Headers/include").Path
+          & $msbuild dlssg-to-xefg.sln `
+            /m `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:XefgBuildId=$buildId `
+            /p:VulkanIncludeDir="$vkInclude"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate PE exports (DLL 25/25 and ASI 2/2)
+        shell: pwsh
+        run: |
+          python tools/CheckExports.py bin/Release/dlssg_to_xefg_intel_is_better.dll
+          python tools/CheckExports.py bin/Release/dlssg_to_xefg_loader.asi
+
+      - name: Stage and verify category A-only runtime payload
+        shell: pwsh
+        run: |
+          $buildId = "${{ github.sha }}".Substring(0, 12)
+          $staging = "_staging"
+          New-Item -ItemType Directory -Force -Path "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$staging/plugins" | Out-Null
+          Copy-Item "bin/Release/dlssg_to_xefg_intel_is_better.dll" "$staging/custom/XeMFG XMX/dlssg/"
+          Copy-Item "bin/Release/dlssg_to_xefg_loader.asi" "$staging/plugins/"
+          Set-Content -NoNewline -Encoding Ascii -Path "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt" -Value $buildId
+          Copy-Item "LICENSE" "$staging/custom/XeMFG XMX/dlssg/LICENSE"
+          Copy-Item "NOTICE.md" "$staging/custom/XeMFG XMX/dlssg/NOTICE.md"
+          Copy-Item "src/vulkan/LICENSE-MFG-Unlocker.txt" "$staging/custom/XeMFG XMX/dlssg/LICENSE-MFG-Unlocker.txt"
+          Copy-Item "third_party/minhook/LICENSE.txt" "$staging/custom/XeMFG XMX/dlssg/LICENSE-MinHook.txt"
+          Copy-Item "third_party/xefg_mfg_programs/vulkan/programs.tsv" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/programs.tsv"
+          Copy-Item "third_party/xefg_mfg_programs/vulkan/LICENSE" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/LICENSE"
+          Copy-Item "third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt" "$staging/custom/XeMFG XMX/dlssg/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt"
+
+          python tools/build_distribution.py runtime `
+            --staging "$staging" `
+            --output "_payload-out" `
+            --version "0.1.0-rdna2" `
+            --build-id "$buildId" `
+            --mark-mfg-unlocker `
+            --omit-mfg-from-payload
+
+          python -c "import json; r = json.load(open('_payload-out/redistribution-report.json')); assert r['publishable'] is True, r; assert r['blocking_category_e_count'] == 0, r; print('A-only payload verified:', r['files_by_category'])"
+
+          Compress-Archive -Path "_payload-out/payload/*" -DestinationPath "_payload-out/XeFG-RDNA2-Linux-0.1.0-rdna2-payload-${buildId}.zip" -Force
+
+      - name: Upload A-only test payload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xefg-rdna2-a-only-payload
+          path: |
+            _payload-out/XeFG-RDNA2-Linux-*.zip
+            _payload-out/redistribution-report.json
+            _payload-out/SHA256SUMS
+          retention-days: 14

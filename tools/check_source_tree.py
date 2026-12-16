@@ -14,7 +14,7 @@ def git(*args):
 def validate_manifest(manifest):
     expected = {"third_party/glslang/glslang.exe"}
     expected.update("src/MfgPort/" + name + ".h" for name in
-                    ("HalfInputs", "XeFGFlowUp", "XeFGSplatPadded", "RuntimeLayout.generated"))
+                    ("HalfInputs", "XeFGFlowUp", "XeFGSplatPadded"))
     for key in [*range(7400, 7483), "input_copy_0", "input_copy_1", "input_copy_2"]:
         expected.add(f"third_party/xefg_mfg_programs/vulkan/{key}.spv")
     if (set(manifest) != expected

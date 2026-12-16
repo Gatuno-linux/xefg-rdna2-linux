@@ -74,14 +74,22 @@ class PublicFlowTest(unittest.TestCase):
         self.assertEqual(ignored, ["README-VI.md"])
         by_path = {entry["path"]: entry for entry in manifest["files"]}
         self.assertEqual(by_path[PROVIDER_REL]["role"], "provider_dll")
-        self.assertEqual(by_path[PROVIDER_REL]["category"], "E")
+        self.assertEqual(by_path[PROVIDER_REL]["category"], "A")
         self.assertEqual(by_path[BUILD_ID_REL]["role"], "build_id")
         self.assertEqual(by_path["custom/XeMFG XMX/dlssg/xefg_mfg_programs/34510306390392534204181.dxil"]["source"],
                          "mfg_unlocker")
         self.assertEqual(by_path["custom/XeMFG XMX/dlssg/xefg_mfg_programs/wmma/aa016078.dxbc"]["category"], "C")
         report = build.summary_report(manifest, components)
-        self.assertFalse(report["publishable"])
-        self.assertEqual(report["files_by_category"]["E"], 5)
+        self.assertTrue(report["publishable"])
+        self.assertEqual(report["blocking_category_e_count"], 0)
+        self.assertEqual(report["files_by_category"]["E"], 3)
+
+        # Without marking MFG-Unlocker files as local, category E files in payload block publication.
+        manifest_unmarked, _ = build.build_manifest_from_staging(
+            staging, "0.1.0-rdna2", DEFAULT_BUILD_ID, components, REPO, mark_mfg_unlocker=False)
+        report_unmarked = build.summary_report(manifest_unmarked, components)
+        self.assertFalse(report_unmarked["publishable"])
+        self.assertEqual(report_unmarked["blocking_category_e_count"], 3)
 
         # Unknown/unclassified file must be rejected rather than silently packed.
         (staging / "unexpected.bin").write_bytes(b"x")
@@ -114,7 +122,9 @@ class PublicFlowTest(unittest.TestCase):
         self.assertEqual(sources["custom/XeMFG XMX/dlssg/xefg_mfg_programs/programs.tsv"], "mfg_unlocker")
         self.assertFalse((output / "payload/custom/XeMFG XMX/dlssg/xefg_mfg_programs/programs.tsv").exists())
         self.assertTrue((output / "SHA256SUMS").is_file())
-        self.assertIn("blocking_category_e_count", (output / "redistribution-report.json").read_text())
+        rep = json.loads((output / "redistribution-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep["blocking_category_e_count"], 0)
+        self.assertTrue(rep["publishable"])
 
     def test_candidate_metadata_has_no_personal_paths(self):
         text = (REPO / "packaging/components.json").read_text(encoding="utf-8")

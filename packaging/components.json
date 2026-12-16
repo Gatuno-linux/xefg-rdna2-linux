@@ -117,7 +117,7 @@
       "files": [
         "custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better.dll"
       ],
-      "generation": "Cross-build with tools/cross-build-rdna2.sh or MSBuild using the vcxproj files; embeds the four generated headers, the input-copy SPIR-V arrays and MIT/BSD/GPL code listed in NOTICE.md.",
+      "generation": "Windows MSVC/DXC build (GitHub Actions windows-latest) or cross-build with tools/cross-build-rdna2.sh; embeds the 3 project-owned HLSL headers (generated from tracked GPL HLSL via DXC), the MIT input-copy SPIR-V arrays and pure numeric RVA tables in src/MfgPort/RuntimeLayout.h (no Intel witness bytes).",
       "license": "GPL-3.0-or-later for own code; MIT for MFG-Unlocker portions; BSD-2-Clause for MinHook; see NOTICE.md",
       "notices": [
         "LICENSE",
@@ -129,15 +129,15 @@
       "runtime_required": true,
       "rdna2_required": true,
       "local_generation": true,
-      "substitution": "No proprietary code; rebuilding from public source requires the generated headers and an MSVC CRT/Windows SDK toolchain.",
-      "redistribution_conditions": "Blocked for public redistribution in this audit because the compiled image embeds all 82 Intel-derived byte witnesses from src/MfgPort/RuntimeLayout.generated.h (category E) plus compiled shader tables. Intel's XeSS SDK license permits only unmodified binary redistribution and prohibits reverse engineering, decompilation or disassembly. Do not publish until this component is removed or its terms are clarified.",
+      "substitution": "Clean-room numeric RVA table in src/MfgPort/RuntimeLayout.h replaces RuntimeLayout.generated.h; rebuilds cleanly from tracked public sources with DXC + MSVC/Windows SDK + Vulkan-Headers.",
+      "redistribution_conditions": "Authorized under GPL-3.0-or-later when built from the clean public tree without RuntimeLayout.generated.h (category A), accompanied by LICENSE, NOTICE.md and third-party notices. Legacy RC11 builds that embedded RuntimeLayout.generated.h remain non-publishable.",
       "evidence": [
-        "Embedded byte witnesses verified by exact search of all 82 arrays in the RC11 reference DLL (evidence inventory/rc11)",
-        "https://raw.githubusercontent.com/intel/xess/main/LICENSE.txt (Intel Simplified Software License, consulted 2026-12-16)",
+        "src/MfgPort/RuntimeLayout.h uses pure numeric RVAs keyed by module version + PE TimeDateStamp + SizeOfImage (zero Intel code bytes)",
+        "HalfInputs.hlsl, XeFGFlowUp.hlsl and XeFGSplatPadded.hlsl are tracked GPL-3.0 sources compiled via DXC",
         "https://github.com/dashdogy/MFG-Unlocker/blob/main/NOTICE.md (consulted 2026-12-16)"
       ],
-      "decision": "Exclude from the proposed public distribution (category E); keep only an audited local candidate outside Git.",
-      "category": "E"
+      "decision": "Eligible for public A-only binary release when built cleanly from the updated tree (category A); legacy RC11 witness-bearing DLL remains excluded.",
+      "category": "A"
     },
     {
       "id": "loader-asi",
@@ -183,18 +183,17 @@
         "NOTICE.md",
         "src/vulkan/LICENSE-MFG-Unlocker.txt"
       ],
-      "build_required": true,
+      "build_required": false,
       "runtime_required": false,
-      "rdna2_required": true,
+      "rdna2_required": false,
       "local_generation": false,
-      "substitution": "No public-source generator; a clean-room implementation would be a functional code change requiring separate validation.",
-      "redistribution_conditions": "Category E: do not redistribute publicly. Intel's XeSS license prohibits reverse engineering, decompilation or disassembly and only permits unmodified binary redistribution with notice; MFG-Unlocker's MIT carve-out does not establish rights to these bytes. Rebuilding a DLL locally still embeds the witnesses unless the component is replaced.",
+      "substitution": "Replaced in src/MfgPort/RuntimeLayout.h by a pure numeric RVA table keyed by version + PE TimeDateStamp + SizeOfImage.",
+      "redistribution_conditions": "Category E (legacy/removed): never redistribute publicly. No longer required by the build or included in external-sha256.json.",
       "evidence": [
-        "external-sha256.json pins sha256 c8fc3211...; all 82 arrays byte-identical to MFG-Unlocker source file fetched 2026-12-16",
-        "https://raw.githubusercontent.com/dashdogy/MFG-Unlocker/main/source/native/xess/runtime_layout.generated.h (consulted 2026-12-16)",
+        "Removed from src/MfgPort/RuntimeLayout.h, dlssg-to-xefg.vcxproj and external-sha256.json",
         "https://raw.githubusercontent.com/intel/xess/main/LICENSE.txt (consulted 2026-12-16)"
       ],
-      "decision": "Exclude from the proposed public distribution (category E); keep outside Git and document as a blocker for publishing a provider DLL.",
+      "decision": "Removed from the build and permanently excluded from public distribution (category E).",
       "category": "E"
     },
     {
@@ -766,7 +765,7 @@
       "match": "^custom/XeMFG XMX/dlssg/dlssg_to_xefg_intel_is_better\\.dll$",
       "component": "provider-dll",
       "role": "provider_dll",
-      "category": "E"
+      "category": "A"
     },
     {
       "match": "^plugins/dlssg_to_xefg_loader\\.asi$",
@@ -802,7 +801,7 @@
       "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id\\.txt$",
       "component": "provider-dll",
       "role": "build_id",
-      "category": "E"
+      "category": "A"
     },
     {
       "match": "^custom/XeMFG XMX/dlssg/xefg_mfg_programs/LICENSE$",

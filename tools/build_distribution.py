@@ -179,14 +179,14 @@ def build_manifest_from_staging(staging: Path, version: str, build_id: str,
 
 
 def summary_report(manifest: dict, components: dict) -> dict:
-    comp_by_id = components_by_id(components)
     categories = Counter(entry["category"] for entry in manifest["files"])
+    payload_categories = Counter(entry["category"] for entry in manifest["files"] if entry["source"] == "payload")
     sources = Counter(entry["source"] for entry in manifest["files"])
     bytes_by_category = Counter()
     blocking = []
     for entry in manifest["files"]:
         bytes_by_category[entry["category"]] += entry["size"]
-        if entry["category"] == "E":
+        if entry["category"] == "E" and entry["source"] == "payload":
             blocking.append(entry["path"])
     return {
         "name": manifest["name"],
@@ -195,13 +195,14 @@ def summary_report(manifest: dict, components: dict) -> dict:
         "file_count": len(manifest["files"]),
         "bytes_by_category": {key: bytes_by_category[key] for key in sorted(bytes_by_category)},
         "files_by_category": {key: categories[key] for key in sorted(categories)},
+        "payload_files_by_category": {key: payload_categories[key] for key in sorted(payload_categories)},
         "files_by_source": {key: sources[key] for key in sorted(sources)},
-        "publishable": categories.get("E", 0) == 0 and categories.get("B", 0) == 0,
-        "blocking_category_e_count": categories.get("E", 0),
+        "publishable": len(blocking) == 0 and payload_categories.get("B", 0) == 0,
+        "blocking_category_e_count": len(blocking),
         "blocking_category_e_paths": blocking,
         "categories": components.get("category_definitions", {}),
         "notes": [
-            "Category E files must never be published; they are listed only for local audit.",
+            "Category E files must never be published in a payload; source='mfg_unlocker' entries are prepared locally by the user.",
             "Category B requirements are user-supplied dependencies and are not part of the payload.",
             "Category C files are local preparation artifacts; keep them out of a source-only public package.",
         ],

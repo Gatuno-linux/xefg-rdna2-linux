@@ -162,7 +162,6 @@
     <ClInclude Include="src\MfgPort\XeFGSplatPadded.h" />
     <ClInclude Include="src\MfgPort\MfgPortLog.h" />
     <ClInclude Include="src\MfgPort\ModelPort.h" />
-    <ClInclude Include="src\MfgPort\RuntimeLayout.generated.h" />
     <ClInclude Include="src\MfgPort\RuntimeLayout.h" />
     <ClInclude Include="src\MfgPort\RuntimePayload.h" />
     <ClInclude Include="src\MfgPort\Sha256.h" />

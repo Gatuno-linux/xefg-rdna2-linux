@@ -174,10 +174,14 @@ def check_components(repo: Path) -> dict:
     if missing_ids:
         raise CheckError(f"components.json lacks required entries: {missing_ids}")
     by_id = {item["id"]: item for item in components}
-    for required_blocking in ("provider-dll", "runtime-layout-generated", "mfg-dxil-programs",
+    for required_blocking in ("runtime-layout-generated", "mfg-dxil-programs",
                               "mfg-vulkan-programs"):
         if by_id[required_blocking]["category"] != "E":
             raise CheckError(f"{required_blocking} must remain category E under this audit")
+    if by_id["runtime-layout-generated"]["build_required"]:
+        raise CheckError("runtime-layout-generated must not be build_required after numeric RVA migration")
+    if by_id["provider-dll"]["category"] != "A":
+        raise CheckError("provider-dll should be category A once RuntimeLayout.generated.h is removed")
     rules = data.get("runtime_rules")
     if not isinstance(rules, list) or not rules:
         raise CheckError("runtime_rules missing")
@@ -210,11 +214,11 @@ def check_external_manifest(repo: Path) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
     expected = {"third_party/glslang/glslang.exe"}
     expected.update(f"src/MfgPort/{name}.h" for name in
-                    ("HalfInputs", "XeFGFlowUp", "XeFGSplatPadded", "RuntimeLayout.generated"))
+                    ("HalfInputs", "XeFGFlowUp", "XeFGSplatPadded"))
     for key in [*range(7400, 7483), "input_copy_0", "input_copy_1", "input_copy_2"]:
         expected.add(f"third_party/xefg_mfg_programs/vulkan/{key}.spv")
-    if set(data) != expected or len(data) != 91:
-        raise CheckError("external-sha256.json must have the 91 pinned external inputs")
+    if set(data) != expected or len(data) != 90:
+        raise CheckError("external-sha256.json must have the 90 pinned external inputs")
     if not all(re.fullmatch(r"[a-f0-9]{64}", value) for value in data.values()):
         raise CheckError("external-sha256.json contains an invalid hash")
     return data

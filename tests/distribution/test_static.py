@@ -36,21 +36,21 @@ class StaticDistributionTest(unittest.TestCase):
     def test_components_metadata_and_hashes(self):
         data = json.loads((REPO / "packaging/components.json").read_text(encoding="utf-8"))
         external = json.loads((REPO / "external-sha256.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(external), 91)
+        self.assertEqual(len(external), 90)
         by_id = {item["id"]: item for item in data["components"]}
         for cid in ("runtime-layout-generated", "halfinputs-header", "xefgflowup-header",
                     "xefgsplatpadded-header", "glslang-windows-exe"):
             self.assertIn(cid, by_id)
             self.assertIn(by_id[cid]["category"], "ABCDE")
         self.assertEqual(by_id["runtime-layout-generated"]["category"], "E")
-        self.assertEqual(by_id["provider-dll"]["category"], "E")
+        self.assertFalse(by_id["runtime-layout-generated"]["build_required"])
+        self.assertEqual(by_id["provider-dll"]["category"], "A")
         self.assertEqual(by_id["glslang-windows-exe"]["category"], "D")
         self.assertIn("glslangValidator", by_id["glslang-windows-exe"]["substitution"])
         for cid, rel in (
             ("halfinputs-header", "src/MfgPort/HalfInputs.h"),
             ("xefgflowup-header", "src/MfgPort/XeFGFlowUp.h"),
             ("xefgsplatpadded-header", "src/MfgPort/XeFGSplatPadded.h"),
-            ("runtime-layout-generated", "src/MfgPort/RuntimeLayout.generated.h"),
             ("glslang-windows-exe", "third_party/glslang/glslang.exe"),
         ):
             self.assertEqual(by_id[cid]["sha256"], external[rel])
@@ -179,7 +179,7 @@ class StaticDistributionTest(unittest.TestCase):
 
     def test_workflows_permissions_pinning_and_inactive_template(self):
         workflows = sorted((REPO / ".github/workflows").glob("*.yml"))
-        self.assertEqual([p.name for p in workflows], ["linux.yml"])
+        self.assertEqual([p.name for p in workflows], ["linux.yml", "windows-build.yml"])
         active = (REPO / ".github/workflows/linux.yml").read_text(encoding="utf-8")
         self.assertIn("permissions:", active)
         self.assertIn("contents: read", active)
@@ -193,6 +193,15 @@ class StaticDistributionTest(unittest.TestCase):
         self.assertIn("audit-linux.sh quick", active)
         self.assertNotIn("gh release", active)
         self.assertNotIn("docker push", active)
+        win = (REPO / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        self.assertIn("permissions:", win)
+        self.assertIn("contents: read", win)
+        self.assertNotIn("contents: write", win)
+        self.assertNotIn("pull_request_target", win)
+        self.assertRegex(win, r"uses:\s+actions/checkout@[0-9a-f]{40}")
+        self.assertIn("tools/generate_shader_headers.py", win)
+        self.assertIn("tools/CheckExports.py", win)
+        self.assertNotIn("gh release", win)
         template = REPO / "docs/ci-disabled/release-distribution.yml"
         self.assertTrue(template.is_file())
         text = template.read_text(encoding="utf-8")
