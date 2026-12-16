@@ -203,7 +203,7 @@ inline Layout Discover(HMODULE module, bool fg) {
     const auto versionFn = GetProcAddress(module, fg ? "xefgSwapChainGetVersion" : "xellGetVersion");
     const auto address = reinterpret_cast<uintptr_t>(versionFn);
     const auto base = reinterpret_cast<uintptr_t>(module);
-    struct Version { uint16_t major, minor, patch, build; } value{};
+    struct Version { uint16_t major, minor, patch, reserved; } value{};
     if (!versionFn || address < base || address - base > UINT32_MAX
         || !image.Range(uint32_t(address - base), 5, 1)
         || reinterpret_cast<int(__cdecl*)(Version*)>(versionFn)(&value) != 0)
@@ -215,7 +215,7 @@ inline Layout Discover(HMODULE module, bool fg) {
             if (image.TimeDateStamp() != known.timeDateStamp
                 || image.SizeOfImage() != known.sizeOfImage
                 || value.major != known.major || value.minor != known.minor
-                || value.patch != known.patch || value.build != known.build)
+                || value.patch != known.patch)
                 continue;
 
             Layout result{known.name, known.fields, {}};
@@ -263,9 +263,9 @@ inline Layout Discover(HMODULE module, bool fg) {
     }
 
     char detail[160]{};
-    std::snprintf(detail, sizeof(detail), "%s (ver=%u.%u.%u.%u ts=0x%08x img=0x%x)",
+    std::snprintf(detail, sizeof(detail), "%s (ver=%u.%u.%u ts=0x%08x img=0x%x)",
                   fg ? "fg_layout_not_supported" : "ll_layout_not_supported",
-                  value.major, value.minor, value.patch, value.build,
+                  value.major, value.minor, value.patch,
                   image.TimeDateStamp(), image.SizeOfImage());
     throw std::runtime_error(detail);
 }
