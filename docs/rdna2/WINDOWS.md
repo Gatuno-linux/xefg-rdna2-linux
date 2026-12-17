@@ -1,6 +1,6 @@
 # Windows x64 · teste experimental guiado (PT-BR e English)
 
-> **Aviso importante / Important warning:** o foco oficial e validado deste projeto é **Linux + Steam/Proton (RADV)**. O build Windows x64 é compilado e verificado pela CI (PE32+ x64, exportações e shaders), mas **não foi validado em jogo nativo no Windows/Adrenalin**. Use apenas em uma instalação de teste, com backup. / The officially validated focus is **Linux + Steam/Proton (RADV)**. The Windows x64 build is compiled and checked by CI (PE32+ x64, exports and shaders), but it has **not been validated in a native Windows/Adrenalin game session**. Use only in a test installation, with backups.
+> **Aviso importante / Important warning:** o foco oficial e validado deste projeto é **Linux + Steam/Proton (RADV)**. O build Windows x64 é compilado e verificado pela CI (PE32+ x64, exportações e shaders) e, em 17/12/2026, teve validação em jogo nativo no Windows 11 Pro 26H2 com RX 6950 XT, FFXVI 1.03 (D3D12, 2560×1440, FG 3×, modelo 16) e Hybrid7; consulte a seção de validação abaixo. Essa validação cobre a configuração de referência e a linha de build `fa83858f7f87`; outras GPUs, jogos, drivers e variantes não foram testados nativamente. Use uma instalação de teste e faça backup. / The officially validated focus is **Linux + Steam/Proton (RADV)**. The Windows x64 build is compiled and checked by CI (PE32+ x64, exports and shaders), and on 2026-12-17 it was validated in native Windows 11 Pro 26H2 gameplay with the RX 6950 XT, FFXVI 1.03 (D3D12, 2560×1440, 3× FG, model 16) and Hybrid7; see the validation section below. That validation covers the reference configuration and the `fa83858f7f87` build line; other GPUs, games, drivers and variants were not tested natively. Use a test installation and keep backups.
 
 ## Português (Brasil)
 
@@ -8,11 +8,34 @@
 
 | GPU | Comportamento no Windows nativo |
 | --- | --- |
-| RX 6950 XT (`1002:73a5`) | Pode selecionar **Hybrid7** automaticamente no caminho **WMMA** se identidade, SM 6.6, DOT4 e os sete shaders forem aceitos. Ainda assim, o comportamento nativo no Windows não foi testado em jogo. |
-| Outras RX 6000 da [lista elegível](COMPATIBILITY.md) (`73af`, `73bf`, `73df`, `73e0`, `73ef`, `73ff`, `7424`, `743f`) | Permanecem em **Stock** no Windows nativo. Se Hybrid7 for solicitado, o motivo registrado é `experimental_requires_wine`; o Hybrid7 experimental automático é restrito a Wine/Proton. Para testar Hybrid7 nessas placas, use Linux + Steam/Proton/Wine. |
+| RX 6950 XT (`1002:73a5`) | Seleciona **Hybrid7** automaticamente no caminho **WMMA** quando identidade, SM 6.6, DOT4 e os sete shaders são aceitos. **Validado em jogo no Windows 11** na configuração de referência (FFXVI 1.03, D3D12, 2560×1440, FG 3×, modelo 16, Hybrid7; 17/12/2026); mantenha o build original para uso diário. |
+| Outras RX 6000 da [lista elegível](COMPATIBILITY.md) (`73af`, `73bf`, `73df`, `73e0`, `73ef`, `73ff`, `7424`, `743f`) | Permanecem em **Stock** no Windows nativo. Se Hybrid7 for solicitado, o motivo registrado é `experimental_requires_wine`; o Hybrid7 experimental automático é restrito a Wine/Proton. Não há validação física dessas placas no Windows nativo. Para testar Hybrid7 nessas placas, use Linux + Steam/Proton/Wine. |
 | Outras GPUs | **Stock** ou não suportadas, conforme a política normal. |
 
-Você ainda pode usar o Windows para testar o build, o caminho WMMA/Stock, a instalação manual e a coleta de logs — e é isso que esta página ensina.
+Além da configuração de referência validada, você pode usar o Windows para testar o build, o caminho WMMA/Stock, a instalação manual e a coleta de logs — e é isso que esta página ensina.
+
+### Validação em jogo no Windows 11 nativo (17/12/2026)
+
+O build público Windows x64 `v0.2.0-rdna2` (`fa83858f7f87`, DLL provedora do payload com SHA-256 `323f481b…`) foi testado e aprovado em jogo no Windows 11 Pro 26H2 x64 (build 26300.10251), com AMD Radeon RX 6950 XT (`1002:73a5`, AMD Software 26.12.1 / driver `32.0.21045.35002`), Final Fantasy XVI 1.03 (D3D12, 2560×1440, FG 3×, `frameCount=2`, modelo 16), `libxess_fg.dll` Intel 1.3.1.78 não modificada e OptiScaler 10.0.0-dev `d5d0bb91`.
+
+Quatro sessões nativas registraram `programs_build` `fa83858f7f87`, GPU `0x73A5` via DXCore sem ambiguidade, WMMA ativo, `First XeFG::Execute` em 2560×1440, modelo 16 ativo, `execute_success=true`, `warn=0`, `fail=0` e `Session end (clean exit)`:
+
+| Sessão | Perfil efetivo | `fallback_reason` | Wave32 / Wave64 | `used_dot4` | Resultado |
+| --- | --- | --- | --- | --- | --- |
+| Stock (`XEFG_RDNA2_PROFILE=stock`) | `stock` | `profile_stock` | 0 / 0 | `false` | WMMA Stock com 28 despachos Stock, sem substituições |
+| Auto (sem override; `Rdna2Hybrid7=true` no INI) | `hybrid7` | `none` | 12 / 0 | `true` | Máscara `0x1C238`, 0 fallbacks |
+| Hybrid7 (`XEFG_RDNA2_PROFILE=hybrid7-experimental`) | `hybrid7` | `none` | 12 / 0 | `true` | Máscara `0x1C238`, 0 fallbacks |
+| Fallback (`XEFG_RDNA2_PROFILE=hybrid7-experimental`, `XEFG_RDNA2_DOT4=0`) | `stock` | `rdna2_dot4_env_off` | 0 / 0 | `false` | WMMA Stock com 28 despachos Stock, sem troca para XMX Port |
+
+Em todas as sessões, `fallback_dispatches=0`; os números de Wave32/Wave64 são a amostra do evento `wmma_rdna2_dispatch`, não o total da partida. A seleção automática na RX 6950 XT, o override explícito de Hybrid7 e o fallback para Stock com DOT4 desligado funcionaram como documentado.
+
+**Avaliação adicional da reconstrução (experimental, local):** a campanha da rodada 15 comparou a reconstrução original do modelo 16 com variantes locais `h_reuse`/mista (`h_reuse` na primeira interpolação e original na segunda), compiladas com MSVC 2022 a partir do mesmo código-fonte com patch opt-in e build ID interno `fa83858f7f87` (builds locais `integration_r15`/`integration_mixed`). Essas variantes e o DXIL experimental não fazem parte do payload público nem deste repositório. Resultados:
+
+- **Correção e bit-exatidão:** 51 casos expandidos e fuzz de 3.000 casos (`h_reuse`/`direct_reuse`; 1.000 para `h`/`direct`) bit-exatos em U0–U3; em jogo, 20 eventos (12 I1 + 8 I2, incluindo movimento W/D em V5) produziram 60 comparações candidato×original de 58.982.400 B ativos = 3.538.944.000 B, com zero diferenças.
+- **Tempos de GPU:** 7.740 pares úteis em 4 sessões pareadas. O `h_reuse` puro melhorou I1 (~5–6%) mas piorou I2 (~3,2–4,8%); a variante mista venceu o original em 6/6 ciclos da sessão TM (par 659,68 → 646,90 µs, −1,94%; I1 −5,10%; I2 +0,32% dentro do ruído), sem custo material de troca de PSO. RGP/SPM (14 capturas; 8 válidas, 6 excluídas por janela incompleta) confirmou a identidade exata de ISA e o equilíbrio de L2 misses (I1 ~1,314 M no `h_reuse` contra ~839 mil no original; I2 ~886–890 mil no original contra ~1,60–1,63 M no `h_reuse` puro).
+- **FPS:** no ABBA de 4 sessões válidas de 120 s (PresentMon por PID, mesma câmera/save, mesma DLL local limpa `integration_mixed` nas variantes A/B, com A usando a reconstrução original sem substituição e B a variante mista), a variante original apresentou 167,875 e 167,600 FPS e a mista, 175,358 e 166,708 FPS. A dispersão de 5,2% entre as duas sessões da mesma variante mista é muito maior que o efeito físico esperado (~0,07–0,10% de um quadro): **empate em FPS, sem ganho perceptível demonstrado**. A recomendação para uso diário é **manter o build original**; a variante mista ficou apenas como estudo local, não instalada.
+
+**Escopo e limitações:** a validação cobre a configuração de referência acima (RX 6950 XT, Windows 11 Pro 26H2, FFXVI 1.03, D3D12, 2560×1440, FG 3×, modelo 16, Hybrid7, driver `32.0.21045.35002`, `libxess_fg.dll` 1.3.1.78 e OptiScaler `d5d0bb91`). Não foram testadas outras GPUs, jogos, resoluções, drivers ou combinações de FG/perfil; as demais RX 6000 continuam limitadas a Stock no Windows nativo (`experimental_requires_wine`). A qualidade visual foi inspecionada em capturas estáticas e de movimento, sem análise quadro a quadro/vídeo ou medição de latência; não há promessa de ganho de FPS. O overlay do OptiScaler exibiu o rótulo "XeMFG XMX off" em algumas capturas, divergente do log, que confirmou Hybrid7, modelo 16 e `frameCount=2` ativos; use o log como referência. O caminho Linux/Vulkan não foi alterado nem revalidado por esta campanha.
 
 ### Requisitos
 
@@ -177,11 +200,34 @@ Inclua versão do Windows, modelo da GPU e ID PCI (`Get-CimInstance Win32_VideoC
 
 | GPU | Native Windows behavior |
 | --- | --- |
-| RX 6950 XT (`1002:73a5`) | May automatically select **Hybrid7** on the **WMMA** path when identity, SM 6.6, DOT4 and the seven shaders pass. Native Windows gameplay is still unvalidated. |
-| Other RX 6000 cards in the [eligible list](COMPATIBILITY.md) (`73af`, `73bf`, `73df`, `73e0`, `73ef`, `73ff`, `7424`, `743f`) | Stay on **Stock** on native Windows. If Hybrid7 is requested, the logged reason is `experimental_requires_wine`; automatic experimental Hybrid7 is restricted to Wine/Proton. Use Linux + Steam/Proton/Wine to test Hybrid7 on these cards. |
+| RX 6950 XT (`1002:73a5`) | Automatically selects **Hybrid7** on the **WMMA** path when identity, SM 6.6, DOT4 and the seven shaders pass. **Validated in native Windows 11 gameplay** in the reference configuration (FFXVI 1.03, D3D12, 2560×1440, 3× FG, model 16, Hybrid7; 2026-12-17); keep the original build for daily use. |
+| Other RX 6000 cards in the [eligible list](COMPATIBILITY.md) (`73af`, `73bf`, `73df`, `73e0`, `73ef`, `73ff`, `7424`, `743f`) | Stay on **Stock** on native Windows. If Hybrid7 is requested, the logged reason is `experimental_requires_wine`; automatic experimental Hybrid7 is restricted to Wine/Proton. These cards have no physical native Windows validation. Use Linux + Steam/Proton/Wine to test Hybrid7 on these cards. |
 | Other GPUs | **Stock** or unsupported, following the normal policy. |
 
-You can still use Windows to test the build, the WMMA/Stock path, manual installation and log collection — this page shows how.
+Beyond the validated reference configuration, you can use Windows to test the build, the WMMA/Stock path, manual installation and log collection — this page shows how.
+
+### Native Windows 11 in-game validation (2026-12-17)
+
+The public Windows x64 `v0.2.0-rdna2` build (`fa83858f7f87`, payload provider DLL SHA-256 `323f481b…`) was tested and approved in game on Windows 11 Pro 26H2 x64 (build 26300.10251) with an AMD Radeon RX 6950 XT (`1002:73a5`, AMD Software 26.12.1 / driver `32.0.21045.35002`), Final Fantasy XVI 1.03 (D3D12, 2560×1440, 3× FG, `frameCount=2`, model 16), unmodified Intel `libxess_fg.dll` 1.3.1.78 and OptiScaler 10.0.0-dev `d5d0bb91`.
+
+Four native sessions logged `programs_build` `fa83858f7f87`, GPU `0x73A5` via DXCore without ambiguity, WMMA active, `First XeFG::Execute` at 2560×1440, active model 16, `execute_success=true`, `warn=0`, `fail=0` and `Session end (clean exit)`:
+
+| Session | Effective profile | `fallback_reason` | Wave32 / Wave64 | `used_dot4` | Result |
+| --- | --- | --- | --- | --- | --- |
+| Stock (`XEFG_RDNA2_PROFILE=stock`) | `stock` | `profile_stock` | 0 / 0 | `false` | WMMA Stock with 28 Stock dispatches, no replacements |
+| Auto (no override; `Rdna2Hybrid7=true` in INI) | `hybrid7` | `none` | 12 / 0 | `true` | Mask `0x1C238`, 0 fallbacks |
+| Hybrid7 (`XEFG_RDNA2_PROFILE=hybrid7-experimental`) | `hybrid7` | `none` | 12 / 0 | `true` | Mask `0x1C238`, 0 fallbacks |
+| Fallback (`XEFG_RDNA2_PROFILE=hybrid7-experimental`, `XEFG_RDNA2_DOT4=0`) | `stock` | `rdna2_dot4_env_off` | 0 / 0 | `false` | WMMA Stock with 28 Stock dispatches, no switch to XMX Port |
+
+In all sessions `fallback_dispatches=0`; the Wave32/Wave64 numbers are the `wmma_rdna2_dispatch` event sample, not match totals. Automatic selection on the RX 6950 XT, the explicit Hybrid7 override and the Stock fallback with DOT4 disabled behaved as documented.
+
+**Additional reconstruction evaluation (experimental, local):** the round-15 campaign compared the original model-16 reconstruction with local `h_reuse`/mixed variants (`h_reuse` in the first interpolation and original in the second), built with MSVC 2022 from the same source code plus an opt-in patch and internal build ID `fa83858f7f87` (local `integration_r15`/`integration_mixed` builds). Those variants and the experimental DXIL are not part of the public payload or this repository. Results:
+
+- **Fix and bit-exactness:** 51 expanded cases and fuzz (3,000 cases for `h_reuse`/`direct_reuse`; 1,000 for `h`/`direct`) were bit-exact in U0–U3; in game, 20 events (12 I1 + 8 I2, including W/D movement in V5) produced 60 candidate-vs-original comparisons of 58,982,400 active bytes = 3,538,944,000 bytes with zero differences.
+- **GPU timing:** 7,740 useful pairs across 4 paired sessions. Pure `h_reuse` improved I1 (~5–6%) but regressed I2 (~3.2–4.8%); the mixed variant beat the original in 6/6 cycles of session TM (pair 659.68 → 646.90 µs, −1.94%; I1 −5.10%; I2 +0.32% within noise), with no material PSO switch cost. RGP/SPM (14 captures; 8 valid, 6 excluded for incomplete windows) confirmed exact ISA identity and the L2-miss trade-off (I1 ~1.314 M for `h_reuse` vs ~839k for the original; I2 ~886–890k for the original vs ~1.60–1.63 M for pure `h_reuse`).
+- **FPS:** in the ABBA test (4 valid 120 s sessions, PresentMon by PID, same camera/save, same clean local `integration_mixed` DLL for A/B, with A using the original reconstruction without replacement and B the mixed variant), the original variant presented 167.875 and 167.600 FPS and the mixed variant 175.358 and 166.708 FPS. The 5.2% spread between the two sessions of the same mixed variant is far larger than the expected physical effect (~0.07–0.10% of a frame): **FPS tie, no perceptible gain demonstrated**. The recommendation for daily use is to **keep the original build**; the mixed variant remained a local study only and was not installed.
+
+**Scope and limitations:** validation covers the reference configuration above (RX 6950 XT, Windows 11 Pro 26H2, FFXVI 1.03, D3D12, 2560×1440, 3× FG, model 16, Hybrid7, driver `32.0.21045.35002`, `libxess_fg.dll` 1.3.1.78 and OptiScaler `d5d0bb91`). Other GPUs, games, resolutions, drivers and FG/profile combinations were not tested; other RX 6000 cards remain limited to Stock on native Windows (`experimental_requires_wine`). Visual quality was inspected in static and movement screenshots, without frame-by-frame/video analysis or latency measurement; no FPS gain is promised. The OptiScaler overlay showed "XeMFG XMX off" in some screenshots, diverging from the log, which confirmed Hybrid7, model 16 and `frameCount=2` active; use the log as reference. The Linux/Vulkan path was not changed or revalidated by this campaign.
 
 ### Requirements
 

@@ -1,6 +1,6 @@
 # Compatibility, tested hardware and requirements
 
-Compatibility statements here describe evidence collected up to 2026-12-16.
+Compatibility statements here describe evidence collected up to 2026-12-17.
 They are not a promise of universal compatibility.
 
 ## Reference environment
@@ -13,8 +13,9 @@ They are not a promise of universal compatibility.
 | Compatibility layer | Steam/Proton on Linux; Proton-CachyOS and GE-Proton are the documented Proton families; exact versions vary and must be checked locally with `--doctor` |
 | Plugin host | OptiScaler v10 pre-release family (reference environment checked OptiScaler v10.0.0-pre1 2026-12 builds); public OptiScaler releases are GPL-3.0 and may differ |
 | Intel runtime | `libxess_fg.dll` XeFG 1.3.1.78 or 1.3.4.95; must be unmodified from an official source |
+| Native Windows validation (2026-12-17) | Windows 11 Pro 26H2 10.0.26300.10251 x64; AMD Radeon RX 6950 XT (`1002:73a5`); AMD Software 26.12.1 / driver 32.0.21045.35002; Final Fantasy XVI 1.03, D3D12, 2560×1440, 3× FG, model 16, Hybrid7; unmodified Intel `libxess_fg.dll` 1.3.1.78; OptiScaler 10.0.0-dev `d5d0bb91`; XeFG `fa83858f7f87` (`v0.2.0-rdna2`) |
 | RDNA 2 profile | `Hybrid7`: Wave32 on seven model-16 layers and ten layers on the Stock path, automatically selected on the validated `1002:73a5` identity and, experimentally, on listed RX 6000 identities under Wine/Proton with the verified shader set; Stock remains the safe fallback and explicit opt-out |
-| Reference game scenario | Final Fantasy XVI on the reference station (RDNA 2 Linux/Proton checks from the RC11 development history); this distribution audit did not run the game or measure performance |
+| Reference game scenario | Final Fantasy XVI on the reference station (RDNA 2 Linux/Proton checks from the RC11 development history) and in the native Windows 11 reference configuration above (validated 2026-12-17); this distribution audit itself did not run the game or measure performance |
 
 The compatibility of this reference GPU **does not prove universal RDNA 2
 compatibility**.
@@ -39,8 +40,19 @@ compatibility**.
 | Intel Arc / XMX native | Not verified | Not part of RDNA 2 reference distribution |
 | OptiScaler other versions/layouts | Not guaranteed | Installer requires `OptiScaler.ini` and compatible plugin/custom-provider support; test with the official release/layout you use |
 | `libxess_fg.dll` 1.3.1.78 / 1.3.4.95 | Known builds | Installer checks PE32+ x64, exact version, TimeDateStamp and SizeOfImage; deep program compatibility is audited by `tools/CheckXeFgBuild.py` when available |
-| Windows x64 | Experimental / not validated in game | CI builds the PE x64 DLL/ASI and exports; native Windows/Adrenalin gameplay is unvalidated. On native Windows only the RX 6950 XT may select Hybrid7; other RX 6000 cards stay Stock (`experimental_requires_wine`). See [WINDOWS.md](WINDOWS.md) |
-| Game execution, visual quality and performance | Reference game validated on Linux/Proton (RX 6950 XT); not a benchmark | FFXVI sessions on the reference station completed cleanly; no universal FPS, latency or visual-quality claim is made |
+| Windows x64 | Reference configuration validated in native gameplay (2026-12-17); experimental overall | CI builds the PE x64 DLL/ASI and exports. The public `v0.2.0-rdna2` build (`fa83858f7f87`, payload DLL `323f481b…`) passed native Windows 11 Pro 26H2 gameplay validation with the RX 6950 XT, FFXVI 1.03 (D3D12, 2560×1440, 3× FG, model 16) and Hybrid7 (Stock, Auto, explicit Hybrid7 and `XEFG_RDNA2_DOT4=0` fallback). Other GPUs, games and drivers remain unvalidated natively; on native Windows only the RX 6950 XT may select Hybrid7, other RX 6000 cards stay Stock (`experimental_requires_wine`). See [WINDOWS.md](WINDOWS.md) and the validation section below |
+| Game execution, visual quality and performance | Reference game validated on Linux/Proton and in the native Windows 11 reference configuration (RX 6950 XT, 2026-12-17); not a benchmark | FFXVI sessions on the reference station completed cleanly; the public Windows build passed Stock/Auto/Hybrid7/DOT4-fallback sessions, while a local experimental reconstruction variant tied in FPS. No universal FPS, latency or visual-quality claim is made |
+
+## Native Windows 11 validation (2026-12-17)
+
+The public Windows x64 `v0.2.0-rdna2` build (`fa83858f7f87`, payload provider DLL `323f481b…`) passed a native in-game validation in Final Fantasy XVI 1.03 on Windows 11 Pro 26H2 (D3D12, 2560×1440, 3× FG, model 16, Hybrid7, RX 6950 XT `1002:73a5`, driver 32.0.21045.35002, unmodified `libxess_fg.dll` 1.3.1.78, OptiScaler 10.0.0-dev `d5d0bb91`). Four sessions logged `programs_build` `fa83858f7f87`, WMMA active, 2560×1440, active model 16, `execute_success=true`, `warn=0`, `fail=0` and clean exit:
+
+- Stock (`XEFG_RDNA2_PROFILE=stock`): `effective_profile=stock`, `fallback_reason=profile_stock`, no Wave32/Wave64 replacements, `used_dot4=false`.
+- Auto (no override; `Rdna2Hybrid7=true` in INI): `effective_profile=hybrid7`, `fallback_reason=none`, mask `0x1C238`, 12 Wave32 / 0 Wave64, `used_dot4=true`, zero fallbacks.
+- Explicit Hybrid7 (`XEFG_RDNA2_PROFILE=hybrid7-experimental`): same effective Hybrid7 result.
+- DOT4 fallback (`XEFG_RDNA2_PROFILE=hybrid7-experimental`, `XEFG_RDNA2_DOT4=0`): `effective_profile=stock`, `fallback_reason=rdna2_dot4_env_off`, `used_dot4=false`.
+
+An additional round-15 evaluation used local opt-in Windows builds (`integration_r15`/`integration_mixed`, internal build ID `fa83858f7f87`, not distributed in Git or the release payload) to compare the original model-16 reconstruction with a mixed `h_reuse` (I1) + original (I2) variant. It was bit-exact (51 expanded cases + fuzz; 20 in-game events, 60 comparisons of 58,982,400 active bytes = 3,538,944,000 bytes, zero differences), and paired GPU timing showed an internal dispatch gain for the mixed variant (pair 659.68 → 646.90 µs, −1.94%, winning 6/6 cycles in TM; RGP/SPM: 8 valid of 14 captures, exact ISA identity). However, the 4×120 s ABBA FPS test tied (original 167.875/167.600 vs mixed 175.358/166.708 presented FPS; 5.2% same-variant drift), so there is no perceptible FPS gain and the original build remains recommended. Scope is limited to the reference configuration above; other GPUs, games, drivers, resolutions and FG/profile combinations remain unvalidated, and other RX 6000 cards stay on Stock on native Windows (`experimental_requires_wine`). Details are in [WINDOWS.md](WINDOWS.md).
 
 ## Requirements summary
 

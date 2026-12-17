@@ -1,5 +1,11 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-17 — native Windows 11 validation
+
+- Record native Windows 11 Pro 26H2 validation of the public Windows x64 `v0.2.0-rdna2` build (`fa83858f7f87`, payload provider DLL `323f481b…`) in Final Fantasy XVI 1.03 (D3D12, 2560×1440, 3× FG, model 16) on the RX 6950 XT (`1002:73a5`, driver 32.0.21045.35002, unmodified `libxess_fg.dll` 1.3.1.78, OptiScaler 10.0.0-dev `d5d0bb91`): Stock, Auto, explicit Hybrid7 and `XEFG_RDNA2_DOT4=0` fallback sessions passed with the expected `effective_profile`/`fallback_reason`, `execute_success=true`, `warn=0`, `fail=0` and clean exit.
+- Update `README.md`, `docs/rdna2/WINDOWS.md` and `docs/rdna2/COMPATIBILITY.md` to replace statements that native Windows gameplay was unvalidated with the scoped reference-configuration validation, exact log evidence, scope and limitations.
+- Document the local experimental reconstruction evaluation (`h_reuse` in I1 + original in I2, local builds not distributed): bit-exactness (51 expanded cases + fuzz; 20 in-game events, 60 comparisons of 58,982,400 active bytes = 3,538,944,000 bytes, zero differences), paired GPU timing (mixed pair 659.68 → 646.90 µs, −1.94%, 6/6 cycles), RGP/SPM (8 valid of 14 captures) and ABBA FPS (4×120 s; original 167.875/167.600 vs mixed 175.358/166.708 presented FPS; tie). The original build remains recommended; experimental DLL/DXIL stayed local and was not added to Git or the release payload.
+
 ## 0.2.0-rdna2 · local candidate
 
 - Enable experimental Hybrid7 automatically for selected discrete Navi 21–24 RX 6000 IDs under Wine/Proton when runtime eligibility checks pass; keep Stock opt-out/fallback and accept `hybrid7-experimental` as an explicit override alias.

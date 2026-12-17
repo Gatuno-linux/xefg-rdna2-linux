@@ -7,6 +7,8 @@
 
 Adaptação do XeMFG XMX para geração de quadros em GPUs AMD RDNA 2 no Linux/Proton, com foco de referência na **Radeon RX 6950 XT**. A aba **XeMFG XMX RDNA2** no OptiScaler reúne estado da GPU, perfil ativo, ajustes e diagnósticos opcionais.
 
+**Validação no Windows 11 nativo (17/12/2026):** o build público Windows x64 `v0.2.0-rdna2` (`fa83858f7f87`) foi testado e aprovado em jogo no Windows 11 Pro 26H2 com RX 6950 XT, Final Fantasy XVI 1.03 (D3D12, 2560×1440, FG 3×, modelo 16) e Hybrid7. As sessões Stock, Auto, Hybrid7 explícito e fallback com `XEFG_RDNA2_DOT4=0` passaram com `execute_success=true`, `warn=0`, `fail=0` e saída limpa; uma variante experimental local de reconstrução foi bit-exata e teve ganho interno nos tempos de despacho, mas empatou em FPS e não é distribuída — mantenha o build original. Detalhes e limitações em [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md).
+
 ## O que há de novo na 0.2.0-rdna2
 
 - **Hybrid7 automático na RX 6950 XT** (`1002:73a5`), preservando Auto, INI, menu e fallback Stock.
@@ -35,8 +37,8 @@ Se algo falhar, o XeFG permanece em **Stock** e registra `fallback_reason` no lo
 
 | GPU / ambiente | Linux + Steam/Proton | Windows nativo |
 | --- | --- | --- |
-| RX 6950 XT (`1002:73a5`) | Referência validada em jogo; Hybrid7 automático | Pode selecionar Hybrid7 automaticamente, mas **não validado em jogo nativo** |
-| Outras RX 6000 da lista | Hybrid7 experimental automático com WMMA, fallback Stock | **Stock** no Windows nativo (`experimental_requires_wine`); use Linux/Proton para testar Hybrid7 |
+| RX 6950 XT (`1002:73a5`) | Referência validada em jogo; Hybrid7 automático | **Validado em jogo no Windows 11** na configuração de referência (FFXVI 1.03, D3D12, 2560×1440, FG 3×, modelo 16, Hybrid7; 17/12/2026); manter o build original |
+| Outras RX 6000 da lista | Hybrid7 experimental automático com WMMA, fallback Stock | **Stock** no Windows nativo (`experimental_requires_wine`), sem validação física nativa; use Linux/Proton para testar Hybrid7 |
 | Outras RDNA 2 / APUs | Stock | Stock |
 | RDNA 3/4, NVIDIA, Intel | Não validadas nesta auditoria | Não validadas nesta auditoria |
 
@@ -57,7 +59,7 @@ Detalhes, matriz completa e limitações: [docs/rdna2/COMPATIBILITY.md](docs/rdn
 - Windows 10/11 x64, GPU AMD RDNA 2, driver Adrenalin atualizado.
 - OptiScaler com `OptiScaler.ini` e `libxess_fg.dll` oficial compatível.
 - Python 3.10+ para executar `tools/prepare_local_deps.py` localmente, `tar.exe` ou 7-Zip, e os anexos da release.
-- O caminho nativo Windows **não foi validado em jogo**; siga o guia manual [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md) e faça backup antes.
+- O caminho nativo Windows foi **validado em jogo em 17/12/2026** na configuração de referência (Windows 11 Pro 26H2, RX 6950 XT, FFXVI 1.03, D3D12, 2560×1440, FG 3×, modelo 16, Hybrid7); outras GPUs, jogos e drivers não foram validados nativamente. Siga o guia manual [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md) e faça backup antes.
 
 ## Instalação rápida no Linux (a partir dos anexos da release)
 
@@ -137,13 +139,13 @@ Sinais de sucesso:
 
 ## Windows x64 — como testar
 
-O foco oficial é Linux/Proton, mas a release também fornece DLL/ASI PE x64 compilados e verificados pela CI. No Windows nativo:
+O foco oficial é Linux/Proton, mas a release também fornece DLL/ASI PE x64 compilados e verificados pela CI. Em **17/12/2026**, o build público Windows x64 `v0.2.0-rdna2` (`fa83858f7f87`) foi **testado e aprovado em jogo no Windows 11 nativo** na configuração de referência: Windows 11 Pro 26H2, RX 6950 XT, FFXVI 1.03 (D3D12, 2560×1440, FG 3×, modelo 16), `libxess_fg.dll` 1.3.1.78 e OptiScaler 10.0.0-dev `d5d0bb91`. As sessões Stock, Auto, Hybrid7 explícito e fallback com `XEFG_RDNA2_DOT4=0` registraram `programs_build` `fa83858f7f87`, `execute_success=true`, `warn=0`, `fail=0` e saída limpa; no Hybrid7, `fallback_reason=none`, máscara `0x1C238` e `used_dot4=true`.
 
-- A **RX 6950 XT** pode tentar Hybrid7 automático com WMMA; o caminho nativo ainda não foi validado em jogo.
-- As **outras RX 6000** permanecem em **Stock** no Windows nativo (`experimental_requires_wine`). O Hybrid7 experimental automático delas é restrito ao Linux/Wine/Proton.
+- A **RX 6950 XT** seleciona Hybrid7 automaticamente com WMMA no Windows nativo quando os requisitos passam (validado em jogo no Windows 11 na configuração acima). Para uso diário, mantenha o build original: uma variante experimental local de reconstrução (`h_reuse`/mista) foi bit-exata e teve ganho interno nos tempos de despacho, mas empatou em FPS no ABBA e não é distribuída.
+- As **outras RX 6000** permanecem em **Stock** no Windows nativo (`experimental_requires_wine`); não foram validadas fisicamente no Windows. O Hybrid7 experimental automático delas é restrito ao Linux/Wine/Proton.
 - O instalador `.sh` é para Linux; no Windows a instalação é **manual via PowerShell**: use `tools/prepare_local_deps.py` do tarball do instalador para extrair os dados locais do MFG-Unlocker, mescle-os ao payload em `xefg_mfg_programs`, copie `custom\XeMFG XMX` e `plugins\dlssg_to_xefg_loader.asi` para a raiz do OptiScaler (com backup), selecione **WMMA** e confira o log.
 
-O passo a passo completo, com comandos PowerShell, verificação de hashes, backup, logs e rollback, está em **[docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md)**.
+O passo a passo completo, com comandos PowerShell, verificação de hashes, backup, logs, rollback e os detalhes/limitações da validação no Windows 11, está em **[docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md)**.
 
 ## Instalação manual alternativa e preparação local
 
@@ -191,7 +193,7 @@ A suíte completa com os 91 insumos externos (em cópia separada) e a compilaç�
 
 ## Limitações, licenças e créditos
 
-- **Validação física:** a RX 6950 XT foi validada em Final Fantasy XVI no Linux/Proton (RADV, 2560×1440, 3×, DOT4/Hybrid7). As demais RX 6000 têm cobertura sintética de política; o Windows nativo não foi validado em jogo. Não há promessa de ganho de FPS, qualidade visual, latência ou compatibilidade universal com RDNA 2.
+- **Validação física:** a RX 6950 XT foi validada em Final Fantasy XVI no Linux/Proton (RADV, 2560×1440, 3×, DOT4/Hybrid7) e, em 17/12/2026, também no Windows 11 Pro 26H2 nativo (D3D12, 2560×1440, 3×, modelo 16, Hybrid7, driver 32.0.21045.35002, `libxess_fg.dll` 1.3.1.78 e OptiScaler 10.0.0-dev `d5d0bb91`). As demais RX 6000 têm cobertura sintética de política; outras GPUs, jogos, drivers e resoluções não foram validados nativamente. A variante experimental local de reconstrução foi bit-exata e reduziu o tempo interno de despacho, mas empatou em FPS; não há promessa de ganho de FPS, qualidade visual, latência ou compatibilidade universal com RDNA 2.
 - **Sem dados Intel no Git:** o repositório não contém DLL, ASI, shaders compilados, modelos, pesos ou runtime Intel. O payload público da release contém 530 arquivos A/C (9 A, 521 C) e `manifest.json`; os 145 arquivos locais do MFG-Unlocker (incluindo 138 categoria E) ficam fora do ZIP. `libxess_fg.dll` e OptiScaler são dependências externas do usuário e não são redistribuídos.
 - **Licenças:** modificações RDNA 2 por Gatuno-linux, dezembro de 2026, sob GNU GPL v3 ou posterior (`LICENSE`). Base no [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) de kedaitinh12, linhagem `FakeMichau/dlssg-to-xefg` → `realdody/dlssg-to-xefg-xmx` → `kedaitinh12/dlssg-to-xefg-xmx`. Integra componentes do [MFG-Unlocker de dashdogy](https://github.com/dashdogy/MFG-Unlocker), com créditos adicionais a Coldwood1026/OptiScaler, Magpie Experimental e larp-dilih conforme [NOTICE.md](NOTICE.md). Consulte também [avisos de terceiros](NOTICE.md) e o [aviso sobre dados derivados do Intel XeSS](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt).
 - **Privacidade:** ao relatar problemas, use relatórios sanitizados (`--doctor --report`/`--verify --report`) e linhas relevantes do log sem tokens, nomes de conta, caminhos pessoais completos, números de série, UUIDs, saves ou capturas com dados pessoais.
@@ -203,6 +205,8 @@ A suíte completa com os 91 insumos externos (em cópia separada) e a compilaç�
 **0.2.0-rdna2 · Public edition with source, Linux installer and verified builds** · [Installation](docs/rdna2/INSTALLATION.md) · [Windows x64](docs/rdna2/WINDOWS.md) · [Compatibility](docs/rdna2/COMPATIBILITY.md) · [Distribution](docs/rdna2/DISTRIBUTION.md) · [Dependencies](docs/rdna2/DEPENDENCIES.md) · [Original project](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 
 This project adapts XeMFG XMX for frame generation on AMD RDNA 2 GPUs under Linux/Proton, with the **Radeon RX 6950 XT** as the reference target. The **XeMFG XMX RDNA2** tab in OptiScaler reports GPU state, active profile, settings and optional diagnostics.
+
+**Native Windows 11 validation (2026-12-17):** the public Windows x64 `v0.2.0-rdna2` build (`fa83858f7f87`) was tested and approved in game on Windows 11 Pro 26H2 with the RX 6950 XT, Final Fantasy XVI 1.03 (D3D12, 2560×1440, 3× FG, model 16) and Hybrid7. Stock, Auto, explicit Hybrid7 and `XEFG_RDNA2_DOT4=0` fallback sessions passed with `execute_success=true`, `warn=0`, `fail=0` and clean exit; a local experimental reconstruction variant was bit-exact and reduced internal dispatch times, but tied in FPS and is not distributed — keep the original build. Details and limitations in [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md).
 
 ### What is new in 0.2.0-rdna2
 
@@ -232,8 +236,8 @@ On any failure the runtime stays on **Stock** and logs `fallback_reason`. Unlist
 
 | GPU / environment | Linux + Steam/Proton | Native Windows |
 | --- | --- | --- |
-| RX 6950 XT (`1002:73a5`) | Validated reference in game; automatic Hybrid7 | May automatically select Hybrid7, but **not validated in native gameplay** |
-| Other RX 6000 cards in the list | Automatic experimental Hybrid7 with WMMA, Stock fallback | **Stock** on native Windows (`experimental_requires_wine`); use Linux/Proton to test Hybrid7 |
+| RX 6950 XT (`1002:73a5`) | Validated reference in game; automatic Hybrid7 | **Validated in native Windows 11 gameplay** in the reference configuration (FFXVI 1.03, D3D12, 2560×1440, 3× FG, model 16, Hybrid7; 2026-12-17); keep the original build |
+| Other RX 6000 cards in the list | Automatic experimental Hybrid7 with WMMA, Stock fallback | **Stock** on native Windows (`experimental_requires_wine`), not physically validated on native Windows; use Linux/Proton to test Hybrid7 |
 | Other RDNA 2 / APUs | Stock | Stock |
 | RDNA 3/4, NVIDIA, Intel | Not validated in this audit | Not validated in this audit |
 
@@ -254,7 +258,7 @@ See [docs/rdna2/COMPATIBILITY.md](docs/rdna2/COMPATIBILITY.md) for the full matr
 - Windows 10/11 x64, AMD RDNA 2 GPU, current Adrenalin driver.
 - OptiScaler with `OptiScaler.ini` and an official compatible `libxess_fg.dll`.
 - Python 3.10+ to run `tools/prepare_local_deps.py` locally, `tar.exe` or 7-Zip, and the release assets.
-- The native Windows path has **not been validated in game**; follow the manual guide [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md) and keep backups.
+- The native Windows path was **validated in game on 2026-12-17** in the reference configuration (Windows 11 Pro 26H2, RX 6950 XT, FFXVI 1.03, D3D12, 2560×1440, 3× FG, model 16, Hybrid7); other GPUs, games and drivers were not validated natively. Follow the manual guide [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md) and keep backups.
 
 ### Quick install on Linux (from release assets)
 
@@ -329,13 +333,13 @@ Success signs:
 
 ### Windows x64 — how to test
 
-The officially validated focus is Linux/Proton, but the release also provides CI-verified x64 PE DLL/ASI binaries. On native Windows:
+The officially validated focus is Linux/Proton, but the release also provides CI-verified x64 PE DLL/ASI binaries. On **2026-12-17**, the public Windows x64 `v0.2.0-rdna2` build (`fa83858f7f87`) was **tested and approved in native Windows 11 gameplay** in the reference configuration: Windows 11 Pro 26H2, RX 6950 XT, FFXVI 1.03 (D3D12, 2560×1440, 3× FG, model 16), `libxess_fg.dll` 1.3.1.78 and OptiScaler 10.0.0-dev `d5d0bb91`. Stock, Auto, explicit Hybrid7 and `XEFG_RDNA2_DOT4=0` fallback sessions logged `programs_build` `fa83858f7f87`, `execute_success=true`, `warn=0`, `fail=0` and clean exit; under Hybrid7, `fallback_reason=none`, mask `0x1C238` and `used_dot4=true`.
 
-- The **RX 6950 XT** may try automatic Hybrid7 with WMMA; the native gameplay path is still unvalidated.
-- The **other RX 6000 cards** remain on **Stock** on native Windows (`experimental_requires_wine`). Their automatic experimental Hybrid7 is restricted to Linux/Wine/Proton.
+- The **RX 6950 XT** selects Hybrid7 automatically with WMMA on native Windows when the requirements pass (validated in Windows 11 gameplay in the configuration above). For daily use, keep the original build: a local experimental reconstruction variant (`h_reuse`/mixed) was bit-exact and had an internal dispatch-time gain, but tied in ABBA FPS and is not distributed.
+- The **other RX 6000 cards** remain on **Stock** on native Windows (`experimental_requires_wine`); they were not physically validated on Windows. Their automatic experimental Hybrid7 is restricted to Linux/Wine/Proton.
 - The `.sh` installer is Linux-only; on Windows, installation is **manual through PowerShell**: run `tools/prepare_local_deps.py` from the installer tarball to extract the local MFG-Unlocker data, merge it into the payload's `xefg_mfg_programs`, copy `custom\XeMFG XMX` and `plugins\dlssg_to_xefg_loader.asi` into the OptiScaler root (with backup), select **WMMA** and inspect the log.
 
-The complete step-by-step guide with PowerShell commands, hash verification, backup, logs and rollback is in **[docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md)**.
+The complete step-by-step guide with PowerShell commands, hash verification, backup, logs, rollback and the Windows 11 validation details/limitations is in **[docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md)**.
 
 ### Manual alternative and local preparation
 
@@ -383,7 +387,7 @@ The full suite with the 91 external inputs (in a separate copy) and the optional
 
 ### Limitations, licenses and credits
 
-- **Physical validation:** the RX 6950 XT was validated in Final Fantasy XVI on Linux/Proton (RADV, 2560×1440, 3×, DOT4/Hybrid7). Other RX 6000 cards have synthetic policy coverage only; native Windows was not validated in game. No FPS gain, visual quality, latency or universal RDNA 2 compatibility is promised.
+- **Physical validation:** the RX 6950 XT was validated in Final Fantasy XVI on Linux/Proton (RADV, 2560×1440, 3×, DOT4/Hybrid7) and, on 2026-12-17, also in native Windows 11 Pro 26H2 (D3D12, 2560×1440, 3×, model 16, Hybrid7, driver 32.0.21045.35002, `libxess_fg.dll` 1.3.1.78 and OptiScaler 10.0.0-dev `d5d0bb91`). Other RX 6000 cards have synthetic policy coverage only; other GPUs, games, drivers and resolutions were not validated natively. The local experimental reconstruction variant was bit-exact and reduced internal dispatch time, but tied in FPS; no FPS gain, visual quality, latency or universal RDNA 2 compatibility is promised.
 - **No Intel data in Git:** the repository contains no DLL, ASI, compiled shaders, models, weights or Intel runtime. The public release payload contains 530 A/C files (9 A, 521 C) plus `manifest.json`; the 145 local MFG-Unlocker files (including 138 category E) stay outside the ZIP. `libxess_fg.dll` and OptiScaler are external user dependencies and are not redistributed.
 - **Licenses:** RDNA 2 modifications by Gatuno-linux, December 2026, under GNU GPL v3.0-or-later (`LICENSE`). Based on [build 460](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/commit/cf71f1cf7576b0bb3340d2294209f643ad669156) by kedaitinh12, lineage `FakeMichau/dlssg-to-xefg` → `realdody/dlssg-to-xefg-xmx` → `kedaitinh12/dlssg-to-xefg-xmx`. Integrates components from [MFG-Unlocker by dashdogy](https://github.com/dashdogy/MFG-Unlocker), with further credits to Coldwood1026/OptiScaler, Magpie Experimental and larp-dilih in [NOTICE.md](NOTICE.md). See also [third-party notices](NOTICE.md) and the [Intel XeSS-derived program-data notice](third_party/xefg_mfg_programs/vulkan/XEFG-PROGRAMS-NOTICE.txt).
 - **Privacy:** when reporting issues, use sanitized reports (`--doctor --report`/`--verify --report`) and relevant log lines without tokens, account names, full personal paths, serial numbers, UUIDs, saves or captures containing personal data.
