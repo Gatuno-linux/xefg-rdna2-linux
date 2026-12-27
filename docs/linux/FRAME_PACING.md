@@ -96,7 +96,137 @@ continua experimental: não é aplicado a perfis nem recomendado como política
 permanente sem validação em outras cenas, cargas e taxas de atualização.
 Detalhes e tabela completa em [BENCHMARKS.md](BENCHMARKS.md).
 
-## 3. Alternativas já avaliadas
+### Fila gráfica única e ordem FIFO (captura multi-fila)
+
+A camada Vulkan multi-fila (`XEFG_STAMP_ALL=1`, laboratório externo) mediu as
+famílias e filas do FFXVI no build `fe4f1b4cc999`:
+
+- a família gráfica 0 tem `queueCount=1`; nela rodam o render do jogo
+  (~12,4 ms por quadro real) e o blit final da swapchain, que espera o
+  semáforo da fila compute;
+- `XeFG::Execute` roda na família compute 1 (~2,1 ms de GPU por quadro gerado;
+  `wmma_gpu_bench` mediu 2,58–2,97 ms conforme o perfil/rota);
+- na captura `P1_multi` (2× Hybrid7, sem overlap), a fila gráfica ficou 82,8%
+  ocupada, com lacunas de ~2,25 ms entre lotes. A entrada de Present do WSI
+  permaneceu regular (~7,0–7,4 ms), mas a execução do blit na fila gráfica
+  esperava o render do jogo: o blit do quadro real ficava ~4,7–5,0 ms atrás do
+  render e o do gerado ~2,8–3,0 ms. Como real e gerado se alternam, a conclusão
+  GPU e o KMS herdam a alternância mesmo com o pacer do Streamline escolhendo o
+  mesmo intervalo de Present. Não há fila gráfica livre na família 1 para
+  deslocar o blit.
+
+A causa imediata da alternância 2× é, portanto, a serialização do render do
+jogo e dos blits de swapchain na única fila gráfica, não a cadência de chamada
+do Present na CPU. Reordenar ou remover barreiras do blit não é seguro
+(dependências de memória/aliasing já registradas no histórico do laboratório).
+A alavanca reversível sem alterar a ordem FIFO é liberar o próximo quadro do
+jogo antes de o XeFG terminar a geração, mantendo-o no máximo um quadro à
+frente — o que o `Overlap` do OptiScaler faz (seção 3).
+
+Tentativas exploratórias de atrasar a apresentação dentro do `vkd3d-proton`
+experimental (clone em laboratório, fora do runtime público) foram negativas:
+o controle `D0b` (vkd3d 3.2 experimental) teve base 71,07 FPS, KMS desvio
+1,476 ms, P99 8,874 ms e `lag1` −0,995; atraso síncrono de 2 ms em
+`vkQueuePresentKHR` nas paridades 0/1 piorou (desvio 2,215/1,530 ms, P99
+18,3/9,0 ms), o atraso no callback (`D2`) gerou desvio 1,68–1,78 ms, P99
+12,1–14,1 ms e WSI desvio 3,7–6,9 ms, e o atraso assíncrono por apresentação
+(`D4`) criou threads a cada apresentação, com callbacks fora de ordem e
+hitches. Todos foram descartados; o controle `D0b` usa base de vkd3d
+diferente e não deve ser comparado aos controles normais.
+
+## 3. Solução experimental em 2×: `[FrameGen] Overlap=aftercapture`
+
+A opção já existe no OptiScaler b1efe62b usado no prefixo de teste
+(`dxgi.dll` SHA-256 `b901a73b195c1d73a15705e3…`, não incluído no Git). Ela fica
+em `[FrameGen] Overlap` no `OptiScaler.ini`: `auto` resolve Off no FFXVI;
+`afterfirstframe` só libera o jogo após a primeira gerada (3× ou mais);
+`aftercapture` libera o jogo logo após a lista de captura e funciona em 2×.
+Nenhum perfil ou `OptiScaler.ini` original foi editado: os ensaios usaram
+cópias reflink isoladas com apenas essa chave sobrescrita (`XEFG_LAB_INI` no
+laboratório).
+
+### Mecanismo observado no log do OptiScaler
+
+- O OptiScaler instala hooks em `ID3D12CommandQueue::ExecuteCommandLists`,
+  `Signal` e `Wait`. A captura passa a rodar em uma command list própria,
+  imediatamente antes das avaliações do XeFG.
+- A fila do jogo sinaliza a fence A e, em vez de esperar a fence B
+  (`DLSSGState::inputsProcessingCompletionFence`) no fim do conjunto, espera a
+  liberação de cada conjunto. O log registra `the game's next frame starts
+  after the capture list (set of 1)` e `1999` de `2000` conjuntos liberados
+  cedo.
+- O pacing do overlap limita o avanço a um quadro: em três janelas de 600
+  quadros, o jogo estava um quadro à frente da GPU em 505, 594 e 595, com
+  espera média de 0,12 ms (máx 0,25–0,51 ms) e 0 esperas cortadas.
+- Na linha do tempo GPU com `stamp` (`P3_stock_aftercap` e
+  `P4_hybrid_aftercap`, 2×), a fila gráfica subiu para 96,1% e 94,2% de
+  ocupação (contra 82,8% sem overlap) e as lacunas caíram para ~0,31 e
+  ~0,36 ms; o intervalo de quadro do jogo no `timing_window` caiu de 14,60 ms
+  (controle) para 13,81–13,85 ms nos dois perfis. A fila compute continua
+  executando o XeFG em paralelo à fila gráfica.
+
+### Resultado ABBA em 2× (n=3 por braço)
+
+Série inicial ABBA (controle, aftercapture, aftercapture, controle) seguida de
+réplicas intercaladas adicionais. Valores são medianas (mín–máx) das três
+sessões; `Out` é a taxa KMS.
+
+| Perfil / modo | Base FPS | Out Hz | KMS desvio ms | KMS P99 ms | KMS P99.9 ms | KMS lag1 | WSI desvio ms | WSI lag1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hybrid7 Off | 68,48 (68,04–68,49) | 137,04 (136,03–137,08) | 1,732 (1,728–1,784) | 9,365 (9,350–9,373) | 9,509 (9,433–9,539) | −0,995 (−0,997 a −0,995) | 0,130 (0,104–0,137) | −0,228 (−0,376 a −0,192) |
+| Hybrid7 aftercapture | 72,22 (72,17–72,24) | 144,36 (144,21–144,42) | 1,128 (1,085–1,227) | 8,522 (8,503–8,575) | 8,692 (8,689–8,931) | −0,891 (−0,925 a −0,874) | 0,128 (0,121–0,171) | −0,091 (−0,176 a −0,048) |
+| Stock Off | 67,47 (67,27–67,55) | 134,93 (134,50–135,06) | 1,831 (1,827–1,831) | 9,490 (9,456–9,569) | 9,724 (9,614–9,732) | −0,997 (−0,997 a −0,995) | 0,125 (0,118–0,146) | −0,339 (−0,366 a −0,201) |
+| Stock aftercapture | 72,43 (72,41–72,43) | 144,79 (144,77–144,82) | 0,306 (0,285–0,315) | 7,396 (7,362–7,430) | 8,485 (8,209–8,726) | −0,840 (−0,892 a −0,835) | 0,152 (0,143–0,174) | −0,087 (−0,109 a −0,017) |
+
+- **Throughput:** Hybrid7 +5,5% na base (68,48 → 72,22 FPS) e +5,3% na saída;
+  Stock +7,4% na base (67,47 → 72,43 FPS) e +7,3% na saída.
+- **Stock:** a alternância de 2× praticamente desaparece. O desvio KMS cai 83%
+  (1,831 → 0,306 ms), o P99 cai 22%, o P99.9 cai 12,7% e as medianas
+  alternadas ficam ~7,1/6,6 ms (contra 5,56/9,2 ms no controle). Ainda há
+  alternância residual pequena (`lag1` −0,840, pares 0,18 ms).
+- **Hybrid7:** o desvio KMS cai 35% (1,732 → 1,128 ms), o P99 9% e o P99.9
+  8,6%, mas a cadência KMS continua em 5,56/8,2 ms (`lag1` −0,891) — o ganho
+  de throughput se confirma, porém o perfil não fica tão uniforme quanto Stock
+  com aftercapture. O WSI present é regular nos dois (desvio ~0,13–0,15 ms,
+  `lag1` perto de 0), então a irregularidade restante de Hybrid7 fica
+  concentrada a jusante no caminho XWayland/VRR; a hipótese de fase entre
+  compute/serialização ainda não foi fechada.
+- **Estabilidade:** nas 27 sessões com aftercapture desta rodada (2×, 3×,
+  janela, logs, captura e movimento), todas tiveram saída limpa, `error_lines=0`
+  e `eval_fail=0`; sem novos warnings além do aviso benigno de ProtonFixes.
+  Recursos no 2×: GPU 99%, CPU 15,8–16,1% (controle 14,7–15,1%), VRAM
+  ~10,4–10,6 GB, 302–303 W, 60–61 °C.
+- **Controles negativos:** `Overlap=afterfirstframe` em 2× não teve ganho
+  (base 67,46 FPS, KMS desvio 1,816 ms, `lag1` −0,995), como esperado por
+  ainda bloquear o jogo até o fim da geração. Combinar aftercapture com limite
+  de taxa (`FramerateLimit=138/140/142`) piorou a dispersão (desvio
+  1,67/1,55/1,38 ms) e `VKD3D_FRAME_RATE=142/144` ou `AllowedFrameAhead=2`
+  ficaram em 1,19–1,32 ms; `auto` sem limite continua melhor.
+
+### 3×, janela e movimento
+
+- **3× limitado a 179 FPS** (n=2 por braço, `OverrideInterpolationCount=2`):
+  não há ganho de throughput porque o limitador fixa base 59,66/out ~178,9
+  FPS. O aftercapture piora levemente o pacing: Hybrid7 desvio 0,116 →
+  0,140 ms (P99.9 6,98 → 7,26 ms), Stock 0,121 → 0,166 ms (P99.9 6,94 →
+  7,44 ms), com GPU em 95–97%. O aftercapture não é recomendado em 3× a 179.
+- **3× automático** (n=1 exploratório): sem overlap, Hybrid7/Stock entregaram
+  ~175–176 Hz (base 62,3/61,7 FPS); com aftercapture a base subiu para
+  67,2/67,4 FPS mas a saída caiu para 144,1/168,4 Hz, quebrando a relação 3×.
+  Não usar `Overlap=aftercapture` com 3× em limite automático.
+- **Janela (VRR desligado no KMS, 180 Hz fixo, n=1 por braço):** WSI Hybrid7
+  135,57 → 143,89 Hz (+6,1%, P99 7,851 → 7,325 ms, `lag1` −0,207 → −0,089) e
+  Stock 133,93 → 144,71 Hz (+8,0%, P99 7,828 → 7,273 ms, `lag1` −0,297 →
+  −0,132). Sem regressão de estabilidade.
+- **Movimento contínuo (n=1 por braço, W por 7 s após 3 s de janela):** base
+  Hybrid7 68,99 FPS (aftercapture) vs 65,52 (controle), KMS desvio 1,626 vs
+  1,855 ms na janela de movimento; a posição final difere entre as execuções
+  (o aftercapture anda mais), então é evidência direcional/smoke, não um ABBA
+  de cena idêntica. Capturas visuais (16 imagens estáticas por perfil e 20
+  durante movimento): sem quadros pretos ou corrupção, HUD nítido; `import`
+  adiciona sobrecarga e essas execuções não entraram nas métricas de desempenho.
+
+## 4. Alternativas já avaliadas
 
 | Experimento | Efeito observado | Decisão |
 | --- | --- | --- |
@@ -109,11 +239,17 @@ Detalhes e tabela completa em [BENCHMARKS.md](BENCHMARKS.md).
 | VRR desligado em janela | KMS fixo em 5,56 ms; WSI mantém desvio ~0,16 ms e X11 alterna (`lag1` ≈ −0,50) | Não resolve |
 | Build `fe4f1b4cc999`, 2× Hybrid7 vs Stock | Hybrid7 +0,85% de taxa base; mesmos desvio KMS ~1,8 ms, P99 ~9,5 ms e `lag1` ≈ −0,995 | Manter perfis; Stock intacto |
 | `XEFG_RDNA2_FENCE_CACHE=1` | 3 acertos em ~3.765 leituras da fence privada; sem mudança de cadência | Manter desligado |
+| Atraso de 2 ms em `vkQueuePresentKHR`/callback/thread no vkd3d experimental | Piorou dispersão ou gerou hitches e callbacks fora de ordem | Não promover |
+| OptiScaler `Overlap=aftercapture`, 2× | Stock: +7,4% base, desvio KMS −83%, P99 −22%; Hybrid7: +5,5% base, desvio −35%, alternância residual | Solução experimental recomendada só em cópia; ver seção 3 |
+| OptiScaler `Overlap=aftercapture`, 3× 179 | Sem ganho de taxa; desvio 0,116→0,140 ms (Hybrid7) e 0,121→0,166 ms (Stock) | Não usar em 3× |
+| OptiScaler `Overlap=aftercapture`, 3× auto | Base sobe para ~67 FPS mas saída cai para 144–168 Hz | Não usar em 3× auto |
+| OptiScaler `Overlap=afterfirstframe`, 2× | Base 67,46 FPS, desvio 1,816 ms, `lag1` −0,995 | Sem ganho em 2× |
+| `Overlap=aftercapture` + limite 138/140/142 ou `VKD3D_FRAME_RATE` 142/144 | Desvio 1,19–1,67 ms; pior que `auto` (1,128 ms) | Manter `auto` |
 
 O experimento de aquisição antecipada e seus detalhes estão no laboratório
 externo (`vkd3d-3.2-early.patch`), fora do runtime público.
 
-## 4. Controlador experimental
+## 5. Controlador experimental
 
 Foi adicionada uma opção **desligada por padrão** na política do
 `VulkanPolicy::PresentPacer`:
@@ -143,7 +279,7 @@ depende da cena, resolução e driver e não deve ser promovido sem um título
 com host Vulkan nativo que exercite o pacer; no FFXVI a opção permanece
 desligada.
 
-## 5. Ferramentas de análise
+## 6. Ferramentas de análise
 
 - `tools/present/prelocal.py`: reconstrói cópias, submits, apresentação e
   amostras de thread a partir da captura sanitizada.
@@ -157,7 +293,7 @@ desligada.
 Nada em `tools/present/` deve ser instalado globalmente nem aplicado a saves,
 prefixos ou perfis pessoais.
 
-## 6. Limitações
+## 7. Limitações
 
 - O CRTC mede vblank; não identifica pixels, latência de entrada, descarte
   individual ou tempo de scanout direto.
@@ -168,3 +304,13 @@ prefixos ou perfis pessoais.
   são uma aproximação calibrada, não timestamps de display.
 - A instrumentação adiciona custo; comparações entre execuções devem usar a
   mesma instrumentação e ordem A/B ou ABBA.
+- `Overlap=aftercapture` deixa o jogo rodar um quadro à frente da GPU; o ganho
+  de throughput em tela cheia e janela foi medido, mas **não** houve medição
+  física de latência de entrada nem análise quadro a quadro de artefatos de
+  interpolação em câmera em movimento. A verificação visual foi por capturas
+  esporádicas (estáticas e um smoke de movimento), sem quadros pretos, HUD
+  corrompido ou erro de runtime; a cena medida (Três Juncos) é majoritariamente
+  estática. O ganho com Stock é mais completo que com Hybrid7, que mantém
+  alternância VRR residual. A opção é experimental, fica no
+  `OptiScaler.ini` do usuário e não é gravada automaticamente pelo instalador;
+  o `--doctor` apenas a exibe (somente leitura).

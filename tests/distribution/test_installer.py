@@ -295,6 +295,29 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("OptiScaler.ini", result.stdout)
         self.assertEqual(snapshot_tree(target), before)
 
+    def test_doctor_reports_optiscaler_overlap_readonly(self):
+        target, payload = self.make_pair()
+        ini = target / "OptiScaler.ini"
+        ini.write_text("[Plugins]\nLoadAsiPlugins=true\n\n[FrameGen]\nOverlap = auto\n"
+                       "[Mod]\nOverlap = outro\n", encoding="utf-8")
+        before = snapshot_tree(target)
+        result = run_cli("--doctor", "--optiscaler-dir", target, "--payload-dir", payload,
+                         "--json", home=self.home)
+        self.assert_rc(result, 0)
+        env = json.loads(result.stdout)["environment"]
+        explicit = next(c for c in env["optiscaler_candidates"] if c["origin"] == "explicit")
+        self.assertEqual(explicit["framegen_overlap"], "auto")
+        self.assertEqual(snapshot_tree(target), before)
+        ini.write_text("[FrameGen]\nOverlap = aftercapture ; experimental\n", encoding="utf-8")
+        text = run_cli("--doctor", "--optiscaler-dir", target, "--payload-dir", payload,
+                       home=self.home)
+        self.assert_rc(text, 0)
+        self.assertIn("[FrameGen] Overlap=aftercapture", text.stdout)
+        self.assertIn("docs/linux/FRAME_PACING.md", text.stdout)
+        self.assertEqual(install.read_framegen_overlap(ini), "aftercapture")
+        ini.write_text("[Outro]\nOverlap = aftercapture\n", encoding="utf-8")
+        self.assertIsNone(install.read_framegen_overlap(ini))
+
     def test_doctor_outside_reference_gpu_profile(self):
         sysfs = self.root / "fake-drm"
         device = sysfs / "card0" / "device"

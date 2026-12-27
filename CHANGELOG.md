@@ -1,5 +1,30 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — fila gráfica única e `Overlap=aftercapture` em 2×
+
+- Causa imediata da alternância 2× refinada com captura multi-fila: a família
+  gráfica 0 tem uma única fila (`queueCount=1`) que serializa o render do jogo
+  e os blits de swapchain; `XeFG::Execute` roda na família compute 1. Sem
+  overlap a fila gráfica ficou 82,8% ocupada com lacunas de ~2,25 ms.
+- Solução experimental em 2×: `[FrameGen] Overlap=aftercapture` do OptiScaler
+  (b1efe62b, já presente no build de teste), aplicado somente em cópias
+  isoladas de `OptiScaler.ini`; nenhum perfil original foi editado. ABBA com
+  n=3 por braço: Stock base 67,47→72,43 FPS (+7,4%) e KMS desvio
+  1,831→0,306 ms (−83%); Hybrid7 68,48→72,22 FPS (+5,5%) e desvio
+  1,732→1,128 ms (−35%, mantendo alternância VRR residual). Janela confirmou
+  o ganho (+6,1%/+8,0%); em 3× a 179 FPS não houve ganho e o desvio piorou;
+  em 3× automático a relação 3× quebra. 27 sessões aftercapture com saída
+  limpa, zero erros e zero falhas.
+- Testes negativos de atraso de apresentação no vkd3d experimental
+  (síncrono no Present, callback e thread por apresentação) e de limites de
+  taxa combinados ao aftercapture foram descartados.
+- `--doctor` do instalador passou a exibir, somente leitura, o valor de
+  `[FrameGen] Overlap` encontrado no `OptiScaler.ini` (campo
+  `framegen_overlap` no JSON), sem modificar o arquivo; teste dedicado cobre
+  leitura, seção correta, comentário e ausência de escritas.
+- Documentação atualizada em `docs/linux/FRAME_PACING.md`, `BENCHMARKS.md`,
+  `ROADMAP.md`, `INSTALLATION.md` e `HANDOFF.md`.
+
 ## Unreleased · 2026-12-27 — build PE real e matriz em FFXVI (Linux/Proton)
 
 - Recuperados do laboratório e consolidados em `fe4f1b4`: rastreamento

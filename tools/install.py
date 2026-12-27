@@ -122,6 +122,31 @@ def sanitize_text(text: str) -> str:
     return text
 
 
+def read_framegen_overlap(ini: Path) -> str | None:
+    """Lê somente [FrameGen] Overlap de OptiScaler.ini, sem escrever nada."""
+    try:
+        if ini.is_symlink() or not ini.is_file():
+            return None
+        with ini.open("r", encoding="utf-8", errors="replace") as handle:
+            data = handle.read(512 * 1024)
+    except OSError:
+        return None
+    section = ""
+    for raw in data.splitlines():
+        line = raw.strip()
+        header = re.fullmatch(r"\[([^\]]+)\]", line)
+        if header:
+            section = header.group(1).strip().lower()
+            continue
+        if section != "framegen" or line.startswith((";", "#")) or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if key.strip().lower() == "overlap":
+            value = value.split(";", 1)[0].strip()
+            return sanitize_text(value)[:32] if value else None
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Manifesto do payload e segurança de caminhos
 # ---------------------------------------------------------------------------
@@ -730,6 +755,7 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
                 "path_obj": root, "exists": root.is_dir()}
         ini = root / "OptiScaler.ini"
         item["has_ini"] = ini.is_file() and not ini.is_symlink()
+        item["framegen_overlap"] = read_framegen_overlap(ini) if item["has_ini"] else None
         lib = root / "libxess_fg.dll"
         if not lib.is_file():
             lib = root / "OptiScaler" / "libxess_fg.dll"
@@ -1776,6 +1802,10 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
         for item in candidates:
             status = "com OptiScaler.ini" if item["has_ini"] else "sem OptiScaler.ini"
             lines.append(f"  - {item['path']} ({item['origin']}, {status})")
+            if item.get("framegen_overlap"):
+                lines.append(
+                    f"    [FrameGen] Overlap={item['framegen_overlap']} "
+                    "(opção experimental do OptiScaler; ganho medido em 2×, ver docs/linux/FRAME_PACING.md)")
     else:
         lines.append("OptiScaler: não encontrado nos caminhos conhecidos (nenhuma pasta com OptiScaler.ini); use --optiscaler-dir PATH")
     tools = env["tools"]

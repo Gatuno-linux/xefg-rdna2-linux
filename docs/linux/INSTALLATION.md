@@ -37,6 +37,12 @@ bibliotecas Steam e `games.json` do Faugus, mostra apenas jogos cujo diretório
 ainda existe e associa o OptiScaler encontrado dentro do jogo. Caminhos são
 exibidos com `~`; saves, prefixos e credenciais não são lidos nem exibidos.
 
+`--doctor` também é somente leitura: quando encontra um `OptiScaler.ini`, ele
+exibe o valor atual de `[FrameGen] Overlap` (campo `framegen_overlap` no
+`--json`) e aponta para [FRAME_PACING.md](FRAME_PACING.md). O instalador não
+grava essa opção; `Overlap=aftercapture` é experimental, tem ganho medido em
+2× com Stock e Hybrid7 e não deve ser usado em 3×.
+
 ## Garantias
 
 - O instalador não baixa arquivos nem aceita licenças de terceiros.

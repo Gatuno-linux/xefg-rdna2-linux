@@ -127,6 +127,83 @@ ficou ~1% acima de Stock na taxa base (62,30 vs 61,71 FPS), com sete
 despachos Wave32 oficiais e o par de continuação `0x0001C238`/`0x00000238`
 registrado no 3× (`hybrid7_pair_observed=true`).
 
+### Solução experimental 2× — `[FrameGen] Overlap=aftercapture` (OptiScaler)
+
+Descoberta desta rodada: o `Overlap` já existente no OptiScaler b1efe62b do
+prefixo de teste (`dxgi.dll` SHA-256 `b901a73b195c1d73a15705e3…`) remove o
+bloqueio do próximo quadro do jogo até o fim da geração. O ensaio editou
+somente `[FrameGen] Overlap=aftercapture` em cópias reflink isoladas de
+`OptiScaler.ini`; nenhum jogo, perfil, prefixo ou binário original foi
+alterado. `auto` resolve Off no FFXVI e `afterfirstframe` não trouxe ganho em
+2×.
+
+O mecanismo foi confirmado por log (`LogLevel=2`) e pela linha do tempo GPU:
+o OptiScaler envia a captura em uma command list própria antes das avaliações,
+substitui a espera da fila do jogo pela fence B (`inputsProcessingCompletionFence`)
+por uma liberação por conjunto e limita o avanço a um quadro (em janelas de
+600 quadros o jogo ficou um quadro à frente em 505/594/595, espera média
+0,12 ms, 0 esperas cortadas, 1999/2000 conjuntos liberados cedo). Na captura
+multi-fila, a fila gráfica única (família 0) passou de 82,8% de ocupação e
+lacunas de ~2,25 ms (`P1_multi`) para 96,1%/94,2% e lacunas de ~0,31/0,36 ms
+(`P3_stock_aftercap`/`P4_hybrid_aftercap`), enquanto `XeFG::Execute` continuou
+na família compute 1 (~2,1 ms GPU por gerado). O intervalo de quadro do jogo
+no `timing_window` caiu de 14,60 ms (controle) para 13,81–13,85 ms.
+
+**ABBA 2× — Hybrid7 e Stock, 3 sessões por braço.** Série inicial
+controle/aftercapture/aftercapture/controle com réplicas intercaladas
+adicionais. Células: mediana (mín–máx); `Out` é a taxa KMS.
+
+| Perfil / modo | Base FPS | Out Hz | KMS desvio ms | KMS P99 ms | KMS P99.9 ms | KMS lag1 | WSI desvio ms | WSI lag1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hybrid7 Off | 68,48 (68,04–68,49) | 137,04 (136,03–137,08) | 1,732 (1,728–1,784) | 9,365 (9,350–9,373) | 9,509 (9,433–9,539) | −0,995 (−0,997 a −0,995) | 0,130 (0,104–0,137) | −0,228 (−0,376 a −0,192) |
+| Hybrid7 aftercapture | 72,22 (72,17–72,24) | 144,36 (144,21–144,42) | 1,128 (1,085–1,227) | 8,522 (8,503–8,575) | 8,692 (8,689–8,931) | −0,891 (−0,925 a −0,874) | 0,128 (0,121–0,171) | −0,091 (−0,176 a −0,048) |
+| Stock Off | 67,47 (67,27–67,55) | 134,93 (134,50–135,06) | 1,831 (1,827–1,831) | 9,490 (9,456–9,569) | 9,724 (9,614–9,732) | −0,997 (−0,997 a −0,995) | 0,125 (0,118–0,146) | −0,339 (−0,366 a −0,201) |
+| Stock aftercapture | 72,43 (72,41–72,43) | 144,79 (144,77–144,82) | 0,306 (0,285–0,315) | 7,396 (7,362–7,430) | 8,485 (8,209–8,726) | −0,840 (−0,892 a −0,835) | 0,152 (0,143–0,174) | −0,087 (−0,109 a −0,017) |
+
+- **Hybrid7:** +5,5% de base, KMS desvio −35%, P99 −9%, P99.9 −8,6%, mas a
+  cadência KMS continua alternando 5,56/8,2 ms (`lag1` −0,891); a alternância
+  residual não é eliminada.
+- **Stock:** +7,4% de base, KMS desvio −83% (1,831 → 0,306 ms), P99 −22%,
+  P99.9 −12,7%; medianas alternadas ~7,1/6,6 ms no lugar de 5,56/9,2 ms. É o
+  resultado mais uniforme em 2× até agora.
+- Recursos medianos: GPU 99%, CPU 15,8–16,1% (controle 14,7–15,1%), VRAM
+  ~10,4–10,6 GB, 302–303 W, 60–61 °C. As 27 sessões aftercapture desta rodada
+  (incluindo 3×, janela, logs, captura e movimento) tiveram saída limpa,
+  `error_lines=0`, `eval_fail=0` e nenhum warning novo além do aviso benigno
+  de ProtonFixes.
+- **Controles negativos:** `Overlap=afterfirstframe` em 2× ficou em base 67,46
+  FPS, KMS desvio 1,816 ms e `lag1` −0,995; aftercapture com
+  `FramerateLimit=138/140/142` piorou o desvio para 1,67/1,55/1,38 ms;
+  `VKD3D_FRAME_RATE=142/144` para 1,19/1,32 ms; `AllowedFrameAhead=2` para
+  1,29 ms. Nenhum limite ou variável melhorou sobre `auto`.
+- **3× a 179 FPS** (`OverrideInterpolationCount=2`, n=2 por braço): o limitador
+  fixa base 59,66 FPS e out ~178,9 Hz; sem ganho. O aftercapture piorou o
+  desvio de 0,116 → 0,140 ms (Hybrid7; P99.9 6,967 → 7,260 ms) e 0,121 →
+  0,166 ms (Stock; P99.9 6,941 → 7,443 ms), com GPU 95–97%. Não recomendado
+  em 3× a 179.
+- **3× automático** (n=1 exploratório): sem overlap Hybrid7/Stock ~175–176 Hz
+  (base 62,3/61,7 FPS); com aftercapture a base subiu a 67,2/67,4 FPS mas a
+  saída caiu para 144,1/168,4 Hz, quebrando a relação 3×. Não usar em 3× auto.
+- **Janela com VRR desligado no KMS (180 Hz fixo, n=1):** WSI Hybrid7
+  135,57 → 143,89 Hz (+6,1%), P99 7,851 → 7,325 ms, `lag1` −0,207 → −0,089;
+  Stock 133,93 → 144,71 Hz (+8,0%), P99 7,828 → 7,273 ms, `lag1` −0,297 →
+  −0,132. Ganho mantido em janela, sem regressão de estabilidade.
+- **Movimento contínuo (smoke, n=1):** segurando W por 7 s após 3 s de janela,
+  base Hybrid7 68,99 FPS com aftercapture vs 65,52 no controle e KMS desvio no
+  trecho de movimento 1,626 vs 1,855 ms. Como a posição final difere (o
+  aftercapture percorre mais), é evidência direcional, não um ABBA de cena
+  idêntica.
+- **Verificação visual:** 16 capturas `import` por perfil parado (Hybrid7 e
+  Stock com aftercapture) e 20 durante movimento: sem quadros pretos,
+  corrupção ou HUD desalinhado; as capturas trazem sobrecarga e não foram
+  usadas nas métricas de desempenho.
+- **Limites:** não houve medição física de latência de entrada nem análise
+  quadro a quadro de artefatos com câmera em movimento; a cena medida (Três
+  Juncos) é majoritariamente estática. O ganho com Stock é mais completo que
+  com Hybrid7, que mantém alternância VRR residual. A opção é experimental, não
+  é escrita em `OptiScaler.ini` pelo instalador e o `--doctor` apenas informa o
+  valor lido (`[FrameGen] Overlap=...`).
+
 ### PSO seletivo — `XEFG_RDNA2_SELECTIVE_PSO=1`
 
 | Caso | PSO attempts | PSO create µs | Máscara anexada | Máscara executada | KMS desvio ms | Base/Out FPS |
@@ -234,8 +311,17 @@ com evidência histórica.
 
 ## O que falta medir
 
+- Validar `Overlap=aftercapture` em outras cenas com movimento de câmera,
+  combate/cutscenes/menus, resoluções e taxas de atualização, com ABBA de cena
+  controlada e análise quadro a quadro de artefatos; medir latência física de
+  entrada/present e comparar Stock versus Hybrid7 com a opção.
+- Explicar por que Hybrid7 com aftercapture mantém a cadência VRR 5,56/8,2 ms
+  enquanto Stock converge para ~7,1 ms; verificar se existe ajuste de fase ou
+  de fila que estabilize Hybrid7 sem perder o ganho de taxa.
 - Validar `FramerateLimit=179` em outras cenas (exploração, combate, menus,
   cutscenes), cargas e resoluções, além de resize/foco em cópia privada.
+  Manter 177 como valor histórico e não aplicar 179 automaticamente; não usar
+  `Overlap=aftercapture` em 3× a 179 nem em 3× automático.
 - Confirmar qualidade visual e latência de apresentação de forma física;
   KMS não mede pixels nem latência de entrada.
 - Testar `XEFG_VK_GENERATED_BIAS_US` em um título com host Vulkan nativo,
