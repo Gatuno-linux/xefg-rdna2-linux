@@ -113,7 +113,7 @@ namespace D3D12VulkanWmma
 		uint32_t frameCount,
 		ID3D12Resource* firstGameOutput,
 		D3D12_RESOURCE_STATES outputState,
-		bool skipCpuPaceWait = false) noexcept;
+		bool skipCpuPaceWait = false, uint64_t* cpuWaitNs = nullptr) noexcept;
 
 	// Appends a post-copy (`sharedOutput` -> `gameOutput`) for `frameIndex > 1` when OptiScaler records
 	// multiple generated frames onto the same `cmdList`. Returns true if `cmdList` has an active pending

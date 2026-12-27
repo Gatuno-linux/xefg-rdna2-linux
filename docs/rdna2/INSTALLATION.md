@@ -69,7 +69,17 @@ refuses a corrupt or different file.
 ./install.sh --version
 ./install.sh --doctor
 ./install.sh --doctor --report ~/xefg-doctor.txt
+./install.sh --doctor --json
+./install.sh --detect          # alias de --doctor
+./install.sh --status --optiscaler-dir "/path/to/OptiScaler" --json
+./install.sh --list-profiles
 ```
+
+`--detect` and `--diagnose` são aliases somente leitura de `--doctor`.
+`--export-report FILE` é equivalente a `--report FILE`. `--json` produz saída
+estruturada sanitizada em `--doctor`, `--status`, `--list-profiles` e
+`--verify`. `--status` não altera a instalação e retorna código 1 apenas
+quando o estado gerenciado está degradado ou há journal pendente.
 
 `--doctor` is read-only. It reports Linux distribution, GPU detection (reference
 `1002:73a5` notice without personal identifiers), optional Vulkan/RADV summary
@@ -79,6 +89,8 @@ detected Proton prefix count, Heroic/Lutris/Faugus locations, OptiScaler
 candidates found in bounded known roots, tool availability, and payload
 validity. Paths are displayed with `~` for the home directory. It does not scan the whole home tree,
 does not read game saves, and does not emit serial numbers or UUIDs.
+
+The development installer checks the running kernel, installed Arch packages, XDG data and configuration roots, and additional Steam libraries listed in `steamapps/libraryfolders.vdf`. Environment hints apply only to the process running the diagnostic. Confirm the actual driver, Wine backend and presentation mode in the game session. An explicitly supplied invalid payload returns status 1. Use a new filename for each report. Existing destinations and symbolic links are refused.
 
 ## 4. Install with one command
 
@@ -168,10 +180,10 @@ Safety properties implemented and covered by tests:
 - safe ZIP validation/extraction rejecting absolute/traversal paths, backslashes,
   duplicate names, symlinks, devices, encrypted entries and oversized content;
 - target permission and free-space checks before creating staging/state;
-- per-installation non-blocking lock under the system temporary directory (a
-  concurrent install for the same OptiScaler fails clearly);
-- transactional apply with a journal: any failure or interruption is recovered
-  to the previous state on the next mutating command;
+- non-blocking Linux directory lock on the selected root, independent of TMPDIR;
+- journaled install, update, rollback and uninstall with preflight, staging and
+  backups. Interrupted operations are retried on the next mutating command.
+  Recovery stops if it detects unrelated edits or damaged backups;
 - symlink rejection in destination components and payload paths;
 - local state manifest with SHA-256/size of every managed file.
 
@@ -197,14 +209,14 @@ control. Missing requirements fall back to Stock with `fallback_reason` in
   presence/version of `libxess_fg.dll`. It does not repair or write.
 - `--update` requires an existing managed state, refuses if any managed file was
   modified manually or if a new destination path is occupied by an unmanaged
-  file, backs up previous files that change, applies atomically, and keeps user
+  file, backs up previous files that change, replaces individual files atomically, and keeps user
   files. Updating to the same payload/version is an idempotent no-op.
 - `--rollback` restores the previous snapshot created by the last
   install/update. After a first install, if there is no earlier managed state,
   rollback restores the "no managed files" configuration by removing only
   managed files and state. It refuses if current managed files were modified.
 - `--uninstall` removes only files listed in the installer state and empty
-  directories left by them, then removes `.xefg-rdna2/`; unrelated files such as
+  directories left by them, then removes `.xefg-rdna2/` if empty; unrelated files such as
   logs or user configs remain.
 
 Exit codes: `0` success, `1` validation/operation error, `2` CLI usage error.

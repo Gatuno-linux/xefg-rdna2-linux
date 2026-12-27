@@ -925,7 +925,7 @@ int main()
 			in.isRdna2 = true;
 			in.vendorId = 0x1002u;
 			in.deviceId = 0x73A5u;
-			in.probeSource = "enum_display_devices";
+			in.probeSource = "vkd3d_physical_device";
 			in.dxgiSpoofed = true;
 			in.probeAmbiguous = false;
 			in.sm66Supported = true;
@@ -946,7 +946,7 @@ int main()
 		};
 
 		// Positive: RX 6950 XT (1002:73A5) with trusted sources (including DXGI-spoofed NVIDIA)
-		for (const char* src : { "dxcore", "d3dkmt_device_ids", "enum_display_devices" })
+		for (const char* src : { "dxcore", "d3dkmt_device_ids", "vkd3d_physical_device" })
 		{
 			auto in = makeValidNavi21();
 			in.probeSource = src;
@@ -960,10 +960,33 @@ int main()
 			CHECK(d.w32Mask == kRdna2OfficialHybrid7W32Mask);
 			CHECK(d.w64Mask == 0u);
 		}
-		// Positive: unspoofed dxgi_getdesc1
+		for (auto src : {"dxgi_getdesc1", "enum_display_devices"})
 		{
 			auto in = makeValidNavi21();
-			in.probeSource = "dxgi_getdesc1";
+			in.dxgiSpoofed = false;
+			in.probeSource = src;
+			assertStockFallback(ResolveRdna2Profile(in), "identity_uncertain");
+		}
+		const auto officialBits = PackRdna2RuntimeState(MakeRdna2UiRuntimeState(true));
+		for (unsigned i = 0; i < 17; ++i)
+		{
+			const auto bit = 1u << i;
+			CHECK(ExecutableRdna2State(officialBits, bit) ==
+				((bit & kRdna2OfficialHybrid7W32Mask) ? 0u : officialBits));
+			CHECK(ExecutableRdna2State(0, bit) == 0u);
+		}
+		Rdna2PairLatch failureLatch;
+		CHECK(failureLatch.CaptureForExecute(1u, 1u, 2u, officialBits).officialHybrid7);
+		const auto failedBits = ExecutableRdna2State(officialBits, 1u << 3u);
+		CHECK(failureLatch.CaptureForExecute(1u, 2u, 2u, failedBits).officialHybrid7);
+		CHECK(!failureLatch.CaptureForExecute(1u, 1u, 2u, failedBits).hybridActive);
+		auto manual = MakeRdna2UiRuntimeState(true);
+		manual.officialHybrid7 = false;
+		CHECK(ExecutableRdna2State(PackRdna2RuntimeState(manual), ~0u) == PackRdna2RuntimeState(manual));
+		// Positive: corroborated DXGI and display IDs
+		{
+			auto in = makeValidNavi21();
+			in.probeSource = "dxgi_display_match";
 			in.dxgiSpoofed = false;
 			const auto d = ResolveRdna2Profile(in);
 			CHECK(d.effectiveRoute == Rdna2EffectiveRoute::Hybrid7);

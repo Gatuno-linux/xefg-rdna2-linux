@@ -7,12 +7,12 @@ do ambiente do processo. Os testes usam apenas fixtures temporárias.
 ## Uso
 
 ```bash
-python3 tools/rdna2.py stock   "$ROOT" -- steam -applaunch 123
-python3 tools/rdna2.py hybrid7 "$ROOT" -- steam -applaunch 123
+python3 tools/rdna2.py stock   "$ROOT" -- wine jogo.exe
+python3 tools/rdna2.py hybrid7 "$ROOT" -- wine jogo.exe
 python3 tools/rdna2.py hybrid7-experimental "$ROOT" -- wine jogo.exe
-python3 tools/rdna2.py wave32  "$ROOT" -- steam -applaunch 123
-python3 tools/rdna2.py wave64  "$ROOT" -- steam -applaunch 123
-python3 tools/rdna2.py ab      "$ROOT" -- steam -applaunch 123
+python3 tools/rdna2.py wave32  "$ROOT" -- wine jogo.exe
+python3 tools/rdna2.py wave64  "$ROOT" -- wine jogo.exe
+python3 tools/rdna2.py ab      "$ROOT" -- wine jogo.exe
 
 python3 tools/rdna2.py report rodada1.csv rodada2.csv rodada3.csv
 ```
@@ -161,3 +161,18 @@ O teste também é chamado por `tools/audit-linux.sh quick`.
   controlados por este script.
 
 No Steam já aberto, use `XEFG_RDNA2_PROFILE=hybrid7-experimental %command%` como override explícito nas opções do jogo (nas RX 6000 elegíveis o Hybrid7 experimental já é automático no Wine/Proton com WMMA; para forçar Stock, use `XEFG_RDNA2_PROFILE=stock`). O cliente existente pode não herdar o ambiente de um segundo processo Steam. Para o teste direto, passe ao launcher o executável que inicia o jogo com o prefixo correto.
+
+## Diagnóstico no Linux
+
+Na árvore de desenvolvimento, o launcher atribui um identificador aleatório ao filho com `XEFG_RDNA2_LAUNCH_ID`. Para Stock, Hybrid7 e A/B, procura o despacho correspondente nos últimos 4 MiB do log ao terminar. Um aviso de sessão sem confirmação preserva o código de saída do filho. Logs antigos, execução abreviada ou uma instância do Steam já aberta podem impedir a confirmação. Use um processo que aguarde o jogo. No Steam, o wrapper pode envolver `%command%` nas opções de inicialização. No Faugus, use o comando efetivo do jogo com o prefixo adequado.
+
+- `wmma_adapter_probe` registra a origem da identidade. Divergências entre fontes ligadas ao LUID impedem o perfil oficial. O dispositivo físico do vkd3d é consultado no Wine quando a interface está disponível e o interop não foi desligado.
+- `wmma_rdna2_dispatch` distingue a máscara solicitada, a máscara de PSOs Wave32 associados e `executed_hybrid_w32_mask`. Confira `official_hybrid7_executed`, `pso_attempts` e `pso_create_us`. O tempo é cumulativo de criação das substituições D3D12 e não mede tempo de GPU.
+- `XEFG_RDNA2_SELECTIVE_PSO=1` é experimental. Requer perfil Hybrid7 explícito e ausência de configuração A/B. Evita criar substituições fora das sete camadas. Os despachos Stock sem substituição podem ficar fora dos contadores do hook. O padrão continua preparando os PSOs como antes.
+- `XEFG_HOST_VSYNC=1` informa ao host D3D12 que deve usar pacing nativo XeFG. O valor `0` informa VSync desligado. Sem override, o estado fica desconhecido e a estratégia anterior permanece. A variável não altera o KWin nem força o monitor.
+- `XEFG_HOST_SPIN_US=100` ou `250` reduz experimentalmente a janela final do HostPresentWait sob Wine. O padrão continua em 400 µs. Compare `host_wait` e os intervalos P50/P95/P99 de `host_pacing`. Eles medem o lado do processo.
+- `estimated_output_fps` substitui `output_fps`. O desconto em `wait_avg_ms` considera a espera explícita de pacing da ponte Vulkan. O trabalho inteiro de interpolação deixou de ser tratado como bloqueio.
+
+### Ensaio físico pendente
+
+Comparar Stock e Hybrid7 em 2× e 3× com a mesma cena em XWayland, Wayland confirmado e Gamescope aninhado. Registrar versões, taxa do monitor, estado de VRR e limitadores. Separar cache frio de quente e repetir em ordem ABBA. Comparar tempos de frame, utilização da CPU, qualidade, descartes e apresentação efetiva antes de adotar qualquer ajuste experimental.

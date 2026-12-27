@@ -150,6 +150,94 @@ class InstallerTest(unittest.TestCase):
         self.assert_rc(result, 0)
         self.assertEqual(snapshot_tree(target), before)
 
+    def test_doctor_xdg_steam_library_and_safe_overrides(self):
+        data = self.home / "custom-data"
+        config = self.home / "custom-config"
+        (config / "faugus-launcher").mkdir(parents=True)
+        steam = data / "Steam/steamapps"
+        steam.mkdir(parents=True)
+        library = self.root / "Extra Steam"
+        game = library / "steamapps/common/Game/OptiScaler"
+        game.mkdir(parents=True)
+        (game / "OptiScaler.ini").write_text("[Test]")
+        (steam / "libraryfolders.vdf").write_text(f'"libraryfolders"\n{{\n "path" "{library}"\n}}')
+        env = {"XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(config),
+               "XDG_CURRENT_DESKTOP": "KDE", "VKD3D_CONFIG": "private-data",
+               "PROTON_ENABLE_WAYLAND": "1"}
+        result = run_cli("--doctor", home=self.home, extra_env=env)
+        self.assert_rc(result, 0)
+        for item in ("Kernel:", "KDE: True", "PROTON_ENABLE_WAYLAND=1", "faugus=sim", "Extra Steam"):
+            self.assertIn(item, result.stdout)
+        self.assertNotIn("private-data", result.stdout)
+        self.assert_rc(run_cli("--doctor", "--payload-dir", self.root / "missing", home=self.home), 1)
+        report = self.root / "report"
+        report.symlink_to(game / "OptiScaler.ini")
+        self.assert_rc(run_cli("--doctor", "--report", report, home=self.home), 1)
+        self.assertEqual((game / "OptiScaler.ini").read_text(), "[Test]")
+
+    def test_doctor_json_aliases_and_export_report(self):
+        data = {"XEFG_VK_GENERATED_BIAS_US": "2000", "XEFG_VK_PACING": "force",
+                "VKD3D_CONFIG": "private-data"}
+        for args in (("--doctor", "--json"), ("--detect", "--json"), ("--diagnose", "--json")):
+            result = run_cli(*args, home=self.home, extra_env=data)
+            self.assert_rc(result, 0)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["version"], DEFAULT_VERSION)
+            self.assertFalse(payload["payload_available"])
+            self.assertIn("environment", payload)
+            env = payload["environment"]
+            self.assertNotIn("optiscaler_objects", env)
+            self.assertEqual(env["overrides"]["XEFG_VK_GENERATED_BIAS_US"], "2000")
+            self.assertEqual(env["overrides"]["XEFG_VK_PACING"], "force")
+            self.assertEqual(env["overrides"]["VKD3D_CONFIG"], "definida")
+            self.assertNotIn(str(self.home), result.stdout)
+        result = run_cli("--list-profiles", "--json", home=self.home)
+        self.assert_rc(result, 0)
+        profiles = json.loads(result.stdout)["profiles"]
+        self.assertIn("hybrid7", profiles)
+        self.assertIn("stock", profiles)
+        text = run_cli("--list-profiles", home=self.home)
+        self.assert_rc(text, 0)
+        self.assertIn("0x1C238", text.stdout)
+        report = self.root / "doctor.json"
+        exported = run_cli("--doctor", "--json", "--export-report", report, home=self.home)
+        self.assert_rc(exported, 0)
+        self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["version"], DEFAULT_VERSION)
+        self.assert_rc(run_cli("--doctor", "--export-report", report, home=self.home), 1)
+        self.assert_rc(run_cli("--doctor", "--report", report, "--export-report", self.root / "x",
+                               home=self.home), 2)
+
+    def test_status_is_read_only_and_reports_degraded(self):
+        target, payload = self.make_pair()
+        before = snapshot_tree(target)
+        result = run_cli("--status", "--optiscaler-dir", target, "--json", home=self.home)
+        self.assert_rc(result, 0)
+        item = json.loads(result.stdout)["installations"][0]
+        self.assertEqual(item["status"], "not_installed")
+        self.assertFalse(item["managed"])
+        self.assertEqual(snapshot_tree(target), before)
+        self.assert_rc(run_cli("--optiscaler-dir", target, "--install", "--payload-dir", payload,
+                               home=self.home), 0)
+        result = run_cli("--status", "--optiscaler-dir", target, "--json", home=self.home)
+        self.assert_rc(result, 0)
+        item = json.loads(result.stdout)["installations"][0]
+        self.assertEqual(item["status"], "ok")
+        self.assertEqual(item["version"], DEFAULT_VERSION)
+        self.assertEqual(item["file_count"], len(default_payload_files()))
+        (target / LOADER_REL).write_bytes(b"changed")
+        before_degraded = snapshot_tree(target)
+        result = run_cli("--status", "--optiscaler-dir", target, "--json", home=self.home)
+        self.assert_rc(result, 1)
+        item = json.loads(result.stdout)["installations"][0]
+        self.assertEqual(item["status"], "degraded")
+        self.assertTrue(item["problems"])
+        self.assertEqual(snapshot_tree(target), before_degraded)
+        verify = run_cli("--verify", "--optiscaler-dir", target, "--json", home=self.home)
+        self.assert_rc(verify, 1)
+        report = json.loads(verify.stdout)
+        self.assertEqual(report["action"], "verify")
+        self.assertTrue(report["errors"])
+
     def test_doctor_with_payload_and_optiscaler(self):
         target, payload = self.make_pair()
         before = snapshot_tree(target)
@@ -579,12 +667,64 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("espaço insuficiente", err.getvalue())
         self.assertEqual(snapshot_tree(target), before)
 
+    def test_reverse_operations_dry_run_and_recovery(self):
+        target, payload = self.make_pair()
+        self.assert_rc(run_cli("--install", "--optiscaler-dir", target, "--payload-dir", payload,
+                               home=self.home), 0)
+        before = snapshot_tree(target)
+        env = {"optiscaler_candidates": [], "optiscaler_objects": []}
+        for choice in ("3", "4"):
+            with mock.patch.object(install, "detect_environment", return_value=env), \
+                    mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                    mock.patch("builtins.input", side_effect=[str(target), choice, "s"]), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(install.main(["--dry-run"]), 0)
+            self.assertIn("Simulação", output.getvalue())
+            self.assertEqual(snapshot_tree(target), before)
+        for action in ("--rollback", "--uninstall"):
+            original = Path.unlink
+            seen = []
+
+            def interrupt(path, *args, **kwargs):
+                if path.is_relative_to(target) and str(path.relative_to(target)) in default_payload_files():
+                    seen.append(path)
+                    if len(seen) == 2:
+                        raise OSError("simulated failure")
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "unlink", interrupt), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(install.main([action, "--optiscaler-dir", str(target)]), 1)
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(snapshot_tree(target), before)
+
+    def test_rollback_preflight_preserves_current_installation(self):
+        target, payload = self.make_pair()
+        self.assert_rc(run_cli("--install", "--optiscaler-dir", target, "--payload-dir", payload,
+                               home=self.home), 0)
+        files = default_payload_files("abcdef012345")
+        files["custom/XeMFG XMX/dlssg/xefg_mfg_programs/7401.spv"] = b"added"
+        update = self.root / "v2"
+        write_payload(update, files, version="0.2.1-rdna2", build_id="abcdef012345")
+        self.assert_rc(run_cli("--update", "--optiscaler-dir", target, "--payload-dir", update,
+                               home=self.home), 0)
+        state = install.load_state(target)
+        snapshot = target / ".xefg-rdna2/backups" / state["rollback"]["txid"]
+        (snapshot / "files" / BUILD_ID_REL).write_bytes(b"damaged")
+        before = snapshot_tree(target)
+        for flags in (["--dry-run"], []):
+            result = run_cli("--rollback", "--optiscaler-dir", target, *flags, home=self.home)
+            self.assert_rc(result, 1)
+            self.assertIn("backup", result.stderr)
+            self.assertEqual(snapshot_tree(target), before)
+        self.assert_rc(run_cli("--verify", "--optiscaler-dir", target, home=self.home), 0)
+
     def test_concurrent_installation_lock(self):
         target, payload = self.make_pair()
         before = snapshot_tree(target)
         with install.installation_lock(target):
             result = run_cli("--optiscaler-dir", target, "--payload-dir", payload,
-                             "--install", home=self.home)
+                             "--install", home=self.home, extra_env={"TMPDIR": str(self.home)})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("em andamento", result.stderr)
         self.assertEqual(snapshot_tree(target), before)
@@ -640,6 +780,17 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse((target / new_rel).exists())
         result = run_cli("--optiscaler-dir", target, "--verify", home=self.home)
         self.assert_rc(result, 0)
+
+    def test_recovery_preserves_divergent_new_files(self):
+        target, _ = self.make_pair()
+        path = target / LOADER_REL
+        path.write_bytes(b"user replacement")
+        install._write_journal(target, "abcdef012345", None,
+                               {LOADER_REL: {"size": 3, "sha256": sha256_bytes(b"new")}})
+        before = snapshot_tree(target)
+        with self.assertRaisesRegex(install.DistError, "divergente"), contextlib.redirect_stdout(io.StringIO()):
+            install.recover_interrupted(target)
+        self.assertEqual(snapshot_tree(target), before)
 
     def test_failure_during_update_auto_recovers_previous_state(self):
         target, payload_v1 = self.make_pair()

@@ -685,6 +685,29 @@ namespace VulkanPolicy
 		return desired > requested ? desired : requested;
 	}
 
+	// Opt-in experimental generated-frame bias (XEFG_VK_GENERATED_BIAS_US, 0..4000 us).
+	// The Linux lab measured real and generated GPU completions differing by about 2 ms while Streamline's pacer
+	// kept vkQueuePresentKHR entries evenly spaced. Shifting only generated presents later can align completion
+	// spacing without changing frame order, but the safe value is content/GPU dependent and is OFF by default.
+	inline constexpr uint64_t MaxGeneratedBiasUs = 4000ull;
+	inline constexpr uint64_t ParseGeneratedBiasNs(std::wstring_view value) noexcept
+	{
+		uint64_t us = 0;
+		bool any = false;
+		for (const wchar_t c : value)
+		{
+			if (c == L' ' || c == L'\t')
+				continue;
+			if (c < L'0' || c > L'9')
+				return 0;
+			any = true;
+			us = us * 10ull + static_cast<uint64_t>(c - L'0');
+			if (us > MaxGeneratedBiasUs)
+				us = MaxGeneratedBiasUs;
+		}
+		return any ? us * 1000ull : 0;
+	}
+
 	// CPU-side Vulkan present pacer for recorded-mode Multi-Frame Generation (e.g. Streamline/OptiScaler on GPUs
 	// without hardware flip metering and with V-Sync FIFO off).
 	// Tracks real-frame batch cadence with a 5-sample median-filtered EMA (rejecting single-frame asset-streaming
@@ -737,6 +760,8 @@ namespace VulkanPolicy
 		bool autoVrrEnabled = false;
 		// Opt-in Vulkan-only MFG 3x+ source pacing (OFF by default; yields on V-Sync FIFO / hitches / steady cadence)
 		bool sourcePacingEnabled = false;
+		// Opt-in experimental completion-spacing compensation: delay generated presents only, clamped to half a slot.
+		uint64_t generatedBiasNs = 0;
 		bool lastVsyncFifo = false;
 		uint64_t lastSourceWaitNs = 0;
 		uint64_t pendingSourceWaitNs = 0;
@@ -767,6 +792,11 @@ namespace VulkanPolicy
 			sourcePacingEnabled = enabled;
 			if (!enabled)
 				pendingSourceWaitNs = 0;
+		}
+
+		void SetGeneratedBiasNs(uint64_t biasNs) noexcept
+		{
+			generatedBiasNs = std::min(biasNs, MaxGeneratedBiasUs * static_cast<uint64_t>(1000));
 		}
 
 		uint64_t PendingSourceWaitNs() const noexcept
@@ -1159,15 +1189,28 @@ namespace VulkanPolicy
 			// next present interval below 90% of targetStepNs (prevents catch-up bursts after minor stalls).
 			uint64_t desiredNs = lastPresentNs + targetStepNs;
 			const uint64_t originNs = batchPresentOriginNs ? batchPresentOriginNs : batchStartNs;
-			if (originNs != 0 && slotIndex > 0)
+			uint64_t effectiveBiasNs = generatedBiasNs;
+			if (effectiveBiasNs > targetStepNs / 2ull)
+				effectiveBiasNs = targetStepNs / 2ull;
+			if (effectiveBiasNs > 0 && slotIndex == 0)
 			{
-				const uint64_t slotDeadlineNs = originNs + static_cast<uint64_t>(slotIndex) * targetStepNs;
+				// Opt-in only: move generated presents later while keeping the real slot on origin+step.
+				// The effective bias is capped at half a slot so slot order and real cadence are preserved.
+				desiredNs = originNs + effectiveBiasNs;
+			}
+			else if (originNs != 0 && slotIndex > 0)
+			{
+				const uint64_t slotBiasNs = (effectiveBiasNs > 0 && slotIndex < generatedCount) ? effectiveBiasNs : 0;
+				const uint64_t slotDeadlineNs = originNs + static_cast<uint64_t>(slotIndex) * targetStepNs + slotBiasNs;
 				if (desiredNs > slotDeadlineNs)
 					desiredNs = slotDeadlineNs;
 			}
-			const uint64_t minSpacingNs = (targetStepNs * 9ull) / 10ull;
-			if (desiredNs < lastPresentNs + minSpacingNs)
-				desiredNs = lastPresentNs + minSpacingNs;
+			if (effectiveBiasNs == 0)
+			{
+				const uint64_t minSpacingNs = (targetStepNs * 9ull) / 10ull;
+				if (desiredNs < lastPresentNs + minSpacingNs)
+					desiredNs = lastPresentNs + minSpacingNs;
+			}
 
 			if (nowNs >= desiredNs)
 			{

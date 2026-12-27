@@ -5,6 +5,9 @@
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
 #include "../../WineCompat.h"
+#if __has_include(<vulkan/vulkan.h>)
+#include "../../vulkan/Vkd3dInterop.h"
+#endif
 #include "VariantSelectionPolicy.h"
 #include "WmmaLayerMaskPolicy.h"
 #include "../../ShutdownAdmission.h"
@@ -22,6 +25,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -69,6 +73,11 @@ std::atomic<bool> gRdna2ExperimentalRequest{false};
 std::atomic<bool> gRdna2ExperimentalAdapter{false};
 std::atomic<bool> gRdna2StockRequest{false};
 std::atomic<uint32_t> gUnavailableDot4{~0u};
+std::atomic<bool> gSelectivePsos{false};
+std::string gLaunchId; // Immutable during hook admission.
+std::atomic<uint32_t> gAttachedW32{0};
+std::atomic<uint64_t> gPsoCreateUs{0};
+std::atomic<uint32_t> gPsoAttempts{0};
 // Last executed recording route for logs. Hooks run synchronously on the Execute caller thread and
 // FrameGenerator reads immediately after the call, so per-thread storage avoids cross-context races.
 thread_local bool gLastExecRdna2DefaultStock{false};
@@ -286,6 +295,7 @@ struct Recording
     bool rdna2TransitionLog{false};
     uint32_t rdna2StockDispatches{0};
     uint32_t rdna2W32Dispatches{0};
+    uint32_t rdna2ExecutedW32Mask{0};
     uint32_t rdna2W64Dispatches{0};
     uint32_t rdna2MaskedStock{0};
     uint32_t rdna2FallbackDispatches{0};
@@ -1090,7 +1100,10 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 if (hybridVariant == xefg_ab::HybridLayerVariant::W64)
                     ++recording->rdna2W64Dispatches;
                 else if (hybridVariant == xefg_ab::HybridLayerVariant::W32)
+                {
                     ++recording->rdna2W32Dispatches;
+                    recording->rdna2ExecutedW32Mask |= 1u << (recording->layer - 1u);
+                }
                 else
                     ++recording->rdna2StockDispatches;
             }
@@ -1318,8 +1331,30 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         device = native.Get();
 
         const LUID luid = device->GetAdapterLuid();
-        const auto probe = adapter_identity::Probe(luid);
+        auto probe = adapter_identity::Probe(luid);
+#if __has_include(<vulkan/vulkan.h>)
+        uint32_t vkVendor{}, vkId{};
+        if (WineCompat::IsWineOrProton() && Vkd3dInterop::QueryAdapterIds(device, vkVendor, vkId))
+        {
+            const bool exact = probe.source == "dxcore" || probe.source == "d3dkmt_device_ids";
+            const bool matches = probe.vendorId == vkVendor && probe.deviceId == vkId;
+            if (exact && !matches)
+                probe.ambiguousDisplayDevice = true;
+            else if (!exact)
+            {
+                probe.vendorId = vkVendor;
+                probe.deviceId = vkId;
+                if (!matches)
+                    probe.description.clear();
+                probe.ambiguousDisplayDevice = false;
+                probe.dxgiSpoofed = probe.dxgiQueried &&
+                    (probe.dxgiVendorId != vkVendor || probe.dxgiDeviceId != vkId);
+                probe.source = "vkd3d_physical_device";
+            }
+            probe.probeTrail += " vk=" + adapter_identity::Hex16(vkVendor) + ":" + adapter_identity::Hex16(vkId);
+        }
 
+#endif
         gVendorId = probe.vendorId;
         gDeviceId = probe.deviceId;
         gDxgiVendorId = probe.dxgiVendorId;
@@ -1386,6 +1421,9 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             res.value = std::move(out);
             return res;
         };
+        gLaunchId = readEnvChecked(L"XEFG_RDNA2_LAUNCH_ID").value;
+        if (gLaunchId.size() != 16 || gLaunchId.find_first_not_of("0123456789abcdef") != std::string::npos)
+            gLaunchId.clear();
         const EnvReadResult rdna2ProfileEnvRes = readEnvChecked(L"XEFG_RDNA2_PROFILE");
         const EnvReadResult rdna2HybridEnvRes = readEnvChecked(L"XEFG_RDNA2_HYBRID");
         const std::string& rdna2ProfileEnv = rdna2ProfileEnvRes.value;
@@ -1935,9 +1973,10 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         // and eligible RX 6000 experimental adapters under Wine/Proton, 0 = OFF (Stock).
         const bool useUiHybrid7 = !rdna2ExternalControl &&
             (rdna2Hybrid7UiMode > 0 || (rdna2Hybrid7UiMode < 0 && rdna2Hybrid7Eligible));
-        const bool autoExperimentalAttempt = !rdna2ExternalControl &&
-            rdna2Hybrid7UiMode < 0 && rdna2ExperimentalAdapter;
-        if (useUiHybrid7 || autoExperimentalAttempt)
+        const bool autoListedAttempt = !rdna2ExternalControl &&
+            rdna2Hybrid7UiMode < 0 && (rdna2ExperimentalAdapter ||
+                (arch == Arch::Rdna2 && probe.deviceId == xefg_ab::kRdna2OfficialHybrid7DeviceId));
+        if (useUiHybrid7 || autoListedAttempt)
             rdna2Pin.profileEnv = "hybrid7";
         const auto rdna2Decision = xefg_ab::ResolveRdna2Profile(rdna2Pin);
         // An experimental request is process-local and always locks the live UI.
@@ -1947,6 +1986,9 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             Log("wmma_route", "\"note\":\"rdna2_hybrid_env_invalid\",\"error\":\"" + escapeJsonField(rdna2Decision.parseError) + "\"");
         if (arch == Arch::Rdna2 || rdna2ProfileEnvRes.present || useUiHybrid7)
             logRdna2Profile(rdna2Decision);
+        if (rdna2Decision.effectiveRoute == xefg_ab::Rdna2EffectiveRoute::Stock &&
+            !rdna2Pin.profileEnv.empty() && arch == Arch::Rdna2)
+            gRdna2StockRequest.store(true, std::memory_order_release);
         const bool rdna2Dot4OptIn = rdna2Decision.allowDot4OptIn;
         const bool rdna2HybridActive = rdna2Decision.hybridActive;
         const uint32_t rdna2HybridW32 = rdna2Decision.w32Mask;
@@ -2085,12 +2127,23 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             }
         }
         {
+            // Only an explicitly locked official profile may opt out of unused PSOs.
+            std::error_code ec;
+            const bool selective = rdna2Decision.officialHybrid7 && rdna2ProfileEnvRes.present &&
+                IsEnvOn(L"XEFG_RDNA2_SELECTIVE_PSO") &&
+                !std::filesystem::exists(ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt", ec) && !ec;
+            gSelectivePsos.store(selective, std::memory_order_release);
+            gPsoAttempts.store(0u, std::memory_order_relaxed);
+            gPsoCreateUs.store(0u, std::memory_order_relaxed);
+            gAttachedW32.store(0u, std::memory_order_release);
             uint32_t loadedDot4Mask = 0u;
             for (size_t i = 0; i < gOverrideBlobs.size(); ++i)
             {
                 if (!gOverrideBlobs[i].empty())
                     loadedDot4Mask |= (1u << i);
             }
+            if (selective)
+                loadedDot4Mask &= xefg_ab::kRdna2OfficialHybrid7W32Mask;
             gUnavailableDot4.store((~loadedDot4Mask) & xefg_ab::kRdna2LayerMaskBits, std::memory_order_release);
         }
         gOverrideLayers.store(loadedOverrides, std::memory_order_release);
@@ -2439,7 +2492,7 @@ bool SetRdna2Hybrid7Ui(bool enabled) noexcept
     const uint64_t nextBits = xefg_ab::PackRdna2RuntimeState(xefg_ab::MakeRdna2UiRuntimeState(enabled));
     for (;;)
     {
-        if (xefg_ab::UnpackRdna2RuntimeState(curBits).externalControl)
+        if (!Rdna2Hybrid7Eligible() || xefg_ab::UnpackRdna2RuntimeState(curBits).externalControl)
             return false;
         if (gRdna2RuntimeState.compare_exchange_weak(curBits, nextBits, std::memory_order_acq_rel, std::memory_order_acquire))
             break;
@@ -2684,6 +2737,10 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
         if (!layerIdx || layerIdx > std::size(xefg_cuda::kLayers))
             return;
         const auto curArch = gArch.load(std::memory_order_acquire);
+        const auto layerBit = 1u << (layerIdx - 1u);
+        if (curArch == Arch::Rdna2 && gSelectivePsos.load(std::memory_order_acquire) &&
+            !(layerBit & xefg_ab::kRdna2OfficialHybrid7W32Mask))
+            return;
         const auto policyArch =
             curArch == Arch::Rdna4 ? VulkanPolicy::AmdArch::Rdna4
           : curArch == Arch::Rdna3 ? VulkanPolicy::AmdArch::Rdna3
@@ -2718,6 +2775,22 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
             const uint32_t bit = 1u << (layerIdx - 1u);
             if ((gUnavailableDot4.fetch_or(bit, std::memory_order_acq_rel) & bit) == 0u)
             {
+                if (curArch == Arch::Rdna2 && (bit & xefg_ab::kRdna2OfficialHybrid7W32Mask))
+                {
+                    gRdna2Hybrid7Eligible.store(false, std::memory_order_release);
+                    uint64_t bits = gRdna2RuntimeState.load(std::memory_order_acquire);
+                    while (xefg_ab::UnpackRdna2RuntimeState(bits).officialHybrid7)
+                    {
+                        const auto stock = xefg_ab::ExecutableRdna2State(bits, bit);
+                        if (gRdna2RuntimeState.compare_exchange_weak(bits, stock, std::memory_order_acq_rel))
+                        {
+                            gRdna2StockRequest.store(true, std::memory_order_release);
+                            Log("wmma_rdna2_profile", "\"effective_profile\":\"stock\",\"pending_next_pair\":true,"
+                                "\"fallback_reason\":\"required_pso_failed\"");
+                            break;
+                        }
+                    }
+                }
                 Log("wmma_dot4_pso_fail",
                     "\"layer\":" + std::to_string(layerIdx) +
                     ",\"program\":\"" + std::string(xefg_cuda::kLayers[layerIdx - 1].info.program) +
@@ -2726,9 +2799,16 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
             }
         };
         static const bool sForceNativeDegradedTest = IsEnvOn(L"XEFG_TEST_FORCE_NATIVE_DEGRADED");
+        const auto started = std::chrono::steady_clock::now();
         const HRESULT ovHr = (sForceNativeDegradedTest && gNativeWmmaActive.load(std::memory_order_acquire))
             ? E_FAIL
             : origCreate(device, &ovDesc, IID_PPV_ARGS(&ovPso));
+        if (curArch == Arch::Rdna2)
+        {
+            gPsoAttempts.fetch_add(1u, std::memory_order_relaxed);
+            gPsoCreateUs.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - started).count(), std::memory_order_relaxed);
+        }
         if (FAILED(ovHr) || !ovPso)
         {
             if (gNativeWmmaActive.load(std::memory_order_acquire))
@@ -2757,6 +2837,9 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
         const HRESULT attachHr = SUCCEEDED(layerTagHr)
             ? stockPso->SetPrivateDataInterface(kDot4Override, ovPso.Get())
             : layerTagHr;
+        if (SUCCEEDED(attachHr) && curArch == Arch::Rdna2 &&
+            !gDot4Wave64.load(std::memory_order_relaxed) && !gDot4Split.load(std::memory_order_relaxed))
+            gAttachedW32.fetch_or(layerBit, std::memory_order_release);
         if (FAILED(attachHr) && !gNativeWmmaActive.load(std::memory_order_acquire))
             markDot4Unavailable(SUCCEEDED(layerTagHr) ? "attach" : "layer_tag", attachHr);
 
@@ -3357,7 +3440,8 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
             : static_cast<uint32_t>(params.numInterpolatedFrames);
         const uint64_t coveredThrough = static_cast<uint64_t>(params.firstFrameIndex) + execFrames;
         const bool pairCompletes = frameCount > 0u && execFrames > 0u && coveredThrough >= frameCount;
-        const uint64_t publishedBits = gRdna2RuntimeState.load(std::memory_order_acquire);
+        const uint64_t publishedBits = xefg_ab::ExecutableRdna2State(
+            gRdna2RuntimeState.load(std::memory_order_acquire), gUnavailableDot4.load(std::memory_order_acquire));
         std::lock_guard latchLock(gPairLatchMutex);
         st.recording.rdna2State = gPairLatch.CaptureForExecute(
             reinterpret_cast<uintptr_t>(context), frameIndex, frameCount, publishedBits,
@@ -3431,8 +3515,15 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
         const bool rdna2Route = IsRdna2() && UsesD3D12Dot4Override();
         gLastExecRdna2DefaultStock = rdna2Route && !rs.dot4OptIn && !rs.hybridActive;
         gLastExecRdna2Hybrid = rdna2Route && rs.hybridActive;
-        gLastExecRdna2OfficialHybrid7 = rdna2Route && rs.hybridActive && rs.officialHybrid7;
-        if (st.recording.rdna2TransitionLog)
+        gLastExecRdna2OfficialHybrid7 = rdna2Route && !st.recording.abOverrideActive && rs.hybridActive && rs.officialHybrid7 &&
+            result == XEFGD_RESULT_SUCCESS && st.recording.rdna2FallbackDispatches == 0 &&
+            st.recording.rdna2ExecutedW32Mask == xefg_ab::kRdna2OfficialHybrid7W32Mask;
+        static thread_local bool lastIncomplete = false;
+        const bool incomplete = rdna2Route && !st.recording.abOverrideActive &&
+            rs.officialHybrid7 && !gLastExecRdna2OfficialHybrid7;
+        const bool changed = lastIncomplete != incomplete;
+        lastIncomplete = incomplete;
+        if (st.recording.rdna2TransitionLog || changed)
         {
             char ctxHex[32]{};
             std::snprintf(ctxHex, sizeof(ctxHex), "0x%llX",
@@ -3440,12 +3531,19 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
             const bool usedWaveShader = xefg_ab::Rdna2UsedDot4(
                 st.recording.rdna2W32Dispatches, st.recording.rdna2W64Dispatches);
             Log("wmma_rdna2_dispatch",
-                "\"context\":\"" + std::string(ctxHex) +
+                "\"launch_id\":\"" + gLaunchId + "\",\"context\":\"" + std::string(ctxHex) +
                 "\",\"frame_index\":" + std::to_string(st.recording.frameIndex) +
                 ",\"frame_count\":" + std::to_string(st.recording.frameCount) +
                 ",\"profile\":\"" + Rdna2StateProfileName(rs) + "\"" +
                 ",\"w32_mask\":\"" + adapter_identity::Hex32(rs.w32Mask) +
                 "\",\"w64_mask\":\"" + adapter_identity::Hex32(rs.w64Mask) + "\"" +
+                ",\"official_hybrid7_executed\":" + (gLastExecRdna2OfficialHybrid7 ? "true" : "false") +
+                ",\"ab_active\":" + (st.recording.abOverrideActive ? "true" : "false") +
+                ",\"pso_attempts\":" + std::to_string(gPsoAttempts.load(std::memory_order_relaxed)) +
+                ",\"pso_create_us\":" + std::to_string(gPsoCreateUs.load(std::memory_order_relaxed)) +
+                ",\"selective_pso\":" + (gSelectivePsos.load(std::memory_order_relaxed) ? "true" : "false") +
+                ",\"attached_w32_mask\":\"" + adapter_identity::Hex32(gAttachedW32.load(std::memory_order_acquire)) + "\"" +
+                ",\"executed_hybrid_w32_mask\":\"" + adapter_identity::Hex32(st.recording.rdna2ExecutedW32Mask) + "\"" +
                 ",\"stock_dispatches\":" + std::to_string(st.recording.rdna2StockDispatches) +
                 ",\"w32_dispatches\":" + std::to_string(st.recording.rdna2W32Dispatches) +
                 ",\"w64_dispatches\":" + std::to_string(st.recording.rdna2W64Dispatches) +

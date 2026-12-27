@@ -59,3 +59,7 @@ For extended tests, also install Clang. In a separate working copy, point `upstr
 Section 3 requires the MSVC CRT and Windows SDK in xwin layout, Vulkan-Headers v1.4.363 and the LLVM tools listed above. The cross-build emits a provider DLL and loader ASI. Neither the Linux tests nor the cross-build validate gameplay.
 
 For a locally authorized installation flow with a prepared payload, and for local extraction of pinned program data from a user-supplied official MFG-Unlocker v1.7.3 archive, see [INSTALLATION.md](INSTALLATION.md), [DISTRIBUTION.md](DISTRIBUTION.md) and [DEPENDENCIES.md](DEPENDENCIES.md). The Windows `glslang.exe` is build-only; the Python generator accepts a Linux `glslangValidator` via `--glslang`.
+
+### Source-only runtime syntax check
+
+`XEFG_SYNTAX_STUB_SHADERS=1 bash tests/vulkan_runtime/check_syntax.sh clang++ g++` uses temporary array declarations for the three absent shader headers in a clean checkout. This parses C++ against Linux stubs without linking or executing any shaders. The full validation with external data remains separate. The cross-build accepts `--msvc` instead of `XEFG_MSVC_DIR` and creates a unique temporary output by default. Set `--out` to select a dedicated location.

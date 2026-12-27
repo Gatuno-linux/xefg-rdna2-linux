@@ -232,6 +232,18 @@ namespace
 		return target;
 	}
 
+	uint64_t GetGeneratedBiasNs() noexcept
+	{
+		static const uint64_t bias = [] {
+			wchar_t value[32]{};
+			const DWORD len = GetEnvironmentVariableW(L"XEFG_VK_GENERATED_BIAS_US", value, 32);
+			if (len && len < 32)
+				return VulkanPolicy::ParseGeneratedBiasNs(std::wstring_view(value, len));
+			return 0ull;
+		}();
+		return bias;
+	}
+
 	uint64_t NowNs() noexcept
 	{
 		static const uint64_t freq = [] {
@@ -3214,6 +3226,10 @@ namespace
 void VulkanHost::NotifyBatchStart(uint32_t generatedCount) noexcept
 {
 	State& s = S();
+	static std::atomic_bool generatedBiasLogged{ false };
+	if (generatedCount > 0u && GetGeneratedBiasNs() > 0u && !generatedBiasLogged.exchange(true, std::memory_order_relaxed))
+		Log::Info("Vulkan present pacer generated bias {} us (experimental, XEFG_VK_GENERATED_BIAS_US)",
+			GetGeneratedBiasNs() / 1000ull);
 	s.antiLagGenCount.store(generatedCount, std::memory_order_relaxed);
 	s.antiLagPresentsInBatch.store(0, std::memory_order_relaxed);
 	s.vkMeterGenCount.store(generatedCount, std::memory_order_relaxed);
@@ -3225,6 +3241,7 @@ void VulkanHost::NotifyBatchStart(uint32_t generatedCount) noexcept
 	{
 		std::lock_guard lock(s.pacerMutex);
 		s.pacer.SetSourcePacingEnabled(Plugin::options.vkSourcePacing.load(std::memory_order_relaxed));
+		s.pacer.SetGeneratedBiasNs(GetGeneratedBiasNs());
 		s.pacer.OnBatchStart(NowNs(), generatedCount);
 		sourceWaitNs = s.pacer.TakeSourceWaitNs();
 	}

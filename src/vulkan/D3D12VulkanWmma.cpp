@@ -2525,12 +2525,19 @@ void SubmitBatchOnQueue(ID3D12CommandQueue* queue, ExecuteCommandListsFn origExe
 	gBridge.lastSignaledBridgeFence.store(signalVal, std::memory_order_release);
 
 	// 3) D3D12 waits on Vulkan completion (GPU-side wait, zero CPU stall).
-	queue->Wait(useFence, signalVal);
+	const HRESULT waitHr = queue->Wait(useFence, signalVal);
+	if (FAILED(waitHr))
+	{
+		// Vulkan has already submitted. Retire imports below against the original signal.
+		sealPreTsOnEarlyExit();
+		gBridge.fallbacks.fetch_add(1, std::memory_order_relaxed);
+		MarkBridgeFaultLocked("D3D12QueueWait", static_cast<int>(waitHr));
+	}
 
 	uint64_t batchDoneFence = signalVal;
 
 	// 4) Copy generated shared outputs into the game's output texture(s) on D3D12.
-	if (!batch.copies.empty())
+	if (SUCCEEDED(waitHr) && !batch.copies.empty())
 	{
 		PostCopyRing* activeRing = preparedRing;
 		Bridge::QueueFenceEntry* activeQf = preparedQf;
@@ -4031,7 +4038,7 @@ bool ScheduleBatch(
 	uint32_t frameCount,
 	ID3D12Resource* firstGameOutput,
 	D3D12_RESOURCE_STATES outputState,
-	bool skipCpuPaceWait) noexcept
+	bool skipCpuPaceWait, uint64_t* cpuWaitNs) noexcept
 {
 	if (!Active() || !cmdList || !sharedOutputs || !outputBases || !firstGameOutput || frameCount == 0 || frameCount > kMaxFrames)
 		return false;
@@ -4200,6 +4207,8 @@ bool ScheduleBatch(
 			const VkResult paceRes = waitFn(waitDev, &paceWait, paceTimeoutNs);
 			const auto waitUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
 				std::chrono::steady_clock::now() - waitStart).count());
+			if (cpuWaitNs)
+				*cpuWaitNs += waitUs * 1000u;
 			gBridge.totalCpuWaitUs.fetch_add(waitUs, std::memory_order_relaxed);
 			gBridge.cpuWaitSamples.fetch_add(1u, std::memory_order_relaxed);
 			if (gBridge.gpuBenchPool)

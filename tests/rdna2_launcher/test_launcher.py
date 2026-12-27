@@ -285,6 +285,17 @@ class LauncherTest(unittest.TestCase):
             else:
                 os.environ['XEFG_RDNA2_DOT4'] = old_dot4
 
+    def test_dispatch_requires_current_session_and_complete_mask(self):
+        log = self.root / 'dlssg_to_xefg_intel_is_better.log'
+        line = 'wmma_rdna2_dispatch "launch_id":"abc","execute_success":true,'
+        log.write_text(line + '"official_hybrid7_executed":true')
+        self.assertFalse(rdna2._dispatch_matches(self.root, 'other', 'hybrid7'))
+        self.assertTrue(rdna2._dispatch_matches(self.root, 'abc', 'hybrid7'))
+        log.write_text(log.read_text() + '\n' + line + '"official_hybrid7_executed":false')
+        self.assertFalse(rdna2._dispatch_matches(self.root, 'abc', 'hybrid7'))
+        log.write_text(line + '"profile":"stock","used_dot4":false')
+        self.assertTrue(rdna2._dispatch_matches(self.root, 'abc', 'stock'))
+
     def test_mode_environment(self):
         cases = {
             'stock': ('stock', None, None),

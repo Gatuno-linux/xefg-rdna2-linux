@@ -24,7 +24,7 @@ O **Hybrid7** executa Wave32/DP4a em sete das 17 camadas do modelo 16 e mantém 
 
 No Linux/Proton, a seleção automática ocorre quando todos os requisitos passam:
 
-1. GPU AMD RDNA 2 com identidade PCI confiável e não ambígua (fonte trusted/dxcore/d3dkmt/enumeração de display).
+1. GPU AMD RDNA 2 com identidade PCI confiável e não ambígua (DXCore, D3DKMT, dispositivo físico do vkd3d ou DXGI corroborado por display).
 2. RX 6950 XT ou uma das oito IDs RX 6000 elegíveis acima.
 3. Caminho de rede **WMMA** selecionado no OptiScaler.
 4. Wine/Proton para as placas experimentais; adaptador discreto (não APU/iGPU).
@@ -32,6 +32,8 @@ No Linux/Proton, a seleção automática ocorre quando todos os requisitos passa
 6. Máscara personalizada ausente ou exatamente `0x1C238`.
 
 Se algo falhar, o XeFG permanece em **Stock** e registra `fallback_reason` no log. GPUs não listadas, APUs e outros fabricantes continuam em Stock.
+
+Na árvore de desenvolvimento, uma falha de criação ou associação de PSO obrigatório desativa o conjunto oficial a partir do próximo par. O campo `official_hybrid7_executed` confirma os sete despachos distintos em uma execução bem-sucedida. A estimativa `estimated_output_fps` não mede o que o monitor exibiu. Veja [diagnóstico e ensaios no Linux](docs/rdna2/LAUNCHER.md#diagnóstico-no-linux), o [roadmap Linux-first](docs/linux/ROADMAP.md) e a investigação de [frame pacing](docs/linux/FRAME_PACING.md).
 
 ## Compatibilidade resumida
 
@@ -223,7 +225,7 @@ This project adapts XeMFG XMX for frame generation on AMD RDNA 2 GPUs under Linu
 
 On Linux/Proton the automatic selection succeeds only when every requirement passes:
 
-1. AMD RDNA 2 GPU with trusted, unambiguous PCI identity (trusted/dxcore/d3dkmt/enum_display_devices source).
+1. AMD RDNA 2 GPU with trusted, unambiguous PCI identity (DXCore, D3DKMT, vkd3d physical device or DXGI corroborated by display enumeration).
 2. RX 6950 XT or one of the eight eligible RX 6000 IDs listed above.
 3. **WMMA** network path selected in OptiScaler.
 4. Wine/Proton for experimental cards; discrete adapter (not an APU/iGPU).
@@ -231,6 +233,8 @@ On Linux/Proton the automatic selection succeeds only when every requirement pas
 6. No custom mask, or a custom mask exactly equal to `0x1C238`.
 
 On any failure the runtime stays on **Stock** and logs `fallback_reason`. Unlisted GPUs, APUs and other vendors remain on Stock.
+
+In the development tree, a required PSO creation or attachment failure disables the official set at the next frame pair. Check `official_hybrid7_executed` for a successful execution of all seven layers. The `estimated_output_fps` field estimates production and cannot measure physical display cadence. See the [Linux-first roadmap](docs/linux/ROADMAP.md) and [frame pacing investigation](docs/linux/FRAME_PACING.md).
 
 ### Compatibility summary
 

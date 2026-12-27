@@ -39,6 +39,9 @@ bash tests/rdna2_inventory/run.sh
 python3 tests/vulkan_runtime/ab_writer_test.py
 python3 tests/vulkan_runtime/check_reasons.py
 python3 tests/vulkan_runtime/check_layer_tables.py
+python3 -B tools/present/test_pacing_lab.py
+python3 -B tools/present/test_cadence.py
+python3 -B tools/present/test_memory.py
 bash tools/test-rdna2.sh
 if [[ $mode == full ]]; then
     tmp=$(mktemp -d)

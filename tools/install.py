@@ -528,15 +528,66 @@ def _known_dirs(root: Path, names: tuple[str, ...]) -> list[Path]:
     return found
 
 
+def _xdg(key: str, fallback: str) -> Path:
+    path = Path(os.environ.get(key, ""))
+    return path if path.is_absolute() else home_dir() / fallback
+
+
 def _steam_bases() -> list[Path]:
     home = home_dir()
-    return [base for base in (
-        home / ".steam/root",
-        home / ".steam/steam",
-        home / ".local/share/Steam",
-        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-        home / ".var/app/com.valvesoftware.Steam/.steam/steam",
-    ) if base.is_dir()]
+    roots = [home / ".steam/root", home / ".steam/steam", home / ".local/share/Steam",
+             _xdg("XDG_DATA_HOME", ".local/share") / "Steam",
+             home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+             home / ".var/app/com.valvesoftware.Steam/.steam/steam"]
+    bases = {}
+    for base in roots:
+        if not base.is_dir():
+            continue
+        bases[os.path.realpath(base)] = base
+        vdf = base / "steamapps/libraryfolders.vdf"
+        if vdf.is_symlink() or not vdf.is_file():
+            continue
+        try:
+            with vdf.open(encoding="utf-8", errors="replace") as stream:
+                contents = stream.read(1 << 20)
+        except OSError:
+            continue
+        for item in re.findall(r'(?im)^\s*"path"\s+"([^"\r\n]+)"', contents)[:64]:
+            library = Path(item)
+            if library.is_absolute() and (library / "steamapps").is_dir():
+                bases[os.path.realpath(library)] = library
+    return list(bases.values())
+
+
+def _arch_versions() -> dict:
+    if not shutil.which("pacman"):
+        return {}
+    packages = ("kwin", "plasma-workspace", "mesa", "vulkan-radeon", "lib32-vulkan-radeon")
+    try:
+        result = subprocess.run(["pacman", "-Q", *packages], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return {key: value for line in result.stdout.splitlines() if len(line.split()) == 2
+            for key, value in [line.split()] if key in packages}
+
+
+def _graphics_overrides() -> dict:
+    # Never expose free-form filters, launch options, cache paths or arbitrary environment values.
+    keys = ("PROTON_ENABLE_WAYLAND", "VKD3D_CONFIG", "VKD3D_DEVICE_FILTER", "VKD3D_SHADER_CACHE_PATH",
+            "DRI_PRIME", "MESA_VK_DEVICE_SELECT", "MESA_VK_WSI_PRESENT_MODE", "RADV_PERFTEST",
+            "RADV_DEBUG", "DXVK_CONFIG_FILE", "DXVK_FRAME_RATE", "MANGOHUD", "ENABLE_VKBASALT",
+            "XEFG_RDNA2_PROFILE", "XEFG_RDNA2_DOT4", "XEFG_RDNA2_HYBRID", "XEFG_HOST_VSYNC",
+            "XEFG_HOST_SPIN_US", "XEFG_RDNA2_SELECTIVE_PSO", "XEFG_VKD3D_INTEROP", "XEFG_RDNA2_COOPMAT",
+            "XEFG_VK_PACING", "XEFG_VK_GENERATED_BIAS_US")
+    safe = {"0", "1", "stock", "hybrid7", "hybrid7-experimental", "fifo", "relaxed", "immediate",
+            "mailbox", "100", "250", "400", "auto", "off", "force"}
+    def safe_value(key: str, value: str) -> str:
+        if value in safe:
+            return value
+        if key == "XEFG_VK_GENERATED_BIAS_US" and re.fullmatch(r"[0-9]{1,4}", value) and int(value) <= 4000:
+            return value
+        return "definida"
+    return {key: safe_value(key, os.environ[key]) for key in keys if key in os.environ}
 
 
 def _proton_versions() -> list[str]:
@@ -564,7 +615,7 @@ def _proton_versions() -> list[str]:
                 if candidate.is_file():
                     try:
                         version = candidate.read_text(encoding="utf-8", errors="replace").strip().splitlines()[0][:80]
-                    except OSError:
+                    except (OSError, IndexError):
                         version = ""
                     break
             result.append(f"{child.name} {version}".strip())
@@ -655,19 +706,18 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
         roots.append(("explicit", optiscaler_dir))
     if game_dir is not None and (game_dir / "OptiScaler.ini").is_file():
         roots.append(("game-dir", game_dir))
-    search_roots = []
-    for base in (home / "Games", home / "GOG Games",
-                 home / ".steam/steam/steamapps/common",
-                 home / ".local/share/Steam/steamapps/common",
-                 home / ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"):
-        if base.is_dir():
-            search_roots.append(base)
+    steam_bases = _steam_bases()
+    search_roots = [home / "Games", home / "GOG Games"]
+    search_roots.extend(base / "steamapps/common" for base in steam_bases)
+    truncated = False
     visited = 0
     for base in search_roots:
         for current, dirs, files in os.walk(base, followlinks=False):
             visited += 1
             if visited > 4000:
+                truncated = True
                 break
+            truncated |= len(dirs) > 50
             dirs[:] = [d for d in dirs if not d.startswith(".") and not (Path(current) / d).is_symlink()][:50]
             if "OptiScaler.ini" in files:
                 candidate = Path(current)
@@ -687,16 +737,27 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
         item["installed_state"] = (root / STATE_DIR_NAME / "state.json").is_file()
         candidates.append(item)
     steam_native = _known_dirs(home, (".steam/root", ".steam/steam", ".local/share/Steam"))
-    steam_flatpak = _known_dirs(home, (".var/app/com.valvesoftware.Steam/.local/share/Steam",))
+    data = _xdg("XDG_DATA_HOME", ".local/share")
+    config = _xdg("XDG_CONFIG_HOME", ".config")
+    steam_native += _known_dirs(data, ("Steam",))
+    steam_flatpak = _known_dirs(home, (".var/app/com.valvesoftware.Steam/.local/share/Steam", ".var/app/com.valvesoftware.Steam/.steam/steam"))
     launchers = {
         "heroic": _known_dirs(home, (".config/heroic", ".local/share/heroic")),
         "lutris": _known_dirs(home, (".config/lutris", ".local/share/lutris")),
         "faugus": _known_dirs(home, (".config/faugus-launcher", ".local/share/faugus-launcher")),
     }
+    for name, folder in (("faugus", "faugus-launcher"), ("heroic", "heroic"), ("lutris", "lutris")):
+        launchers[name].extend(base / folder for base in (config, data) if (base / folder).is_dir())
+    launchers["faugus"].extend(_known_dirs(home, (".var/app/io.github.Faugus.faugus-launcher",)))
     return {
+        "search_truncated": truncated,
+        "packages": _arch_versions(),
+        "overrides": _graphics_overrides(),
         "platform": {"system": os.uname().sysname, "machine": os.uname().machine,
-                     "distro": read_distro()},
+                     "kernel": os.uname().release, "distro": read_distro()},
         "session": {"type": os.environ.get("XDG_SESSION_TYPE", "desconhecido"),
+                    "kde": "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":"),
+                    "gamescope_hint": bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")),
                     "wayland_display_set": bool(os.environ.get("WAYLAND_DISPLAY"))},
         "gpu": gpu,
         "vulkan": detect_vulkan(),
@@ -893,6 +954,14 @@ def load_state(target: Path) -> dict | None:
     return state
 
 
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def atomic_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True)
@@ -917,23 +986,16 @@ def atomic_write_json(path: Path, data: object, mode: int = 0o600) -> None:
     atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"), mode)
 
 
-def _lock_path(target: Path) -> Path:
-    key = sha256_bytes(str(target.resolve()).encode("utf-8"))[:20]
-    return Path(tempfile.gettempdir()) / f"xefg-rdna2-{key}.lock"
-
-
 @contextlib.contextmanager
 def installation_lock(target: Path):
-    lock_path = _lock_path(target)
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    # Same inode for every process, including launchers with private TMPDIRs.
+    fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise DistError(
                 "outra instalação do XeFG RDNA 2 está em andamento para este OptiScaler; aguarde") from exc
-        os.ftruncate(fd, 0)
-        os.write(fd, f"pid={os.getpid()}\n".encode("ascii"))
         yield
     finally:
         with contextlib.suppress(OSError):
@@ -962,6 +1024,8 @@ def check_target_permissions(target: Path, rels: list[str], state_exists: bool) 
         raise DistError(f"sem permissão de escrita em {display_path(target)}; nenhuma alteração foi feita")
     dirs = {target}
     state_root = _state_root(target)
+    if state_exists:
+        dirs.add(state_root)
     if state_root.is_symlink():
         raise DistError(f"link simbólico inesperado em {display_path(state_root)}")
     if state_root.exists() and not state_root.is_dir():
@@ -1045,6 +1109,9 @@ def _backup_previous_files(target: Path, state_root: Path, txid: str,
             dest = files_dir / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dest)
+            with dest.open("rb") as saved:
+                os.fsync(saved.fileno())
+            _sync_dir(dest.parent)
             if sha256_file(dest) != info["sha256"]:
                 raise DistError(f"falha ao copiar backup de {rel}")
             total += info["size"]
@@ -1088,6 +1155,7 @@ def _apply_file(target: Path, rel: str, source: Path, expected_size: int, expect
         if tmp.stat().st_size != expected_size or sha256_file(tmp) != expected_sha:
             raise DistError(f"arquivo preparado divergente para {rel}")
         os.replace(tmp, dest)
+        _sync_dir(parent)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1142,48 +1210,50 @@ def recover_interrupted(target: Path) -> bool:
             raise DistError(f"link simbólico inesperado na recuperação: {display_path(suspicious)}")
     print("[AVISO] Instalação interrompida detectada; restaurando o estado anterior de forma consistente.")
     prev_files = previous["files"] if previous else {}
-    # Remove files that belonged only to the interrupted transaction.
-    for rel in sorted(next_files):
+    # Validate the entire recovery plan before touching any live files.
+    remove = []
+    restore = []
+    for rel in sorted(prev_files.keys() | next_files.keys()):
         _check_rel_path(rel, "journal.files")
         if not is_managed_rel(rel):
             raise DistError(f"journal contém caminho fora da área gerenciada: {rel}")
-        if rel in prev_files:
-            continue
         dest = _assert_no_symlink_components(target, rel)
-        if dest.is_symlink():
-            raise DistError(f"link simbólico inesperado durante recuperação: {rel}")
+        old = prev_files.get(rel)
         if dest.exists():
             if not dest.is_file():
                 raise DistError(f"destino inesperado durante recuperação: {rel}")
-            dest.unlink()
-    # Restore previous files from backup when they differ or are missing.
-    for rel, info in sorted(prev_files.items()):
-        dest = _assert_no_symlink_components(target, rel)
-        backup = backup_dir / "files" / rel
-        currently_ok = (dest.is_file() and not dest.is_symlink()
-                        and dest.stat().st_size == info["size"]
-                        and sha256_file(dest) == info["sha256"])
-        if currently_ok:
-            continue
-        if not backup.is_file() or backup.is_symlink():
-            raise DistError(
-                f"não foi possível restaurar {rel}: backup ausente; verifique manualmente antes de continuar")
-        if sha256_file(backup) != info["sha256"]:
-            raise DistError(f"backup corrompido para {rel}")
-        _apply_file(target, rel, backup, info["size"], info["sha256"])
+            digest = sha256_file(dest)
+            if old and digest == old["sha256"]:
+                continue
+            new = next_files.get(rel)
+            if not isinstance(new, dict) or new.get("sha256") != digest:
+                raise DistError(f"arquivo divergente preservado durante recuperação: {rel}")
+            if not old:
+                remove.append(dest)
+        if old:
+            backup = _assert_no_symlink_components(backup_dir, "files/" + rel)
+            if not backup.is_file() or sha256_file(backup) != old["sha256"]:
+                raise DistError(f"backup ausente ou corrompido para {rel}")
+            restore.append((rel, backup, old))
+    for rel, backup, old in restore:
+        _apply_file(target, rel, backup, old["size"], old["sha256"])
+    for dest in remove:
+        dest.unlink()
+        _sync_dir(dest.parent)
     state_file = _state_file(target)
     if previous is not None:
         atomic_write_json(state_file, previous)
     else:
         with contextlib.suppress(FileNotFoundError):
             state_file.unlink()
+    _sync_dir(state_root)
+    journal_path.unlink()
+    _sync_dir(state_root)
     for path in (stage_dir, backup_dir):
         if path.is_symlink():
             raise DistError(f"caminho de recuperação suspeito: {display_path(path)}")
         if path.exists():
             shutil.rmtree(path)
-    with contextlib.suppress(OSError):
-        journal_path.unlink()
     if previous is None:
         _cleanup_empty_dirs(target, list(next_files))
         _remove_state_dir_if_empty(target)
@@ -1207,10 +1277,10 @@ def _write_journal(target: Path, txid: str, previous: dict | None, next_files: d
 
 def _cleanup_old_backups(state_root: Path, keep_txid: str) -> None:
     backups = state_root / "backups"
-    if not backups.is_dir():
+    if backups.is_symlink() or not backups.is_dir():
         return
     for child in backups.iterdir():
-        if child.name != keep_txid and child.is_dir() and not child.is_symlink():
+        if TXID_RE.fullmatch(child.name) and child.name != keep_txid and child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
     if not any(True for _ in backups.iterdir()):
         with contextlib.suppress(OSError):
@@ -1218,7 +1288,7 @@ def _cleanup_old_backups(state_root: Path, keep_txid: str) -> None:
 
 
 def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedSources,
-                      expected_txid: str | None = None) -> dict:
+                      expected_txid: str | None = None, *, reverse: bool = False) -> dict:
     manifest = resolved.manifest
     next_files_map = {
         entry["path"]: {
@@ -1231,17 +1301,6 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
         }
         for entry in manifest["files"]
     }
-    changed = 0
-    if prev_state:
-        for rel, info in next_files_map.items():
-            old = prev_state["files"].get(rel)
-            if not old or old["sha256"] != info["sha256"] or old["size"] != info["size"]:
-                changed += 1
-        for rel in prev_state["files"]:
-            if rel not in next_files_map:
-                changed += 1
-    else:
-        changed = len(next_files_map)
     needed_space = sum(info["size"] for info in next_files_map.values())
     if prev_state:
         needed_space += sum(info["size"] for rel, info in prev_state["files"].items()
@@ -1257,15 +1316,22 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
     state_root.mkdir(parents=True, exist_ok=True)
     stage_dir = state_root / f"staging-{txid}"
     backup_dir = state_root / "backups" / txid
+    if (stage_dir.is_symlink() or stage_dir.exists() or backup_dir.parent.is_symlink()
+            or backup_dir.is_symlink() or backup_dir.exists()):
+        raise DistError("colisão ou link simbólico em diretório de transação")
     journal_written = False
+    committed = False
     try:
         stage_dir.mkdir(parents=True, exist_ok=False)
         staged = _copy_into_staging(resolved, stage_dir)
-        _, backup_bytes = _backup_previous_files(target, state_root, txid, prev_state, next_files_map)
-        if backup_bytes:
-            check_free_space(target, needed_space + backup_bytes)
+        _backup_previous_files(target, state_root, txid, prev_state, next_files_map)
+        for directory, _, _ in os.walk(backup_dir, topdown=False):
+            _sync_dir(Path(directory))
+        _sync_dir(backup_dir.parent)
+        _sync_dir(target)
         _write_journal(target, txid, prev_state, next_files_map)
         journal_written = True
+        _sync_dir(state_root)
         # Apply only files whose content changed (or all on first install).
         prev_files = prev_state["files"] if prev_state else {}
         for rel in sorted(next_files_map):
@@ -1287,6 +1353,7 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
                 if not dest.is_file():
                     raise DistError(f"arquivo antigo não regular: {rel}")
                 dest.unlink()
+                _sync_dir(dest.parent)
         # Verify all final files before committing state.
         for rel, info in next_files_map.items():
             dest = target / rel
@@ -1301,17 +1368,31 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
             "build_id": manifest["build_id"],
             "installed_at": utc_now(),
             "files": next_files_map,
-            "rollback": {"txid": txid},
+            "rollback": None if reverse else {"txid": txid},
         }
-        atomic_write_json(_state_file(target), state)
-        with contextlib.suppress(OSError):
-            _journal_file(target).unlink()
-        journal_written = False
+        if reverse and not next_files_map:
+            _state_file(target).unlink()
+        else:
+            atomic_write_json(_state_file(target), state)
+        # New intermediate directories must also reach disk before releasing the journal.
+        parents = {parent for rel in next_files_map for parent in (target / rel).parents
+                   if parent.is_relative_to(target)}
+        for parent in sorted(parents, key=lambda item: len(item.parts), reverse=True):
+            _sync_dir(parent)
+        _sync_dir(state_root)
+        _journal_file(target).unlink()
+        committed = True
+        _sync_dir(state_root)
         shutil.rmtree(stage_dir, ignore_errors=True)
-        _cleanup_old_backups(state_root, txid)
+        _cleanup_old_backups(state_root, "" if reverse else txid)
+        if reverse:
+            _cleanup_empty_dirs(target, list(prev_files.keys() - next_files_map.keys()))
+            _remove_state_dir_if_empty(target)
         return state
     except BaseException as exc:
-        if journal_written:
+        if committed:
+            raise DistError(f"transação aplicada, verifique persistência e limpeza: {exc}") from exc
+        if journal_written or _journal_file(target).exists():
             try:
                 recover_interrupted(target)
             except BaseException as recovery_exc:
@@ -1328,93 +1409,58 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
                 _remove_state_dir_if_empty(target)
         if isinstance(exc, (DistError, KeyboardInterrupt, SystemExit)):
             raise
-        raise DistError(f"falha durante a transação; estado anterior restaurado: {exc}") from exc
+        raise DistError(f"falha durante a transação: {exc}") from exc
+
+
+def _reverse_transaction(target: Path, state: dict, *, uninstall=False, dry_run=False) -> dict | None:
+    """Use the same staging, backup, journal and commit protocol in both directions."""
+    problems = verify_current_managed(target, state)
+    if problems:
+        action = "desinstalação" if uninstall else "rollback"
+        raise DistError(f"arquivos gerenciados modificados ou ausentes; operação de {action} recusada: "
+                        + "; ".join(problems[:5]))
+    previous = None
+    if not uninstall:
+        rollback = state.get("rollback")
+        if not isinstance(rollback, dict) or not TXID_RE.fullmatch(str(rollback.get("txid", ""))):
+            raise DistError("não há snapshot de rollback disponível para esta instalação")
+        snapshot = _assert_no_symlink_components(
+            _state_root(target), f"backups/{rollback['txid']}/previous.json")
+        if not snapshot.is_file():
+            raise DistError("snapshot de rollback ausente ou corrompido")
+        raw = _loads_json_bounded(snapshot, MAX_MANIFEST_BYTES, "snapshot de rollback")
+        if raw is not None:
+            previous = _validate_state(raw, "estado do snapshot")
+    current = state["files"]
+    desired = previous["files"] if previous else {}
+    check_target_permissions(target, list(current.keys() | desired.keys()), state_exists=True)
+    sources = {}
+    for rel, info in desired.items():
+        dest = _assert_no_symlink_components(target, rel)
+        if not all(isinstance(info.get(key), str) for key in ("role", "category", "source")):
+            raise DistError(f"metadados inválidos no snapshot de rollback: {rel}")
+        if rel not in current and dest.exists():
+            raise DistError(f"arquivo não gerenciado no destino de rollback: {rel}")
+        source = dest
+        if current.get(rel, {}).get("sha256") != info["sha256"]:
+            source = _assert_no_symlink_components(snapshot.parent, "files/" + rel)
+            if not source.is_file() or sha256_file(source) != info["sha256"]:
+                raise DistError(f"backup ausente ou corrompido para rollback de {rel}")
+        sources[rel] = dict(info, path=rel, source_path=source)
+    manifest = dict(previous or state, files=list(sources.values()))
+    if dry_run:
+        check_free_space(target, sum(f["size"] for f in desired.values()) +
+                         sum(f["size"] for rel, f in current.items()
+                             if desired.get(rel, {}).get("sha256") != f["sha256"]))
+        return previous
+    resolved = ResolvedSources(manifest, sources, [], target, False)
+    restored = apply_transaction(target, state, resolved, reverse=True)
+    return restored if previous else None
 
 
 def apply_rollback(target: Path, state: dict) -> dict | None:
-    rollback = state.get("rollback")
-    if not isinstance(rollback, dict) or not TXID_RE.fullmatch(str(rollback.get("txid", ""))):
-        raise DistError("não há snapshot de rollback disponível para esta instalação")
-    txid = rollback["txid"]
-    backup_dir = _state_root(target) / "backups" / txid
-    previous_path = backup_dir / "previous.json"
-    if previous_path.is_symlink() or not previous_path.is_file():
-        raise DistError("snapshot de rollback ausente ou corrompido")
-    previous_raw = _loads_json_bounded(previous_path, MAX_MANIFEST_BYTES, "snapshot de rollback")
-    previous = None if previous_raw is None else _validate_state(previous_raw, "estado do snapshot")
-    problems = verify_current_managed(target, state)
-    if problems:
-        raise DistError("instalação atual modificada; rollback recusado: " + "; ".join(problems[:5]))
-    if previous is None:
-        # Rollback after a first install restores the previous configuration (no managed files).
-        check_target_permissions(target, list(state["files"]), state_exists=True)
-        for rel in sorted(state["files"]):
-            dest = _assert_no_symlink_components(target, rel)
-            if dest.is_symlink():
-                raise DistError(f"link simbólico inesperado durante rollback: {rel}")
-            if dest.exists():
-                if not dest.is_file():
-                    raise DistError(f"arquivo inesperado durante rollback: {rel}")
-                dest.unlink()
-        _cleanup_empty_dirs(target, list(state["files"]))
-        state_root = _state_root(target)
-        if state_root.exists():
-            shutil.rmtree(state_root)
-        print("[OK] Rollback concluído: arquivos instalados removidos (configuração anterior restaurada).")
-        return None
-
-    # Restore previous version from backup files.
-    new_map = {rel: dict(info) for rel, info in previous["files"].items()}
-    prev_files = state["files"]
-    for rel, info in sorted(prev_files.items()):
-        if rel in new_map:
-            continue
-        dest = _assert_no_symlink_components(target, rel)
-        if dest.is_symlink():
-            raise DistError(f"link simbólico inesperado durante rollback: {rel}")
-        if dest.exists():
-            if not dest.is_file():
-                raise DistError(f"arquivo inesperado durante rollback: {rel}")
-            dest.unlink()
-    check_target_permissions(target, list(new_map), state_exists=True)
-    needed = 0
-    for rel, info in sorted(new_map.items()):
-        dest = target / rel
-        backup = backup_dir / "files" / rel
-        old = prev_files.get(rel)
-        if old and old["sha256"] == info["sha256"] and old["size"] == info["size"]:
-            if not dest.is_file() or dest.is_symlink() or sha256_file(dest) != info["sha256"]:
-                raise DistError(f"arquivo atual divergente para rollback: {rel}")
-            continue
-        if backup.is_symlink() or not backup.is_file():
-            raise DistError(f"backup ausente para rollback de {rel}; restauração automática não é segura")
-        if sha256_file(backup) != info["sha256"]:
-            raise DistError(f"backup corrompido para rollback de {rel}")
-        needed += info["size"]
-        _apply_file(target, rel, backup, info["size"], info["sha256"])
-    for rel, info in new_map.items():
-        dest = target / rel
-        if dest.is_symlink() or not dest.is_file() or sha256_file(dest) != info["sha256"]:
-            raise DistError(f"verificação pós-rollback falhou para {rel}")
-    restored = {
-        "schema": STATE_SCHEMA,
-        "name": previous.get("name", "XeFG RDNA 2 Linux"),
-        "version": previous["version"],
-        "build_id": previous["build_id"],
-        "installed_at": utc_now(),
-        "files": new_map,
-        "rollback": None,
-    }
-    atomic_write_json(_state_file(target), restored)
-    state_root = _state_root(target)
-    # Remove rollback snapshot and stale staging directories.
-    for child in list(state_root.glob("staging-*")):
-        if child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child, ignore_errors=True)
-    backups = state_root / "backups"
-    if backups.exists():
-        shutil.rmtree(backups, ignore_errors=True)
-    print(f"[OK] Rollback concluído para a versão {restored['version']} (build {restored['build_id']}).")
+    restored = _reverse_transaction(target, state)
+    print("[OK] Rollback concluído.")
     return restored
 
 
@@ -1626,23 +1672,7 @@ def do_uninstall(target: Path) -> int:
         state = load_state(target)
         if state is None:
             raise DistError("nenhuma instalação gerenciada encontrada para desinstalar")
-        problems = verify_current_managed(target, state)
-        if problems:
-            raise DistError("arquivos gerenciados modificados ou ausentes; desinstalação recusada: "
-                            + "; ".join(problems[:5]))
-        check_target_permissions(target, list(state["files"]), state_exists=True)
-        for rel in sorted(state["files"]):
-            dest = _assert_no_symlink_components(target, rel)
-            if dest.is_symlink():
-                raise DistError(f"link simbólico inesperado durante desinstalação: {rel}")
-            if dest.exists():
-                if not dest.is_file():
-                    raise DistError(f"arquivo inesperado durante desinstalação: {rel}")
-                dest.unlink()
-        _cleanup_empty_dirs(target, list(state["files"]))
-        state_root = _state_root(target)
-        if state_root.exists():
-            shutil.rmtree(state_root)
+        _reverse_transaction(target, state, uninstall=True)
         print(f"[OK] Desinstalação concluída: {len(state['files'])} arquivos gerenciados removidos "
               f"de {display_path(target)}; arquivos de terceiros preservados.")
         return 0
@@ -1705,7 +1735,16 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
         lines.append("[AVISO] Plataforma fora do perfil Linux x86_64; compatibilidade não prometida.")
     session = env["session"]
     lines.append(f"Sessão: {session['type']}" + (" (Wayland)" if session["wayland_display_set"] else ""))
+    lines.append(f"Kernel: {platform['kernel']} | KDE: {session['kde']} | indício de Gamescope: {session['gamescope_hint']}")
+    if env["packages"]:
+        lines.append("Pacotes do host: " + ", ".join(f"{k} {v}" for k, v in env["packages"].items()))
+    lines.append("Ambiente do diagnóstico: " + (", ".join(f"{k}={v}" for k, v in env["overrides"].items()) or "sem overrides conhecidos"))
+    lines.append("Backend do jogo, VRR, GPU ativa e versão de vkd3d-proton exigem confirmação em execução.")
+    if env["search_truncated"]:
+        lines.append("[AVISO] Busca de instalações limitada. Use --optiscaler-dir para indicar outra biblioteca.")
     cards = env["gpu"]["cards"]
+    if len(cards) > 1:
+        lines.append("[AVISO] Múltiplas GPUs detectadas. Confira wmma_adapter_probe no log do jogo.")
     if cards:
         desc = ", ".join(f"{c['vendor']}:{c['device']} ({c['driver']})" for c in cards)
         lines.append(f"GPU: {desc}")
@@ -1745,6 +1784,7 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
     lines.append(f"Ferramentas: Python {tools['python3']}; ausentes/opcionais: "
                  + (", ".join(missing) if missing else "nenhuma"))
     payload_available = False
+    rc = 0
     try:
         if getattr(args, "payload_dir", None) or getattr(args, "payload_archive", None) or os.environ.get("XEFG_PAYLOAD_DIR"):
             with tempfile.TemporaryDirectory(prefix="xefg-doctor-") as tmp:
@@ -1752,21 +1792,128 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
             payload_available = True
             lines.append("Payload: local válido")
     except DistError as exc:
+        rc = 1
         lines.append(f"Payload: {exc}")
     if not payload_available and "Payload:" not in "\n".join(lines):
         lines.append("Payload: não incluído nesta edição de código-fonte (use --payload-dir/--payload-archive)")
     if len(cards) and not env["gpu"]["reference_found"]:
         lines.append("[INFO] Instalação não modifica OptiScaler.ini nem fixa perfis; o runtime decide pela GPU ativa.")
     text = "\n".join(lines)
-    return 0, {"environment": env, "payload_available": payload_available, "text": text}, text
+    return rc, {"environment": env, "payload_available": payload_available, "text": text}, text
 
 
 def _write_report(path: Path, text: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(sanitize_text(text) + "\n", encoding="utf-8")
+        if path.is_symlink() or path.exists():
+            raise DistError("relatório exige um arquivo novo")
+        with tempfile.TemporaryDirectory(dir=path.parent) as work:
+            tmp = Path(work) / "report"
+            atomic_write_bytes(tmp, (sanitize_text(text) + "\n").encode(), 0o600)
+            os.link(tmp, path)
     except OSError as exc:
         raise DistError(f"não foi possível gravar o relatório em {display_path(path)}: {exc}") from exc
+
+
+def _json_payload(payload: object) -> str:
+    return sanitize_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+PROFILE_CATALOG = {
+    "stock": {
+        "runtime": "Stock original, sempre disponível como fallback",
+        "activation": "padrão fora dos elegíveis; XEFG_RDNA2_PROFILE=stock ou tools/rdna2.py stock",
+    },
+    "hybrid7": {
+        "runtime": "Hybrid7 oficial: máscara 0x1C238, sete camadas Wave32/DP4a e dez Stock",
+        "activation": "automático na RX 6950 XT elegível; explícito com XEFG_RDNA2_PROFILE=hybrid7",
+    },
+    "hybrid7-experimental": {
+        "runtime": "Hybrid7 restrito às RX 6000 listadas sob Wine/Proton, com fallback Stock",
+        "activation": "automático nas placas listadas; alias explícito hybrid7-experimental",
+    },
+}
+
+
+def _list_profiles(as_json: bool) -> int:
+    if as_json:
+        print(_json_payload({"tool": TOOL_NAME, "version": VERSION, "profiles": PROFILE_CATALOG}))
+        return 0
+    print(f"Perfis do XeFG RDNA 2 ({VERSION}):")
+    for name, item in PROFILE_CATALOG.items():
+        print(f"  {name}: {item['runtime']}")
+        print(f"    ativação: {item['activation']}")
+    return 0
+
+
+def _status_report(args) -> tuple[int, dict, str]:
+    explicit = Path(args.optiscaler_dir).expanduser() if getattr(args, "optiscaler_dir", None) else None
+    entries = []
+    roots: list[tuple[str, Path]] = []
+    if explicit is not None:
+        roots.append(("explicit", validate_optiscaler_root(explicit)))
+    else:
+        env = detect_environment()
+        for item in env["optiscaler_objects"]:
+            roots.append((item["origin"], item["path_obj"]))
+    if not roots:
+        text = "Nenhuma instalação OptiScaler com OptiScaler.ini encontrada; use --optiscaler-dir PATH."
+    else:
+        text_lines = []
+        for origin, root in roots[:16]:
+            label = sanitize_text(str(root))
+            state = None
+            load_error = None
+            try:
+                state = load_state(root)
+            except DistError as exc:
+                load_error = str(exc)
+            has_journal = _journal_file(root).is_file()
+            libxess = None
+            lib_error = None
+            try:
+                _, libxess = find_libxess(root)
+            except DistError as exc:
+                lib_error = str(exc)
+            problems: list[str] = []
+            if load_error:
+                problems.append(load_error)
+            elif state is None:
+                problems.append("nenhuma instalação gerenciada")
+            else:
+                problems.extend(verify_current_managed(root, state))
+            if has_journal:
+                problems.append("journal de transação pendente")
+            if lib_error and state is not None:
+                problems.append(lib_error)
+            installed = state is not None and not load_error and not problems and not has_journal
+            rc = 0
+            if state is not None and (problems or has_journal):
+                rc = 1
+            entry = {
+                "origin": origin,
+                "path": label,
+                "status": "ok" if installed else ("not_installed" if state is None and not load_error else "degraded"),
+                "managed": state is not None,
+                "version": state.get("version") if state else None,
+                "build_id": state.get("build_id") if state else None,
+                "file_count": len(state.get("files", {})) if state else 0,
+                "journal_pending": has_journal,
+                "libxess_fg": libxess,
+                "problems": problems[:20],
+            }
+            entries.append({"entry": entry, "rc": rc})
+            text_lines.append(f"{label}: {entry['status']}"
+                              + (f" versão {entry['version']} build {entry['build_id']} arquivos {entry['file_count']}" if state else "")
+                              + (f"; libxess_fg {libxess}" if libxess else "")
+                              + (f"; problemas: {'; '.join(problems[:5])}" if entry["problems"] and state else ""))
+            if lib_error and state is None:
+                entry["libxess_error"] = lib_error
+        text = "\n".join(text_lines)
+    rc = max((item["rc"] for item in entries), default=0)
+    payload = {"tool": TOOL_NAME, "version": VERSION, "exit_code": rc,
+               "installations": [item["entry"] for item in entries], "text": text}
+    return rc, payload, text
 
 
 def _print_help() -> None:
@@ -1775,6 +1922,9 @@ def _print_help() -> None:
 Uso:
   ./install.sh                         modo interativo orientado (sem alterações automáticas)
   ./install.sh --doctor                diagnóstico do ambiente (somente leitura)
+  ./install.sh --detect | --diagnose   aliases de --doctor (somente leitura)
+  ./install.sh --status                estado da instalação (somente leitura)
+  ./install.sh --list-profiles         lista perfis e overrides documentados
   ./install.sh --dry-run [--install]   simula a operação sem escrever nada
   ./install.sh --install               instala em um OptiScaler selecionado
   ./install.sh --verify                verifica uma instalação gerenciada
@@ -1795,6 +1945,8 @@ Opções:
   --non-interactive        não faz perguntas
   --yes                    confirma uma operação solicitada explicitamente
   --report FILE            grava relatório de diagnóstico/saída (sanitizado)
+  --export-report FILE     alias de --report
+  --json                   saída JSON em --doctor/--status/--list-profiles/--verify
   -h, --help               mostra esta ajuda
 
 O instalador nunca baixa componentes, nunca aceita licenças de terceiros e nunca
@@ -1805,8 +1957,7 @@ def _interactive(args) -> int:
     optiscaler_dir = Path(args.optiscaler_dir) if args.optiscaler_dir else None
     game_dir = Path(args.game_dir) if args.game_dir else None
     env = detect_environment(optiscaler_dir, game_dir)
-    candidates = env["optiscaler_candidates"]
-    optiscaler_objects = env["optiscaler_objects"]
+    candidates = env["optiscaler_objects"]
     print(f"{TOOL_NAME} {VERSION} — instalação orientada")
     print("Nenhuma alteração será feita sem sua confirmação.")
     if not candidates:
@@ -1834,7 +1985,7 @@ def _interactive(args) -> int:
                     return 0
             except EOFError:
                 return 0
-            optiscaler_dir = Path(candidates[0]["path"]).expanduser()
+            optiscaler_dir = candidates[0]["path_obj"]
         else:
             print("OptiScaler encontrados:")
             for index, item in enumerate(candidates, 1):
@@ -1849,7 +2000,10 @@ def _interactive(args) -> int:
             if not choice:
                 return 0
             try:
-                optiscaler_dir = Path(candidates[int(choice) - 1]["path"]).expanduser()
+                index = int(choice) - 1
+                if not 0 <= index < len(candidates):
+                    raise IndexError
+                optiscaler_dir = candidates[index]["path_obj"]
             except (ValueError, IndexError):
                 print("[ERRO] escolha inválida.")
                 return 2
@@ -1903,7 +2057,7 @@ def _interactive(args) -> int:
         if confirm not in ("s", "sim", "y", "yes"):
             return 0
         try:
-            return do_rollback(root)
+            return _run_action("rollback", root, common, dry_run=args.dry_run)
         except DistError as exc:
             print(f"[ERRO] {exc}", file=sys.stderr)
             return 1
@@ -1915,7 +2069,7 @@ def _interactive(args) -> int:
         if confirm not in ("s", "sim", "y", "yes"):
             return 0
         try:
-            return do_uninstall(root)
+            return _run_action("uninstall", root, common, dry_run=args.dry_run)
         except DistError as exc:
             print(f"[ERRO] {exc}", file=sys.stderr)
             return 1
@@ -1970,26 +2124,10 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
                     _check_conflicts_for_new_paths(root, resolved, state)
                 check_target_permissions(root, list(resolved.files) if resolved else list(state["files"]),
                                          state_exists=state_root_exists)
-            elif action == "uninstall":
+            elif action in ("uninstall", "rollback"):
                 if state is None:
-                    raise DistError("nenhuma instalação gerenciada encontrada para desinstalar")
-                problems = verify_current_managed(root, state)
-                if problems:
-                    raise DistError("arquivos gerenciados modificados ou ausentes: " + "; ".join(problems[:5]))
-                check_target_permissions(root, list(state["files"]), state_exists=state_root_exists)
-            elif action == "rollback":
-                if state is None:
-                    raise DistError("nenhuma instalação gerenciada encontrada para rollback")
-                rollback = state.get("rollback")
-                if not isinstance(rollback, dict) or not TXID_RE.fullmatch(str(rollback.get("txid", ""))):
-                    raise DistError("não há snapshot de rollback disponível para esta instalação")
-                previous_path = _state_root(root) / "backups" / rollback["txid"] / "previous.json"
-                if previous_path.is_symlink() or not previous_path.is_file():
-                    raise DistError("snapshot de rollback ausente ou corrompido")
-                problems = verify_current_managed(root, state)
-                if problems:
-                    raise DistError("instalação atual modificada: " + "; ".join(problems[:5]))
-                check_target_permissions(root, list(state["files"]), state_exists=state_root_exists)
+                    raise DistError("nenhuma instalação gerenciada encontrada")
+                _reverse_transaction(root, state, uninstall=action == "uninstall", dry_run=True)
             lines = plan_actions(root, action, resolved, state)
             print(f"[INFO] Simulação (--dry-run) de {action} em {display_path(root)}:")
             for line in lines[:50]:
@@ -2013,11 +2151,16 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
         shutil.rmtree(work_parent, ignore_errors=True)
 
 
-def main(argv=None) -> int:
+def _main(argv=None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--doctor", action="store_true")
+    parser.add_argument("--detect", action="store_true")
+    parser.add_argument("--diagnose", action="store_true")
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--list-profiles", action="store_true")
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--verify", action="store_true")
@@ -2035,6 +2178,7 @@ def main(argv=None) -> int:
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--report")
+    parser.add_argument("--export-report")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -2045,13 +2189,42 @@ def main(argv=None) -> int:
     if args.version:
         print(f"{TOOL_NAME} {VERSION}")
         return 0
+    if args.report and args.export_report:
+        print("[ERRO] Use apenas --report ou --export-report.", file=sys.stderr)
+        return 2
+    if args.export_report:
+        args.report = args.export_report
+    if args.report and (Path(args.report).is_symlink() or Path(args.report).exists()):
+        raise DistError("relatório exige um arquivo novo")
+    if args.list_profiles:
+        return _list_profiles(args.json)
+    if args.status:
+        try:
+            rc, payload, text = _status_report(args)
+        except DistError as exc:
+            print(f"[ERRO] {exc}", file=sys.stderr)
+            return 1
+        print(_json_payload(payload) if args.json else text)
+        if args.report:
+            _write_report(Path(args.report), _json_payload(payload) if args.json else text)
+        return rc
     if args.offline:
         print("[INFO] Modo offline: nenhum download será realizado.")
-    if args.doctor:
-        rc, _, text = build_doctor_report(args)
-        print(text)
+    if args.doctor or args.detect or args.diagnose:
+        rc, data, text = build_doctor_report(args)
+        if args.json:
+            env = {key: value for key, value in data["environment"].items() if key != "optiscaler_objects"}
+            rendered = _json_payload({
+                "tool": TOOL_NAME, "version": VERSION, "exit_code": rc,
+                "payload_available": data["payload_available"],
+                "environment": env, "text": text,
+            })
+            print(rendered)
+        else:
+            rendered = text
+            print(text)
         if args.report:
-            _write_report(Path(args.report), text)
+            _write_report(Path(args.report), rendered)
         return rc
     actions = [name for name in ("install", "verify", "update", "rollback", "uninstall")
                if getattr(args, name)]
@@ -2087,8 +2260,20 @@ def main(argv=None) -> int:
             # For verify still show a clear error but allow root existing with missing OptiScaler.ini?
             print(f"[ERRO] {exc}", file=sys.stderr)
             return 1
-        rc, _, state = do_verify(root)
-        if args.report:
+        rc, errors, state = do_verify(root, quiet=args.json)
+        if args.json:
+            report = {
+                "action": "verify", "target": sanitize_text(str(root)), "exit_code": rc,
+                "version": state.get("version") if state else None,
+                "build_id": state.get("build_id") if state else None,
+                "file_count": len(state.get("files", {})) if state else 0,
+                "errors": errors,
+            }
+            rendered = _json_payload(report)
+            print(rendered)
+            if args.report:
+                _write_report(Path(args.report), rendered)
+        elif args.report:
             report = {
                 "action": "verify", "target": sanitize_text(str(root)), "exit_code": rc,
                 "version": state.get("version") if state else None,
@@ -2123,12 +2308,21 @@ def main(argv=None) -> int:
     except DistError as exc:
         print(f"[ERRO] {exc}", file=sys.stderr)
         if args.report:
-            _write_report(Path(args.report), json.dumps(
+            error_payload = json.dumps(
                 {"action": action, "target": sanitize_text(str(args.optiscaler_dir)),
-                 "exit_code": 1, "error": str(exc)}, indent=2, ensure_ascii=False))
+                 "exit_code": 1, "error": str(exc)}, indent=2, ensure_ascii=False)
+            _write_report(Path(args.report), _json_payload(json.loads(error_payload)))
         return 1
     except (OSError, ValueError, KeyError, struct.error, zipfile.BadZipFile) as exc:
         print(f"[ERRO] Falha inesperada: {exc}", file=sys.stderr)
+        return 1
+
+
+def main(argv=None) -> int:
+    try:
+        return _main(argv)
+    except DistError as exc:
+        print(f"[ERRO] {exc}", file=sys.stderr)
         return 1
 
 

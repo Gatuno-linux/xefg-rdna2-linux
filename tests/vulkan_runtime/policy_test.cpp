@@ -690,6 +690,55 @@ int main()
 		uint64_t a2 = 5'000'000'000ull;
 		for (int i = 0; i < 10; ++i) { alt2.OnBatchStart(a2, 1); a2 += (i % 2 == 0 ? 13 : 20) * ms; }
 		CHECK(!alt2.alternationActive);
+
+		// Experimental generated-frame completion bias (OFF by default; env-only XEFG_VK_GENERATED_BIAS_US):
+		// delay generated slots only, keep the real slot deadline, and clamp to half a slot.
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"") == 0);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"0") == 0);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L" 250 ") == 250'000ull);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"2000") == 2'000'000ull);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"4000") == 4'000'000ull);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"9999") == 4'000'000ull);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"abc") == 0);
+		CHECK(VulkanPolicy::ParseGeneratedBiasNs(L"-1") == 0);
+		{
+			VulkanPolicy::PresentPacer biasPacer{};
+			CHECK(biasPacer.generatedBiasNs == 0);
+			biasPacer.SetGeneratedBiasNs(99 * ms);
+			CHECK(biasPacer.generatedBiasNs == VulkanPolicy::MaxGeneratedBiasUs * 1000ull);
+			biasPacer.SetGeneratedBiasNs(2 * ms);
+
+			// First batch establishes origin without delaying the first present.
+			biasPacer.OnBatchStart(100 * ms, 1u);
+			CHECK(biasPacer.ComputePresentWaitNs(100 * ms, false) == 0);
+			CHECK(biasPacer.ComputePresentWaitNs(108 * ms, false) == 0);
+			biasPacer.OnBatchStart(116 * ms, 1u);
+			const uint64_t step = biasPacer.targetStepNs;
+
+			// Generated slot waits by the bias; the real slot keeps origin+step and may be earlier than 90% spacing.
+			const uint64_t genWait = biasPacer.ComputePresentWaitNs(116 * ms, false);
+			CHECK(genWait == 2 * ms);
+			const uint64_t realWait = biasPacer.ComputePresentWaitNs(118 * ms + 1000ull, false);
+			CHECK(realWait == (116 * ms + step) - (118 * ms + 1000ull));
+			// With Dg=3ms and Dr=5ms, the 2ms generated shift makes G and R completions exactly one step apart.
+			const uint64_t gDone = 116 * ms + genWait + 3 * ms;
+			const uint64_t rDone = 116 * ms + step + 5 * ms;
+			CHECK(rDone - gDone == step);
+
+			// FIFO and pause never wait, and bias is capped to half a slot on short cadence.
+			biasPacer.OnBatchStart(132 * ms, 1u);
+			CHECK(biasPacer.ComputePresentWaitNs(132 * ms, true) == 0);
+			biasPacer.OnPaused();
+			VulkanPolicy::PresentPacer capPacer{};
+			capPacer.SetGeneratedBiasNs(4 * ms);
+			capPacer.OnBatchStart(100 * ms, 1u);
+			CHECK(capPacer.ComputePresentWaitNs(100 * ms, false) == 0);
+			CHECK(capPacer.ComputePresentWaitNs(108 * ms, false) == 0);
+			capPacer.OnBatchStart(116 * ms, 1u);
+			const uint64_t cappedWait = capPacer.ComputePresentWaitNs(116 * ms, false);
+			CHECK(cappedWait <= capPacer.targetStepNs / 2ull);
+			CHECK(cappedWait > 0);
+		}
 	}
 
 	// ---- Vulkan MFG swapchain image count policy (6 -> 8 double-buffered 4x MFG)
@@ -3986,6 +4035,22 @@ int main()
 	// v17r59c-2: HostPresentWaitPolicy (layout lookup, 16-byte abs jmp, HostWaitScheduler, TimestampDeadline, OutputIntervalStats)
 	{
 		using namespace Pacing;
+
+		CHECK(ParseHostSync(L"auto") == HostSync::Unknown);
+		CHECK(ParseHostSync(L"0") == HostSync::Off);
+		CHECK(ParseHostSync(L"1") == HostSync::On);
+		CHECK(HostSpinNs(false, L"100") == 400000);
+		CHECK(HostSpinNs(true, L"") == 400000);
+		CHECK(HostSpinNs(true, L"100") == 100000);
+		CHECK(HostSpinNs(true, L"250") == 250000);
+		CHECK(HostSpinNs(true, L"invalid") == 400000);
+		for (const auto sync : { HostSync::Unknown, HostSync::Off, HostSync::On })
+		{
+			const bool vsync = sync == HostSync::On;
+			CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna2, 2u, vsync, {}, {}) == PacingMode::XefgNative);
+			CHECK(SelectPacingMode(PacingRoute::XeFgHostDx12, kVendorAmd, GpuArch::Rdna2, 3u, vsync, {}, {}) ==
+				(vsync ? PacingMode::XefgNative : PacingMode::HostPresentWait));
+		}
 
 		// Layout lookup: pinned 1.3.1.78 succeeds, unknown timestamp/size returns nullptr
 		const auto* lay78 = FindHostPresentWaitLayout(0x69CB0F4Du, 0x015ED000u);

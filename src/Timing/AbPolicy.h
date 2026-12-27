@@ -428,9 +428,9 @@ inline bool IsTrustedRdna2AdapterIdentity(
 		return false;
 	if (probeSource == "dxcore" || probeSource == "d3dkmt_device_ids")
 		return true;
-	if (probeSource == "enum_display_devices")
+	if (probeSource == "vkd3d_physical_device")
 		return true;
-	if (probeSource == "dxgi_getdesc1")
+	if (probeSource == "dxgi_display_match")
 		return !dxgiSpoofed;
 	return false;
 }
@@ -631,6 +631,17 @@ inline constexpr Rdna2RuntimeState MakeRdna2UiRuntimeState(bool enableHybrid7) n
 		st.externalControl = false;
 	}
 	return st;
+}
+
+// A failed required PSO invalidates the official set, never a manual mask or A/B route.
+inline constexpr uint64_t ExecutableRdna2State(uint64_t bits, uint32_t unavailable) noexcept
+{
+	const auto state = UnpackRdna2RuntimeState(bits);
+	if (!state.officialHybrid7 || !(unavailable & kRdna2OfficialHybrid7W32Mask))
+		return bits;
+	Rdna2RuntimeState stock{};
+	stock.externalControl = state.externalControl;
+	return PackRdna2RuntimeState(stock);
 }
 
 // Per-context pair-boundary latch for RDNA 2 runtime state.

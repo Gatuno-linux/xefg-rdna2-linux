@@ -1,0 +1,1 @@
+{"file_format_version":"1.2.0","layer":{"name":"VK_LAYER_XEFG_present","type":"GLOBAL","library_path":"./wsi.so","api_version":"1.4.0","implementation_version":"1","description":"XeFG present timing (local test)"}}

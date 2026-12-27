@@ -114,6 +114,34 @@ namespace
 	}
 } // namespace
 
+bool QueryAdapterIds(ID3D12Device* device, uint32_t& vendor, uint32_t& id) noexcept
+{
+	if (!device || IsDisabledByEnv())
+		return false;
+	Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice> interop;
+	if (FAILED(device->QueryInterface(IID_PPV_ARGS(&interop))) || !interop)
+		return false;
+	VkInstance instance{};
+	VkPhysicalDevice physical{};
+	VkDevice logical{};
+	if (FAILED(interop->GetVulkanHandles(&instance, &physical, &logical)) || !instance || !physical || !logical)
+		return false;
+	// Reuse the loaded Wine dispatch layer. Never create a new instance or enumerate unrelated GPUs.
+	const auto module = GetModuleHandleW(L"winevulkan.dll");
+	const auto gipa = module ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+		GetProcAddress(module, "vkGetInstanceProcAddr")) : nullptr;
+	const auto query = gipa ? reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+		gipa(instance, "vkGetPhysicalDeviceProperties2")) : nullptr;
+	if (!query)
+		return false;
+	VkPhysicalDeviceProperties2 props{};
+	props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+	query(physical, &props);
+	vendor = props.properties.vendorID;
+	id = props.properties.deviceID;
+	return vendor != 0 && id != 0;
+}
+
 bool IsDisabledByEnv() noexcept
 {
 	return Vkd3dInteropPolicy::ResolveEnvDisabled(

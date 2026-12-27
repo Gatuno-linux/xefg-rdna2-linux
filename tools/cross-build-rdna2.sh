@@ -5,11 +5,11 @@
 # provider DLL and EarlyLoader ASI. Uses clang-cl + lld-link + llvm-ml with an
 # MSVC CRT/SDK tree (for example from xwin 0.10.0) and Vulkan-Headers v1.4.363.
 #
-# Required environment:
+# Required environment or --msvc:
 #   XEFG_MSVC_DIR            xwin splat root (contains crt/ and sdk/)
 # Optional environment:
 #   XEFG_VULKAN_INCLUDE_DIR  folder containing vulkan/vulkan.h (default: ../Vulkan-Headers/include beside XEFG_MSVC_DIR)
-#   XEFG_CROSS_OUT           output/build directory (default: /tmp/xefg-cross-build)
+#   XEFG_CROSS_OUT           output/build directory (default: unique temporary directory)
 #   XEFG_BUILD_ID            compiled build id (default: first 12 chars of git HEAD)
 #
 # Example:
@@ -20,9 +20,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-msvc="${XEFG_MSVC_DIR:?set XEFG_MSVC_DIR to the xwin splat root containing crt/ and sdk/}"
-vk="${XEFG_VULKAN_INCLUDE_DIR:-$msvc/../Vulkan-Headers/include}"
-out="${XEFG_CROSS_OUT:-/tmp/xefg-cross-build}"
+msvc="${XEFG_MSVC_DIR:-}"
+vk="${XEFG_VULKAN_INCLUDE_DIR:-}"
+out="${XEFG_CROSS_OUT:-}"
 build_id="${XEFG_BUILD_ID:-$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null || echo local)}"
 
 while (($#)); do
@@ -40,15 +40,23 @@ while (($#)); do
     shift
 done
 
+[[ -n "$msvc" ]] || { echo "set XEFG_MSVC_DIR or use --msvc" >&2; exit 2; }
+vk="${vk:-$msvc/../Vulkan-Headers/include}"
 for cmd in clang-cl lld-link llvm-ml python3; do
     command -v "$cmd" >/dev/null || { echo "missing tool: $cmd" >&2; exit 1; }
 done
 [[ -d "$msvc/crt/include" && -d "$msvc/sdk/include/um" ]] || { echo "invalid XEFG_MSVC_DIR: $msvc" >&2; exit 1; }
 [[ -f "$vk/vulkan/vulkan.h" ]] || { echo "missing Vulkan-Headers at $vk" >&2; exit 1; }
 
-obj="$out/obj"
-mkdir -p "$obj" "$out"
-rm -f "$obj"/*.obj "$out"/dlssg_to_xefg_intel_is_better.dll "$out"/dlssg_to_xefg_loader.asi
+if [[ -z "$out" ]]; then
+    out=$(mktemp -d)
+fi
+mkdir -p "$out"
+obj=$(mktemp -d "$out/obj.XXXXXXXX")
+echo "Build directory: $obj"
+for name in dlssg_to_xefg_intel_is_better.dll dlssg_to_xefg_loader.asi link-main.log link-loader.log; do
+    [[ ! -L "$out/$name" ]] || { echo "refusing symlink: $name" >&2; exit 1; }
+done
 
 common=(
     /nologo /c /O2 /MT /utf-8 /W3 /bigobj /Gy

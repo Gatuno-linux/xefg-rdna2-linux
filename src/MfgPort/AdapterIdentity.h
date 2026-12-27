@@ -584,6 +584,11 @@ inline ProbeResult Probe(const LUID& luid) noexcept
         const bool kmtOk = detail::ProbeD3dkmt(
             luid, kmtVen, kmtDev, kmtSub, kmtRev, kmtDesc, result.umdLeaf, result.probeTrail);
 
+        if (dxcoreOk && kmtOk && (dxcoreVen != kmtVen || dxcoreDev != kmtDev))
+        {
+            result.ambiguousDisplayDevice = true;
+            detail::AppendTrail(result.probeTrail, "luid_identity_conflict");
+        }
         if (dxcoreOk)
         {
             result.vendorId = dxcoreVen;
@@ -613,13 +618,17 @@ inline ProbeResult Probe(const LUID& luid) noexcept
             uint32_t ddVen{}, ddDev{};
             bool ddAmbiguous = false;
             std::wstring ddDesc = kmtDesc;
-            if (hintVendor != 0 && detail::ProbeEnumDisplayDevices(hintVendor, ddVen, ddDev, ddDesc, result.probeTrail, &ddAmbiguous))
+            const uint32_t displayVendor = hintVendor ? hintVendor : (result.dxgiVendorId == 0x1002u ? 0x1002u : 0u);
+            if (displayVendor != 0 && detail::ProbeEnumDisplayDevices(displayVendor, ddVen, ddDev, ddDesc, result.probeTrail, &ddAmbiguous))
             {
+                // Keep the LUID-bound DXGI identity when an unrelated output is the only other evidence.
+                const bool displayMismatch = !hintVendor && ddDev != result.dxgiDeviceId;
                 result.vendorId = ddVen;
-                result.deviceId = ddDev;
-                result.description = ddDesc;
-                result.ambiguousDisplayDevice = ddAmbiguous;
-                result.source = "enum_display_devices";
+                result.deviceId = displayMismatch ? result.dxgiDeviceId : ddDev;
+                result.description = displayMismatch ? result.dxgiDescription : ddDesc;
+                result.ambiguousDisplayDevice = ddAmbiguous || displayMismatch;
+                result.source = result.dxgiQueried && ddVen == result.dxgiVendorId && ddDev == result.dxgiDeviceId
+                    ? "dxgi_display_match" : "enum_display_devices";
             }
             else if (umdVendor != 0)
             {

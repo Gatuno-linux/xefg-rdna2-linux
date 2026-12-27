@@ -1037,7 +1037,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChainDesc
 		xefg_wmma::InvalidateShareFlows(nullptr);
 		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		if (pace)
-			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
+			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor);
 	}
 	else
 	{
@@ -1106,7 +1106,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12InitFromSwapChain(
 		xefg_wmma::InvalidateShareFlows(nullptr);
 		gHostShareGeneration.fetch_add(1u, std::memory_order_acq_rel);
 		if (pace)
-			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor, false);
+			Pacing::HostPresentWait::Attach(fgMod, pApplicationSwapChainCommandQueue, vendorId, fgFactor);
 	}
 	else
 	{

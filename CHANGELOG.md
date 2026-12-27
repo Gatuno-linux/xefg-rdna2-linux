@@ -1,5 +1,30 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — fase 1, ferramentas de apresentação e documentação Linux-first
+
+- Integrou `tools/present/` (camada de instrumentação, análise de cadeia,
+  memória, filas, timestamps, aquisição antecipada e custo de apresentação)
+  com `cadence.py` para comparar entrada de Present, conclusão GPU calibrada e
+  KMS; testes de política/laboratório passam no `audit-linux.sh quick`.
+- Registrou a investigação da espera anterior ao `LocalPresent`: loop de prazo
+  do pacer proprietário em `sl.dlss_g.dll` (`presentFrame`), com QPC,
+  `timeBeginPeriod(1)`, `Sleep(1)` e spin final de até 2 ms; o `do_select`
+  observado é compatível com a tradução de `Sleep` pelo Wine.
+- Documentou a assimetria de conclusão GPU (~2 ms entre real e gerado) como
+  explicação quantitativa da alternância 2× observada no KMS, preservando as
+  ressalvas de calibração e instrumentação.
+- Adicionou opção experimental desligada por padrão
+  `XEFG_VK_GENERATED_BIAS_US` ao `PresentPacer` Vulkan, limitada a metade de
+  um passo e testada em política com ASan/UBSan; sem build PE novo nem teste
+  em jogo nesta rodada.
+- Ampliou o instalador/doctor com `--detect`, `--diagnose`, `--status`,
+  `--list-profiles`, `--export-report` e `--json`, com testes de somente
+  leitura, estado degradado e sanitização.
+- Criou a documentação persistente em `docs/linux/`: arquitetura, roadmap,
+  runtime, backend Vulkan, RDNA 2, Proton, RADV, KWin/Wayland, frame pacing,
+  memória, sincronização, benchmarks, instalação, troubleshooting,
+  compatibilidade e release.
+
 ## Unreleased · 2026-12-17 — native Windows 11 validation
 
 - Record native Windows 11 Pro 26H2 validation of the public Windows x64 `v0.2.0-rdna2` build (`fa83858f7f87`, payload provider DLL `323f481b…`) in Final Fantasy XVI 1.03 (D3D12, 2560×1440, 3× FG, model 16) on the RX 6950 XT (`1002:73a5`, driver 32.0.21045.35002, unmodified `libxess_fg.dll` 1.3.1.78, OptiScaler 10.0.0-dev `d5d0bb91`): Stock, Auto, explicit Hybrid7 and `XEFG_RDNA2_DOT4=0` fallback sessions passed with the expected `effective_profile`/`fallback_reason`, `execute_success=true`, `warn=0`, `fail=0` and clean exit.

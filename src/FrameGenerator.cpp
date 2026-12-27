@@ -3600,7 +3600,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Log::ScopedDredEvent dredBatchEvent(cmdList, L"dlssg-to-xefg: wmma-batch");
 		if (D3D12VulkanWmma::ScheduleBatch(cmdList, vkSettings, vkPrev, vkNext,
 			reinterpret_cast<ID3D12Resource* const*>(context->outputs), context->outputBases, frameCount,
-			output, OutputState, callerRecording))
+			output, OutputState, callerRecording, &lastDownstreamWaitNs))
 		{
 			currentExecRoute = ActiveExecRoute::VulkanWmma;
 			currentExecRouteReason = "hardware_wmma";
@@ -4527,7 +4527,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		{
 			D3D12VulkanWmma::UpdateCadenceBaseMs(cadenceRep.baseMs);
 			const float outputFps = cadenceRep.fps * static_cast<float>(effectiveCount + 1u);
-			Log::Info("cadence \"frames\":{},\"gen_frames\":{},\"base_ms\":{:.3f},\"fps\":{:.1f},\"output_fps\":{:.1f},\"wait_avg_ms\":{:.3f},\"reanchors\":{}",
+			Log::Info("cadence \"frames\":{},\"gen_frames\":{},\"base_ms\":{:.3f},\"fps\":{:.1f},\"estimated_output_fps\":{:.1f},\"wait_avg_ms\":{:.3f},\"reanchors\":{}",
 				cadenceRep.frames, effectiveCount, cadenceRep.baseMs, cadenceRep.fps, outputFps,
 				cadenceRep.waitAvgMs, cadenceRep.reanchors);
 		}
@@ -4569,11 +4569,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		hudPassProfiler.Mark(cmdList, 2);
 
 	// OptiScaler FlipMeter sets DLSSG.IsRecording=1 when recording generated frames on the present thread;
-	// skip the bridge's 50ms CPU paceWait there so FlipMeter's _averageFrameQpc pacing stays undistorted.
+	// skip the bridge's adaptive CPU paceWait there so FlipMeter's _averageFrameQpc pacing stays undistorted.
 	const bool callerRecording = params.GetOr<uint32_t>("DLSSG.IsRecording", 0u) != 0u;
 
 	// When VRAM guard steps down 3x-6x or during two-phase WMMA exit wait, skip XeFG::Execute and show the real frame
-	const auto interpWallStart = (frameIndex == 1) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	const auto result = (!wmmaExitPending && frameIndex <= effectiveCount)
 		? Interpolate(cmdList, output, targetDesc, frameIndex, effectiveCount, interpolationTime, callerRecording)
 		: InterpolateResult::Cooldown;
@@ -4620,14 +4619,6 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			diag.staleFallbackBatches);
 		if (diag.pendingCount > 0u || wmmaExitDiagRemaining >= VulkanPolicy::kWmmaExitDiagTraceFrames - 2u)
 			D3D12VulkanWmma::LogPendingBatches(phase);
-	}
-	if (frameIndex == 1)
-	{
-		const uint64_t interpWallNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-			std::chrono::steady_clock::now() - interpWallStart).count());
-		// Only treat >= 0.5 ms blocking bridge/fence stalls as downstream wait (normal async recording is < 0.2 ms).
-		if (interpWallNs >= 500'000ull)
-			lastDownstreamWaitNs = interpWallNs;
 	}
 	if (frameIndex == 1 && currentExecRoute == ActiveExecRoute::D3D12WmmaFallback && D3D12VulkanWmma::NeedsRecovery())
 	{

@@ -23,14 +23,22 @@ jobs:
           python3 tools/check_distribution.py
       - name: Shell syntax and ShellCheck
         run: |
-          bash -n install.sh tools/audit-linux.sh tools/cross-build-rdna2.sh tools/test-rdna2.sh tools/rdna2-inventory.sh tests/rdna2_inventory/run.sh
-          shellcheck -S warning install.sh
+          for script in install.sh tools/*.sh tests/rdna2_inventory/run.sh; do
+            bash -n "$script"
+          done
+          env -u XEFG_MSVC_DIR bash tools/cross-build-rdna2.sh --help
+          shellcheck -S warning install.sh tools/{audit-linux,cross-build-rdna2,test-rdna2,rdna2-inventory}.sh tests/rdna2_inventory/run.sh
       - name: Python syntax and distribution tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           python3 -m compileall -q -f tools tests
           find tools tests -name __pycache__ -type d -prune -exec rm -rf {} +
+          export TMPDIR="$(mktemp -d)"
           python3 -B -m unittest discover -s tests/distribution -p 'test_*.py' -v
       - name: Run offline Linux tests
         run: bash tools/audit-linux.sh quick
+      - name: Parse runtime with Linux stubs and shader declarations
+        env:
+          XEFG_SYNTAX_STUB_SHADERS: "1"
+        run: bash tests/vulkan_runtime/check_syntax.sh clang++ g++

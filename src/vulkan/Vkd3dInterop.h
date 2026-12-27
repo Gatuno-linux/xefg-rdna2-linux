@@ -93,6 +93,8 @@ namespace Vkd3dInterop
 		Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice1> interop;
 	};
 
+	// Read-only probe of the physical device behind this specific D3D12 device.
+	bool QueryAdapterIds(ID3D12Device* device, uint32_t& vendor, uint32_t& id) noexcept;
 	bool IsDisabledByEnv() noexcept;
 
 	// Probes whether `d3dDevice` is a vkd3d-proton device that satisfies the v17r68 Model-16 coopmat gate.

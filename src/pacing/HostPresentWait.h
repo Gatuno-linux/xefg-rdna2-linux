@@ -32,8 +32,7 @@ bool Attach(
 	HMODULE fgModule,
 	ID3D12CommandQueue* presentQueue,
 	uint32_t vendorId,
-	uint32_t fgFactor,
-	bool vsync) noexcept;
+	uint32_t fgFactor) noexcept;
 
 // Updates active FG multiplier (numInterpolatedFrames + 1) without resetting cadence history (N2 rule).
 void SetFgFactor(uint32_t fgFactor) noexcept;

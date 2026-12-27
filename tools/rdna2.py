@@ -8,6 +8,7 @@ import hashlib
 import io
 import math
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -221,6 +222,44 @@ def _exit_for_signal(state, code):
     return 128 + state.received if state.received else code
 
 
+def _dispatch_matches(folder, launch_id, mode):
+    """Read only bounded, session-matched telemetry. Never infer presentation from dispatch."""
+    log = folder / 'dlssg_to_xefg_intel_is_better.log'
+    try:
+        if log.is_symlink() or not log.is_file():
+            return False
+        with log.open('rb') as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - (4 << 20)))
+            lines = stream.read(4 << 20).splitlines()
+    except OSError:
+        return False
+    marker = f'"launch_id":"{launch_id}"'.encode()
+    for line in reversed(lines):
+        if marker not in line or b'wmma_rdna2_dispatch' not in line:
+            continue
+        if b'"execute_success":true' not in line:
+            return False
+        if mode == 'ab':
+            return b'"ab_active":true' in line
+        if mode == 'stock':
+            return b'"profile":"stock"' in line and b'"used_dot4":false' in line
+        return b'"official_hybrid7_executed":true' in line
+    return False
+
+
+def _launch_session(cmd, env, folder, mode):
+    launch_id = secrets.token_hex(8)
+    env['XEFG_RDNA2_LAUNCH_ID'] = launch_id
+    code = _run_child(cmd, env)
+    if not code and mode in ('stock', 'hybrid7', 'hybrid7-experimental', 'ab'):
+        if _dispatch_matches(folder, launch_id, mode):
+            print(f'Despacho confirmado no log da sessão {launch_id} ({mode}).', file=sys.stderr)
+        else:
+            print(f'[AVISO] Despacho {mode} sem confirmação na sessão {launch_id}. '
+                  'Confira o log e se o launcher aguardou o jogo.', file=sys.stderr)
+    return code
+
+
 def run(mode, root, cmd):
     root = Path(root)
     folder = root / 'custom/XeMFG XMX/dlssg'
@@ -255,7 +294,7 @@ def run(mode, root, cmd):
         with _trap_signals() as state:
             if state.received:
                 return 128 + state.received
-            code = _run_child(cmd, env)
+            code = _launch_session(cmd, env, folder, mode)
             return _exit_for_signal(state, code)
 
     csv_path = config.with_suffix('.csv')
@@ -286,7 +325,7 @@ def run(mode, root, cmd):
                 raise
             if state.received:
                 return 128 + state.received
-            code = _run_child(cmd, env)
+            code = _launch_session(cmd, env, folder, mode)
         finally:
             if created:
                 _cleanup_owned_config(config, key, payload)

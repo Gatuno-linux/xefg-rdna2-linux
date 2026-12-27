@@ -41,10 +41,8 @@ def main(argv=None) -> int:
             "errors": [install.sanitize_text(item) for item in errors],
         }
         try:
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
-                                   encoding="utf-8")
-        except OSError as exc:
+            install._write_report(args.report, json.dumps(report, indent=2, ensure_ascii=False))
+        except install.DistError as exc:
             print(f"[ERRO] não foi possível gravar relatório: {exc}", file=sys.stderr)
             return 1
     return rc

@@ -73,12 +73,20 @@ trap 'rm -rf "$lower"' EXIT
 printf '#pragma once\n#include "Windows.h"\n' > "$lower/windows.h"
 printf '#pragma once\n#include "psapi.h"\n' > "$lower/Psapi.h"
 
+# Optional source-only mode: declarations only, no shader data, linking or execution.
+if [[ ${XEFG_SYNTAX_STUB_SHADERS:-0} == 1 ]]; then
+	mkdir -p "$lower/MfgPort/Wmma"
+	for shader in HalfInputs XeFGFlowUp XeFGSplatPadded; do
+		printf 'extern const unsigned char %s[1];\n' "$shader" > "$lower/MfgPort/$shader.h"
+	done
+fi
+
 failed=0
 for cxx in "${compilers[@]}"; do
 	flags=(-std=c++20 -fsyntax-only -Wall -Wextra -Wno-missing-field-initializers -Wno-unknown-pragmas
 		-Wno-ignored-attributes -Wno-cast-function-type
 		-DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DVK_USE_PLATFORM_WIN32_KHR -DVK_NO_PROTOTYPES -DXEFG_LINUX_SYNTAX_CHECK
-		-I "$lower" -I "$here/stubs" -I "$root/third_party/minhook/include" -I "$root/src" -I "$root/src/vulkan")
+		-I "$lower" -I "$lower/MfgPort/Wmma" -I "$here/stubs" -I "$root/third_party/minhook/include" -I "$root/src" -I "$root/src/vulkan")
 	if [ -n "${EXTRA_CXXFLAGS:-}" ]; then
 		# shellcheck disable=SC2206
 		flags+=(${EXTRA_CXXFLAGS})

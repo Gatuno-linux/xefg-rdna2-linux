@@ -7,6 +7,7 @@
 #include "PacingPolicy.h"
 
 #include "../Log.h"
+#include "../WineCompat.h"
 #include "../host/XeFgHost.h"
 #include "../Plugin.h"
 #ifndef _WIN32
@@ -138,7 +139,9 @@ struct RuntimeState
 	uint32_t fgFactor = 2u;
 	bool vsync = false;
 	bool fgEnabled = false;
-	PacingMode activeMode = PacingMode::XefgNative;
+	std::atomic<PacingMode> activeMode{ PacingMode::XefgNative };
+	std::atomic<int64_t> spinNs{ HostWaitScheduler::kSpinMarginNs };
+	std::atomic<uint64_t> spinTotalNs{ 0 }, overshootNs{ 0 }, waitCount{ 0 };
 	bool nvMetered = false;
 	std::string state = "inactive";
 
@@ -200,13 +203,13 @@ int64_t NowQpc() noexcept
 	return now.QuadPart;
 }
 
-void WaitUntilQpc(int64_t targetQpc, int64_t freq) noexcept
+void WaitUntilQpc(RuntimeState& s, int64_t targetQpc, int64_t freq) noexcept
 {
 	int64_t now = NowQpc();
 	if (now >= targetQpc)
 		return;
 
-	const int64_t spinMarginQpc = QpcFromNs(HostWaitScheduler::kSpinMarginNs, freq);
+	const int64_t spinMarginQpc = QpcFromNs(s.spinNs.load(std::memory_order_relaxed), freq);
 	if ((targetQpc - now) > spinMarginQpc)
 	{
 		thread_local HighResWaitableTimer timer;
@@ -226,14 +229,20 @@ void WaitUntilQpc(int64_t targetQpc, int64_t freq) noexcept
 		}
 	}
 
-	while (now < targetQpc)
+	while ((targetQpc - now) > spinMarginQpc)
 	{
-		if ((targetQpc - now) > spinMarginQpc)
-			Sleep(0);
-		else
-			YieldProcessor();
+		Sleep(0);
 		now = NowQpc();
 	}
+	const int64_t spinStart = now;
+	while (now < targetQpc)
+	{
+		YieldProcessor();
+		now = NowQpc();
+	}
+	s.spinTotalNs.fetch_add(NsFromQpc(now - spinStart, freq), std::memory_order_relaxed);
+	s.overshootNs.fetch_add(NsFromQpc(now - targetQpc, freq), std::memory_order_relaxed);
+	s.waitCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 int CallNvSetFlipConfigSafe(NvApiSetFlipConfigFn fn, IUnknown* queue, NvFlipConfigV2* cfg) noexcept
@@ -363,8 +372,13 @@ void MaybeLogPeriodicStats(RuntimeState& s, int64_t nowQpc) noexcept
 
 	Log::Info(
 		"host_pacing \"mode\":\"{}\",\"rate_ms\":{:.2f},\"late\":{},\"metered\":{},\"p50_ms\":{:.2f},\"p95_ms\":{:.2f},\"p99_ms\":{:.2f}",
-		PacingModeName(s.activeMode), rateMs, late, metered ? "true" : "false",
+		PacingModeName(s.activeMode.load(std::memory_order_relaxed)), rateMs, late, metered ? "true" : "false",
 		stats.p50Ms, stats.p95Ms, stats.p99Ms);
+	const auto waits = s.waitCount.exchange(0, std::memory_order_relaxed);
+	if (waits)
+		Log::Info("host_wait \"waits\":{},\"mean_spin_us\":{:.1f},\"mean_overshoot_us\":{:.1f}",
+			waits, s.spinTotalNs.exchange(0, std::memory_order_relaxed) / (1000.0 * waits),
+			s.overshootNs.exchange(0, std::memory_order_relaxed) / (1000.0 * waits));
 }
 
 void MaybeCheckHostFgStuck(RuntimeState& s, int64_t nowQpc) noexcept
@@ -537,7 +551,7 @@ void TryPacePresent(RuntimeState& s, void* ctx, void* arg5, void* arg6, uint64_t
 	if (plan.waitNs > 0)
 	{
 		const int64_t targetQpc = startQpc + QpcFromNs(plan.waitNs, freq);
-		WaitUntilQpc(targetQpc, freq);
+		WaitUntilQpc(s, targetQpc, freq);
 		outWaitNs = NsFromQpc(NowQpc() - startQpc, freq);
 	}
 }
@@ -714,8 +728,7 @@ bool Attach(
 	HMODULE fgModule,
 	ID3D12CommandQueue* presentQueue,
 	uint32_t vendorId,
-	uint32_t fgFactor,
-	bool vsync) noexcept
+	uint32_t fgFactor) noexcept
 {
 	auto& s = State();
 	std::lock_guard lock(s.mutex);
@@ -723,7 +736,16 @@ bool Attach(
 	s.presentQueue = presentQueue;
 	s.vendorId = vendorId;
 	s.fgFactor = std::max(2u, fgFactor);
-	s.vsync = vsync;
+	// DXGI creation flags do not reveal the game's actual Present sync interval.
+	wchar_t syncBuf[8]{}, spinBuf[8]{};
+	const auto n = GetEnvironmentVariableW(L"XEFG_HOST_VSYNC", syncBuf, 8);
+	const auto m = GetEnvironmentVariableW(L"XEFG_HOST_SPIN_US", spinBuf, 8);
+	const auto sync = ParseHostSync(n < 8 ? syncBuf : L"");
+	s.vsync = sync == HostSync::On;
+	const auto spin = HostSpinNs(WineCompat::IsWineOrProton(), m < 8 ? spinBuf : L"");
+	s.spinNs.store(spin, std::memory_order_relaxed);
+	Log::Info("host_pacing \"vsync_policy\":\"{}\",\"spin_us\":{}",
+		sync == HostSync::Unknown ? "unknown" : (s.vsync ? "override_on" : "override_off"), spin / 1000);
 
 	if (s.poisoned)
 	{
@@ -861,7 +883,7 @@ bool Attach(
 	UpdatePolicyLocked(s);
 
 	Log::Info("host_pacing \"state\":\"{}\",\"mode\":\"{}\",\"fg_factor\":{},\"metered\":{}",
-		s.state, PacingModeName(s.activeMode), s.fgFactor, s.nvMetered ? "true" : "false");
+		s.state, PacingModeName(s.activeMode.load(std::memory_order_relaxed)), s.fgFactor, s.nvMetered ? "true" : "false");
 	return true;
 }
 

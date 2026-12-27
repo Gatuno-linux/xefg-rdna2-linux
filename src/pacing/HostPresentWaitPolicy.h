@@ -8,9 +8,24 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 namespace Pacing
 {
+enum class HostSync { Unknown, Off, On };
+
+constexpr HostSync ParseHostSync(std::wstring_view value) noexcept
+{
+	return value == L"1" ? HostSync::On : value == L"0" ? HostSync::Off : HostSync::Unknown;
+}
+
+constexpr int64_t HostSpinNs(bool wine, std::wstring_view value) noexcept
+{
+	if (wine && value == L"100") return 100000;
+	if (wine && value == L"250") return 250000;
+	return 400000;
+}
+
 struct HostPresentWaitLayout
 {
 	uint32_t timeDateStamp = 0u;
@@ -175,7 +190,7 @@ class HostWaitScheduler
 {
 public:
 	static constexpr int32_t kSampleCount = 15;
-	static constexpr int64_t kSpinMarginNs = 400000;        // 400 us final spin window
+	static constexpr int64_t kSpinMarginNs = HostSpinNs(false, L"");        // 400 us final spin window
 	static constexpr int64_t kIdleResetNs = 500000000;      // 500 ms gap resets state
 	static constexpr int64_t kMaxValidPeriodNs = 500000000; // ignore > 500 ms stalls
 	static constexpr uint32_t kMaxCatchupSlots = 3u;
