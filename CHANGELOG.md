@@ -1,5 +1,24 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — descoberta de jogos e pacote local Linux
+
+- Adicionado `--list-games` ao instalador/doctor (somente leitura): descobre
+  jogos instalados via `appmanifest_*.acf` do Steam e `games.json` do Faugus,
+  associa o OptiScaler presente no jogo e sanitiza caminhos; não lê saves nem
+  prefixos. Suporta `--json` e relatório.
+- GUI KDE (`gui/`) agora lista os jogos detectados e preenche a raiz
+  OptiScaler ao selecionar um jogo com OptiScaler; smoke test headless
+  confirmou `doctor=1 profiles=1 games=1 export=1`.
+- Adicionados `packaging/xefg-rdna2-gui.desktop`, ícone SVG e
+  `tools/package-linux.py`, que gera archive reproduzível de `git archive HEAD`,
+  `PKGBUILD` e `SHA256SUMS` e, com `--build`, compila o pacote Arch/CachyOS
+  local com wrappers, desktop/ícone e árvore de ferramentas/documentação.
+  Nenhum payload externo é incluído e nada é publicado.
+- Validação local com `makepkg`: pacote `xefg-rdna2-linux 0.2.0.rdna2-1`
+  gerado em diretório temporário; archive reproduzível em duas execuções;
+  `desktop-file-validate`, `bash -n` dos wrappers e inspeção de conteúdo
+  aprovados. Cross-build PE continua bloqueado pela ausência de MSVC/xwin.
+
 ## Unreleased · 2026-12-27 — fase 1, ferramentas de apresentação e documentação Linux-first
 
 - Integrou `tools/present/` (camada de instrumentação, análise de cadeia,

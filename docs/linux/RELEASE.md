@@ -40,3 +40,29 @@ bash tools/cross-build-rdna2.sh
 - Preserve `LICENSE`, `NOTICE.md`, avisos de terceiros e atribuições.
 - Não publique releases, pacotes, branches remotas ou pushes sem autorização
   explícita. Gere artefatos locais e registre hashes/limitações no HANDOFF.
+
+### Pacote local Arch/CachyOS
+
+`tools/package-linux.py --output DIR` exige árvore rastreada limpa, arquiva
+`git archive HEAD` de forma reproduzível, gera `PKGBUILD` e `SHA256SUMS` em
+`DIR` (novo ou vazio) e não acessa a rede. O `PKGBUILD` gerado compila a GUI
+Qt 6/Kirigami e instala:
+
+- `/usr/share/xefg-rdna2-linux/` com ferramentas, documentação, licenças e
+  avisos (sem payloads externos);
+- `/usr/lib/xefg-rdna2-linux/xefg-rdna2-gui` e o wrapper
+  `/usr/bin/xefg-rdna2-gui` com `XEFG_REPO_ROOT` configurado;
+- `/usr/bin/xefg-rdna2-install` como atalho para `tools/install.py`;
+- `packaging/xefg-rdna2-gui.desktop` e o ícone SVG em
+  `/usr/share/icons/hicolor/scalable/apps/xefg-rdna2.svg`.
+
+Para construir o pacote `.pkg.tar.zst` localmente:
+
+```bash
+python3 tools/package-linux.py --output /tmp/xefg-package --build
+```
+
+O script usa `makepkg --force --nodeps --noconfirm` localmente quando
+`--build` é informado; não há upload nem publicação. Valide
+`desktop-file-validate packaging/xefg-rdna2-gui.desktop` e o smoke test da GUI
+antes de considerar o pacote pronto.

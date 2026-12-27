@@ -36,6 +36,9 @@ Controls.ApplicationWindow {
             tools: "Ferramentas",
             opti: "OptiScaler e instalação",
             optiHint: "Selecione uma raiz ou informe o caminho que contém OptiScaler.ini.",
+            gamesTitle: "Jogos detectados (Steam/Faugus)",
+            gamesNone: "Nenhum jogo instalado detectado nos caminhos conhecidos.",
+            gamesHint: "Selecione um jogo com OptiScaler para usar sua raiz; a detecção é somente leitura.",
             rootPath: "Raiz do OptiScaler",
             statusBtn: "Consultar status",
             verifyBtn: "Verificar arquivos",
@@ -116,6 +119,9 @@ Controls.ApplicationWindow {
             tools: "Tools",
             opti: "OptiScaler and installation",
             optiHint: "Select a root or enter the folder containing OptiScaler.ini.",
+            gamesTitle: "Detected games (Steam/Faugus)",
+            gamesNone: "No installed game found in known paths.",
+            gamesHint: "Select a game with OptiScaler to use its root; discovery is read-only.",
             rootPath: "OptiScaler root",
             statusBtn: "Query status",
             verifyBtn: "Verify files",
@@ -323,6 +329,7 @@ Controls.ApplicationWindow {
 
     property string lastPayloadDir: ""
     property bool profilesRequested: false
+    property bool gamesRequested: false
     property int tabIndex: 0
     property string pacingMode: "2"
     property string previewProfile: "hybrid7"
@@ -330,9 +337,14 @@ Controls.ApplicationWindow {
     Connections {
         target: backend
         function onBusyChanged() {
-            if (!backend.busy && !root.profilesRequested) {
+            if (backend.busy)
+                return
+            if (!root.profilesRequested) {
                 root.profilesRequested = true
                 backend.loadProfiles()
+            } else if (!root.gamesRequested) {
+                root.gamesRequested = true
+                backend.loadGames()
             }
         }
     }
@@ -504,6 +516,35 @@ Controls.ApplicationWindow {
                             placeholderText: loc("rootPath")
                             text: backend.selectedRoot
                             onEditingFinished: backend.selectedRoot = text
+                        }
+                        Controls.Label {
+                            text: loc("gamesTitle")
+                            font.bold: true
+                        }
+                        Controls.ComboBox {
+                            id: gamesBox
+                            Layout.fillWidth: true
+                            model: backend.games
+                            textRole: "name"
+                            enabled: count > 0 && !backend.busy
+                            onActivated: function(index) {
+                                if (backend.games && backend.games[index] && backend.games[index].optiscaler_dir)
+                                    backend.selectedRoot = backend.games[index].optiscaler_dir
+                            }
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            visible: backend.games.length === 0
+                            color: Kirigami.Theme.disabledTextColor
+                            text: loc("gamesNone")
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            visible: backend.games.length > 0
+                            color: Kirigami.Theme.disabledTextColor
+                            text: loc("gamesHint")
                         }
                         RowLayout {
                             Controls.Button {

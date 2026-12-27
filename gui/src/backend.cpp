@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -135,6 +136,16 @@ void Backend::loadProfiles()
     start(args, Kind::Profiles);
 }
 
+void Backend::loadGames()
+{
+    QStringList args;
+    args << QStringLiteral("--list-games") << QStringLiteral("--json");
+    const QString root = m_selectedRoot.trimmed();
+    if (!root.isEmpty())
+        args << QStringLiteral("--optiscaler-dir") << root;
+    start(args, Kind::Games);
+}
+
 void Backend::verifyInstall()
 {
     if (m_selectedRoot.trimmed().isEmpty()) {
@@ -165,6 +176,7 @@ void Backend::exportReport(const QString &inputPath)
     root.insert(QStringLiteral("doctor"), QJsonObject::fromVariantMap(m_doctor));
     root.insert(QStringLiteral("status"), QJsonObject::fromVariantMap(m_status));
     root.insert(QStringLiteral("profiles"), QJsonObject::fromVariantMap(m_profiles));
+    root.insert(QStringLiteral("games"), QJsonArray::fromVariantList(m_games));
     const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     const QFileInfo info(target);
     if (!QDir().mkpath(info.absolutePath())) {
@@ -280,6 +292,10 @@ void Backend::handleJson(const QByteArray &data, bool allowNonZero)
     case Kind::Profiles:
         m_profiles = map;
         emit profilesChanged();
+        break;
+    case Kind::Games:
+        m_games = map.value(QStringLiteral("games")).toList();
+        emit gamesChanged();
         break;
     case Kind::Verify:
     case Kind::Action:

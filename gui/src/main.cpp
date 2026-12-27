@@ -55,9 +55,10 @@ int main(int argc, char **argv)
                 QCoreApplication::exit(3);
                 return;
             }
-            std::fprintf(stdout, "GUI_SMOKE_OK doctor=%d profiles=%d export=%d\n",
+            std::fprintf(stdout, "GUI_SMOKE_OK doctor=%d profiles=%d games=%d export=%d\n",
                          backend.doctor().isEmpty() ? 0 : 1,
                          backend.profiles().isEmpty() ? 0 : 1,
+                         static_cast<int>(backend.games().size()),
                          exportOk ? 1 : 0);
             std::fflush(stdout);
             QCoreApplication::quit();

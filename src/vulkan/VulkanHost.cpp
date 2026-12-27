@@ -239,7 +239,7 @@ namespace
 			const DWORD len = GetEnvironmentVariableW(L"XEFG_VK_GENERATED_BIAS_US", value, 32);
 			if (len && len < 32)
 				return VulkanPolicy::ParseGeneratedBiasNs(std::wstring_view(value, len));
-			return 0ull;
+			return static_cast<uint64_t>(0);
 		}();
 		return bias;
 	}

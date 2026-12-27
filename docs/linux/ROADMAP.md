@@ -24,9 +24,9 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
 | 3 | Especialização RDNA 2 | **Implementado; preservado** | Hybrid7 oficial `0x1C238` e Stock intactos. Sete camadas Wave32/DP4a; dez Stock. Sem alteração de máscara. |
 | 4 | Memória e sincronização | **Investigado; sem alteração de ordem** | Evidências de heap, imagens, semáforos e fences consolidadas em [MEMORY.md](MEMORY.md) e [SYNCHRONIZATION.md](SYNCHRONIZATION.md). Nenhuma reordenação de blit/barreira foi feita. |
 | 5 | Proton, Wine, RADV, KDE/Wayland | **Implementado; cobertura adicional necessária** | Detecção de Wine/Proton e identidade PCI; políticas e rotas documentadas em [PROTON.md](PROTON.md), [RADV.md](RADV.md) e [KWIN_WAYLAND.md](KWIN_WAYLAND.md). |
-| 6 | Instalador e doctor | **Implementado; validado em laboratório** | `install.sh`, `tools/install.py`, `tools/verify_install.py`; transações, lock, rollback, relatório sanitizado. Novos comandos de consulta/JSON planejados. |
-| 7 | Interface gráfica KDE | **MVP implementado; compilado e testado headless** | `gui/` em Qt 6/QML/Kirigami reutiliza `tools/install.py --json`, mostra ambiente/perfis/pacing e ações confirmadas; falta revisão visual em sessão KDE, acessibilidade e empacotamento desktop. Ver [`gui/README.md`](../../gui/README.md). |
-| 8 | Build e distribuição | **Parcialmente bloqueado** | Testes Linux, auditoria e cross-build documentado; toolchain MSVC/Windows SDK não está presente nesta sessão. Pacote de distribuição local pode ser gerado sem publicar. |
+| 6 | Instalador e doctor | **Implementado; validado em laboratório** | `install.sh`, `tools/install.py`, `tools/verify_install.py`; transações, lock, rollback, relatório sanitizado, `--doctor/--status/--list-games/--list-profiles/--json`. |
+| 7 | Interface gráfica KDE | **MVP implementado; compilado e testado headless** | `gui/` em Qt 6/QML/Kirigami reutiliza `tools/install.py --json`, detecta jogos Steam/Faugus, mostra ambiente/perfis/pacing e ações confirmadas; falta revisão visual em sessão KDE e acessibilidade. Desktop/ícone e wrappers já são gerados pelo pacote local. |
+| 8 | Build e distribuição | **Parcialmente bloqueado** | `tools/package-linux.py` gera fonte reproduzível, PKGBUILD e pacote `.pkg.tar.zst` local validado com `makepkg`; desktop/ícone/wrappers instalados. Cross-build PE Windows continua bloqueado pela ausência de toolchain MSVC/xwin; nenhuma publicação automática. |
 
 ## Evidências da fase 1 (27/12/2026)
 
@@ -61,9 +61,9 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
    classe e estimativa de diferença com limites, mantendo desligado por
    padrão e fallback Stock intacto.
 3. Continuar as fases 2–6 em paralelo: melhorar cobertura de identidade PCI,
-   testes de instalação/doctor, documentação e empacotamento local.
-4. Revisar a GUI KDE (`gui/`) em sessão Plasma real, validar acessibilidade/DPI
-   fracionária e decidir o empacotamento `.desktop`; manter o mesmo contrato
+   testes de instalação/doctor e documentação de memória/sincronização.
+4. Revisar a GUI KDE (`gui/`) em sessão Plasma real e validar acessibilidade,
+   DPI fracionária e integração com o pacote local; manter o mesmo contrato
    JSON/CLI e nunca editar perfis silenciosamente.
 
 ## Artefatos e limites

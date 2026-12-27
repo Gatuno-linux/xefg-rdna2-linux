@@ -114,7 +114,8 @@ class StaticDistributionTest(unittest.TestCase):
     def test_local_markdown_links_exist(self):
         markdown_files = [REPO / "README.md", REPO / "NOTICE.md", REPO / "CHANGELOG.md"]
         markdown_files += sorted((REPO / "docs/rdna2").glob("*.md")) if (REPO / "docs/rdna2").is_dir() else []
-        markdown_files += [REPO / "packaging/README.md"]
+        markdown_files += sorted((REPO / "docs/linux").glob("*.md")) if (REPO / "docs/linux").is_dir() else []
+        markdown_files += [REPO / "packaging/README.md", REPO / "gui/README.md"]
         link_re = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
         for path in markdown_files:
             if not path.is_file():
@@ -239,9 +240,31 @@ class StaticDistributionTest(unittest.TestCase):
         import contextlib
         import io
         self.assertEqual(install.VERSION, "0.2.0-rdna2")
-        with contextlib.redirect_stdout(io.StringIO()):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
             self.assertEqual(install.main(["--help"]), 0)
             self.assertEqual(install.main(["--version"]), 0)
+        for flag in ("--doctor", "--status", "--list-profiles", "--list-games", "--json"):
+            self.assertIn(flag, output.getvalue())
+
+    def test_linux_packaging_and_gui_metadata(self):
+        desktop = (REPO / "packaging/xefg-rdna2-gui.desktop").read_text(encoding="utf-8")
+        for token in ("[Desktop Entry]", "Type=Application", "Exec=xefg-rdna2-gui",
+                      "TryExec=xefg-rdna2-gui", "Icon=xefg-rdna2", "Categories=Utility;",
+                      "Name[pt_BR]=", "Comment[pt_BR]="):
+            self.assertIn(token, desktop)
+        icon = (REPO / "packaging/icons/hicolor/scalable/apps/xefg-rdna2.svg").read_text(encoding="utf-8")
+        self.assertIn("<svg", icon)
+        self.assertIn("</svg>", icon)
+        for rel in ("gui/CMakeLists.txt", "gui/qml/Main.qml", "gui/src/backend.cpp",
+                    "gui/smoke-test.sh", "tools/package-linux.py"):
+            path = REPO / rel
+            self.assertTrue(path.is_file(), rel)
+            self.assertNotIn("__pycache__", path.parts)
+        self.assertTrue((REPO / "gui/smoke-test.sh").stat().st_mode & 0o111)
+        pkg = (REPO / "tools/package-linux.py").read_text(encoding="utf-8")
+        for token in ("git archive", "PKGBUILD", "xefg-rdna2-gui.desktop", "python3 -B"):
+            self.assertIn(token, pkg)
 
 
 if __name__ == "__main__":

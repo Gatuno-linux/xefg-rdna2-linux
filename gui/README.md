@@ -8,10 +8,10 @@ de instalação nem edita `OptiScaler.ini`, perfis de jogos, saves ou prefixos.
 ## Estado
 
 - **Implementado e compilado:** janela Qt 6/QML, detecção de ambiente/GPU/
-  OptiScaler, status/verify, exportação de relatório JSON sanitizado, ações
-  transacionais com confirmação (instalar/atualizar/rollback/desinstalar),
-  catálogo de perfis, prévia de opções de lançamento (Stock/Hybrid7) e
-  recomendações de pacing 2×/3×.
+  OptiScaler, descoberta somente leitura de jogos Steam/Faugus, status/verify,
+  exportação de relatório JSON sanitizado, ações transacionais com confirmação
+  (instalar/atualizar/rollback/desinstalar), catálogo de perfis, prévia de
+  opções de lançamento (Stock/Hybrid7) e recomendações de pacing 2×/3×.
 - **Validado em laboratório Linux:** build CMake/Ninja e smoke test headless
   com `QT_QPA_PLATFORM=offscreen`; o teste executa doctor/status/perfis e
   confere a exportação sem caminho pessoal.
@@ -61,9 +61,13 @@ bash gui/smoke-test.sh
   campos de payload/MFG-Unlocker são caminhos locais fornecidos pelo usuário.
 - `Rollback` e `Desinstalar` também pedem confirmação e não removem arquivos
   de terceiros.
+- A aba **Diagnóstico** lista jogos detectados em Steam/Faugus; escolher um
+  jogo com OptiScaler apenas preenche a raiz selecionada.
 - A aba **Perfis e pacing** é somente leitura: mostra comandos copiáveis para
   o launcher e para `pacing_lab.py`, sem tocar no perfil instalado. O modo
   2× automático e o candidato 3× de 177 FPS são recomendações históricas, não
   políticas aplicadas silenciosamente.
+- O empacotamento local Arch/CachyOS (wrapper, `.desktop` e ícone) é gerado
+  por `tools/package-linux.py`; consulte [RELEASE.md](../docs/linux/RELEASE.md).
 - O relatório exportado contém o diagnóstico/status já sanitizados e nunca
   sobrescreve um arquivo existente.

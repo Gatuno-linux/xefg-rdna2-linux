@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=XeFG RDNA 2
+Name[pt_BR]=XeFG RDNA 2
+GenericName=Frame Generation Manager
+GenericName[pt_BR]=Gerenciador de geração de quadros
+Comment=Configure and diagnose XeFG RDNA 2 for OptiScaler on Linux
+Comment[pt_BR]=Configure e diagnostique o XeFG RDNA 2 para OptiScaler no Linux
+Exec=xefg-rdna2-gui
+TryExec=xefg-rdna2-gui
+Icon=xefg-rdna2
+Terminal=false
+Categories=Utility;
+Keywords=Gaming;Frame Generation;RDNA2;OptiScaler;Proton;Wine;
+Keywords[pt_BR]=Jogos;Geração de Quadros;RDNA2;OptiScaler;Proton;Wine;
+StartupNotify=true
+StartupWMClass=xefg-rdna2-gui

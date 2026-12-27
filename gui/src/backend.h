@@ -16,6 +16,7 @@ class Backend final : public QObject
     Q_PROPERTY(QVariantMap doctor READ doctor NOTIFY doctorChanged)
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     Q_PROPERTY(QVariantMap profiles READ profiles NOTIFY profilesChanged)
+    Q_PROPERTY(QVariantList games READ games NOTIFY gamesChanged)
     Q_PROPERTY(QString log READ log NOTIFY logChanged)
     Q_PROPERTY(QString selectedRoot READ selectedRoot WRITE setSelectedRoot NOTIFY selectedRootChanged)
     Q_PROPERTY(QString lastMessage READ lastMessage NOTIFY messageChanged)
@@ -29,6 +30,7 @@ public:
     QVariantMap doctor() const { return m_doctor; }
     QVariantMap status() const { return m_status; }
     QVariantMap profiles() const { return m_profiles; }
+    QVariantList games() const { return m_games; }
     QString log() const { return m_log; }
     QString selectedRoot() const { return m_selectedRoot; }
     QString lastMessage() const { return m_lastMessage; }
@@ -38,6 +40,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshStatus();
     Q_INVOKABLE void loadProfiles();
+    Q_INVOKABLE void loadGames();
     Q_INVOKABLE void verifyInstall();
     Q_INVOKABLE void exportReport(const QString &path);
     Q_INVOKABLE void runAction(const QString &action,
@@ -54,6 +57,7 @@ signals:
     void doctorChanged();
     void statusChanged();
     void profilesChanged();
+    void gamesChanged();
     void logChanged();
     void selectedRootChanged();
     void messageChanged();
@@ -64,7 +68,7 @@ private slots:
     void onProcessError(QProcess::ProcessError error);
 
 private:
-    enum class Kind { None, Doctor, Status, Verify, Profiles, Action };
+    enum class Kind { None, Doctor, Status, Verify, Profiles, Games, Action };
     enum class Chain { None, Status, Profiles };
 
     void start(const QStringList &args, Kind kind, Chain chain = Chain::None);
@@ -84,6 +88,7 @@ private:
     QVariantMap m_doctor;
     QVariantMap m_status;
     QVariantMap m_profiles;
+    QVariantList m_games;
     QString m_log;
     QString m_selectedRoot;
     QString m_lastMessage;

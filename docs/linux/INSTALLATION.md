@@ -29,7 +29,13 @@ Operações de manutenção:
 ./install.sh --optiscaler-dir "/caminho/para/OptiScaler" --payload-dir "/novo/payload" --update
 ./install.sh --optiscaler-dir "/caminho/para/OptiScaler" --rollback
 ./install.sh --optiscaler-dir "/caminho/para/OptiScaler" --uninstall
+./install.sh --list-games --json
 ```
+
+`--list-games` é somente leitura: lê manifestos `appmanifest_*.acf` das
+bibliotecas Steam e `games.json` do Faugus, mostra apenas jogos cujo diretório
+ainda existe e associa o OptiScaler encontrado dentro do jogo. Caminhos são
+exibidos com `~`; saves, prefixos e credenciais não são lidos nem exibidos.
 
 ## Garantias
 

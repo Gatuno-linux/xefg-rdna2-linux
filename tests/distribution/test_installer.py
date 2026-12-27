@@ -175,6 +175,53 @@ class InstallerTest(unittest.TestCase):
         self.assert_rc(run_cli("--doctor", "--report", report, home=self.home), 1)
         self.assertEqual((game / "OptiScaler.ini").read_text(), "[Test]")
 
+    def test_list_games_steam_faugus_and_sanitization(self):
+        steam_apps = self.home / ".local/share/Steam/steamapps"
+        steam_game = steam_apps / "common/Game One"
+        steam_opti = steam_game / "OptiScaler"
+        steam_opti.mkdir(parents=True)
+        (steam_opti / "OptiScaler.ini").write_text("[Test]\n", encoding="utf-8")
+        (steam_apps / "appmanifest_123.acf").write_text(
+            '"AppState"\n{\n "appid" "123"\n "name" "Game One"\n "installdir" "Game One"\n}\n',
+            encoding="utf-8")
+        faugus_dir = self.home / "Games/Faugus Game"
+        faugus_dir.mkdir(parents=True)
+        (faugus_dir / "game.exe").write_bytes(b"MZ")
+        (faugus_dir / "OptiScaler.ini").write_text("[Test]\n", encoding="utf-8")
+        faugus_data = self.home / ".local/share/faugus-launcher"
+        faugus_data.mkdir(parents=True)
+        (faugus_data / "games.json").write_text(json.dumps([
+            {"gameid": "faugus-game", "title": "Faugus Game",
+             "path": str(faugus_dir / "game.exe")},
+            {"gameid": "missing", "title": "Missing Game",
+             "path": str(self.home / "Games/Missing/game.exe")},
+        ]), encoding="utf-8")
+        before = snapshot_tree(self.home)
+        result = run_cli("--list-games", "--json", home=self.home)
+        self.assert_rc(result, 0)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["version"], DEFAULT_VERSION)
+        by_name = {item["name"]: item for item in payload["games"]}
+        self.assertEqual(set(by_name), {"Game One", "Faugus Game"})
+        self.assertTrue(by_name["Game One"]["has_optiscaler"])
+        self.assertEqual(by_name["Game One"]["launcher"], "steam")
+        self.assertEqual(by_name["Game One"]["appid"], "123")
+        self.assertTrue(by_name["Faugus Game"]["has_optiscaler"])
+        self.assertEqual(by_name["Faugus Game"]["launcher"], "faugus")
+        self.assertTrue(by_name["Faugus Game"]["optiscaler_dir"].startswith("~/"))
+        self.assertNotIn(str(self.home), result.stdout)
+        self.assertEqual(snapshot_tree(self.home), before)
+        text = run_cli("--list-games", home=self.home)
+        self.assert_rc(text, 0)
+        self.assertIn("Game One", text.stdout)
+        self.assertIn("Faugus Game", text.stdout)
+        self.assertEqual(snapshot_tree(self.home), before)
+        empty_home = self.root / "empty-home"
+        empty_home.mkdir()
+        empty = run_cli("--list-games", home=empty_home)
+        self.assert_rc(empty, 0)
+        self.assertIn("Nenhum jogo", empty.stdout)
+
     def test_doctor_json_aliases_and_export_report(self):
         data = {"XEFG_VK_GENERATED_BIAS_US": "2000", "XEFG_VK_PACING": "force",
                 "VKD3D_CONFIG": "private-data"}

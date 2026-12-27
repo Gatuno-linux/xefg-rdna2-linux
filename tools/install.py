@@ -1846,6 +1846,171 @@ def _list_profiles(as_json: bool) -> int:
     return 0
 
 
+def _clean_label(value: object, limit: int = 160) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch for ch in value if ord(ch) >= 32 and ch != "\x7f").strip()[:limit]
+
+
+def _steam_games(limit: int = 512) -> list[dict]:
+    """Read-only list of installed Steam games from local appmanifest files."""
+    games: list[dict] = []
+    seen: set[str] = set()
+    for steam in _steam_bases():
+        apps = steam / "steamapps"
+        if apps.is_symlink() or not apps.is_dir():
+            continue
+        try:
+            manifests = sorted(apps.glob("appmanifest_*.acf"))[:limit]
+        except OSError:
+            continue
+        for manifest in manifests:
+            if manifest.is_symlink() or not manifest.is_file():
+                continue
+            try:
+                if manifest.stat().st_size > 256 * 1024:
+                    continue
+                raw = manifest.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+            def field(key: str) -> str:
+                match = re.search(r'(?m)^\s*"' + re.escape(key) + r'"\s+"([^"\r\n]*)"', raw)
+                return match.group(1) if match else ""
+
+            appid = field("appid")
+            name = _clean_label(field("name"))
+            installdir = field("installdir")
+            if not appid.isdigit() or not name or not installdir:
+                continue
+            if installdir in (".", "..") or any(ch in installdir for ch in ("/", "\\", "\x00")):
+                continue
+            game_dir = apps / "common" / installdir
+            try:
+                if game_dir.is_symlink() or not game_dir.is_dir():
+                    continue
+                resolved = game_dir.resolve()
+            except OSError:
+                continue
+            key = str(resolved)
+            if key in seen:
+                continue
+            seen.add(key)
+            games.append({"_game_dir": resolved, "name": name, "launcher": "steam", "appid": appid})
+    return games
+
+
+def _faugus_games(limit: int = 512) -> list[dict]:
+    """Read-only list of Faugus entries whose game directory still exists."""
+    home = home_dir()
+    config = _xdg("XDG_CONFIG_HOME", ".config")
+    data = _xdg("XDG_DATA_HOME", ".local/share")
+    candidates = [
+        config / "faugus-launcher/games.json",
+        data / "faugus-launcher/games.json",
+        home / ".config/faugus-launcher/games.json",
+        home / ".local/share/faugus-launcher/games.json",
+        home / ".var/app/io.github.Faugus.faugus-launcher/config/faugus-launcher/games.json",
+        home / ".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/games.json",
+    ]
+    seen_files: set[str] = set()
+    games: list[dict] = []
+    seen_games: set[tuple[str, str]] = set()
+    for candidate in candidates:
+        if not candidate.is_file() or candidate.is_symlink():
+            continue
+        try:
+            key = os.path.realpath(candidate)
+            if key in seen_files:
+                continue
+            seen_files.add(key)
+            if candidate.stat().st_size > 2 * 1024 * 1024:
+                continue
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        items = payload if isinstance(payload, list) else payload.get("games", []) if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            continue
+        for item in items[:limit]:
+            if not isinstance(item, dict):
+                continue
+            game_path = item.get("path")
+            title = _clean_label(item.get("title") or item.get("gameid"))
+            if not isinstance(game_path, str) or not title:
+                continue
+            path = Path(game_path).expanduser()
+            if not path.is_absolute():
+                continue
+            try:
+                game_dir = path if path.is_dir() else path.parent
+                if not game_dir.is_dir():
+                    continue
+                resolved = game_dir.resolve()
+            except OSError:
+                continue
+            gameid = _clean_label(item.get("gameid"), 80)
+            dedupe = (str(resolved), title.casefold())
+            if dedupe in seen_games:
+                continue
+            seen_games.add(dedupe)
+            entry = {"_game_dir": resolved, "name": title, "launcher": "faugus"}
+            if gameid:
+                entry["gameid"] = gameid
+            games.append(entry)
+    return games
+
+
+def list_games(optiscaler_dir: Path | None = None) -> list[dict]:
+    """Discover installed games and their OptiScaler roots without writing or reading saves."""
+    env = detect_environment(optiscaler_dir)
+    candidates = env.get("optiscaler_objects", [])
+    result: list[dict] = []
+    for game in _steam_games() + _faugus_games():
+        game_dir = game.pop("_game_dir")
+        matched = None
+        for item in candidates:
+            try:
+                root = Path(item["path_obj"]).resolve()
+                if root == game_dir or root.is_relative_to(game_dir):
+                    matched = root
+                    break
+            except OSError:
+                continue
+        if matched is None:
+            for possible in (game_dir / "OptiScaler", game_dir):
+                ini = possible / "OptiScaler.ini"
+                if ini.is_file() and not ini.is_symlink():
+                    matched = possible.resolve()
+                    break
+        entry = {
+            "name": game["name"],
+            "launcher": game["launcher"],
+            "game_dir": sanitize_text(str(game_dir)),
+            "optiscaler_dir": sanitize_text(str(matched)) if matched else None,
+            "has_optiscaler": matched is not None,
+            "managed": bool(matched and (matched / STATE_DIR_NAME / "state.json").is_file()),
+        }
+        for key in ("appid", "gameid"):
+            if game.get(key):
+                entry[key] = game[key]
+        result.append(entry)
+    result.sort(key=lambda item: (item["name"].casefold(), item["launcher"], str(item.get("gameid", ""))))
+    return result
+
+
+def _format_games_text(games: list[dict]) -> str:
+    if not games:
+        return "Nenhum jogo instalado detectado nos caminhos conhecidos (Steam/Faugus)."
+    lines = [f"Jogos detectados ({len(games)}) — somente leitura:"]
+    for game in games:
+        opti = f"OptiScaler: {game['optiscaler_dir']}" if game["has_optiscaler"] else "sem OptiScaler"
+        managed = " [gerenciado]" if game["managed"] else ""
+        ident = f" appid={game['appid']}" if game.get("appid") else (f" id={game['gameid']}" if game.get("gameid") else "")
+        lines.append(f"  - {game['name']} ({game['launcher']}{ident}) — {game['game_dir']} — {opti}{managed}")
+    return "\n".join(lines)
+
+
 def _status_report(args) -> tuple[int, dict, str]:
     explicit = Path(args.optiscaler_dir).expanduser() if getattr(args, "optiscaler_dir", None) else None
     entries = []
@@ -1925,6 +2090,7 @@ Uso:
   ./install.sh --detect | --diagnose   aliases de --doctor (somente leitura)
   ./install.sh --status                estado da instalação (somente leitura)
   ./install.sh --list-profiles         lista perfis e overrides documentados
+  ./install.sh --list-games            lista jogos Steam/Faugus e OptiScaler (somente leitura)
   ./install.sh --dry-run [--install]   simula a operação sem escrever nada
   ./install.sh --install               instala em um OptiScaler selecionado
   ./install.sh --verify                verifica uma instalação gerenciada
@@ -2160,6 +2326,7 @@ def _main(argv=None) -> int:
     parser.add_argument("--diagnose", action="store_true")
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--list-profiles", action="store_true")
+    parser.add_argument("--list-games", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--install", action="store_true")
@@ -2198,6 +2365,25 @@ def _main(argv=None) -> int:
         raise DistError("relatório exige um arquivo novo")
     if args.list_profiles:
         return _list_profiles(args.json)
+    if args.list_games:
+        try:
+            explicit = Path(args.optiscaler_dir).expanduser() if args.optiscaler_dir else None
+            if explicit is not None:
+                explicit = validate_optiscaler_root(explicit)
+            games = list_games(explicit)
+            as_json = _json_payload({"tool": TOOL_NAME, "version": VERSION, "games": games})
+            if args.json:
+                print(as_json)
+                rendered = as_json
+            else:
+                rendered = _format_games_text(games)
+                print(rendered)
+            if args.report:
+                _write_report(Path(args.report), as_json if args.json else rendered)
+            return 0
+        except DistError as exc:
+            print(f"[ERRO] {exc}", file=sys.stderr)
+            return 1
     if args.status:
         try:
             rc, payload, text = _status_report(args)
