@@ -24,6 +24,11 @@
   runtime, backend Vulkan, RDNA 2, Proton, RADV, KWin/Wayland, frame pacing,
   memória, sincronização, benchmarks, instalação, troubleshooting,
   compatibilidade e release.
+- Adicionou MVP nativo de GUI em `gui/` (Qt 6/QML com Kirigami/tema KDE):
+  diagnóstico, status/verify, instalação/update/rollback/uninstall com
+  confirmação, perfis, recomendações de pacing 2×/3×, exportação JSON
+  sanitizada, PT-BR/inglês; compilado com CMake/Ninja e aprovado em smoke
+  test headless, sem revisão visual em Plasma nem build PE novo.
 
 ## Unreleased · 2026-12-17 — native Windows 11 validation
 

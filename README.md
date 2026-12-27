@@ -179,6 +179,7 @@ O comando valida o ZIP/DLL oficial, extrai 54 programas DXIL, 83 modelos Vulkan,
 - Consulte [docs/rdna2/TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md) para mensagens de erro e causas prováveis.
 - Consulte [docs/rdna2/LAUNCHER.md](docs/rdna2/LAUNCHER.md) para o launcher `tools/rdna2.py` e comparações A/B (Stock, Hybrid7, Wave32, Wave64).
 - Para comparar perfil, desative Hybrid7 pelo menu/INI ou use `XEFG_RDNA2_PROFILE=stock` apenas no processo do jogo.
+- A GUI nativa Qt 6/QML (`gui/`) é um cliente do mesmo instalador CLI; consulte [`gui/README.md`](gui/README.md) para compilar e testar.
 
 ## Compilação local, testes e GitHub Actions
 
@@ -375,6 +376,7 @@ The command verifies the official ZIP/DLL, extracts 54 DXIL programs, 83 Vulkan 
 - See [docs/rdna2/TROUBLESHOOTING.md](docs/rdna2/TROUBLESHOOTING.md) for error messages and likely causes.
 - See [docs/rdna2/LAUNCHER.md](docs/rdna2/LAUNCHER.md) for the `tools/rdna2.py` launcher and A/B comparisons (Stock, Hybrid7, Wave32, Wave64).
 - For a Stock comparison, disable Hybrid7 from the menu/INI or set `XEFG_RDNA2_PROFILE=stock` only in the game process.
+- The native Qt 6/QML GUI (`gui/`) is a thin client of the same CLI installer; see [`gui/README.md`](gui/README.md) to build and test it.
 
 ### Local builds, tests and GitHub Actions
 
