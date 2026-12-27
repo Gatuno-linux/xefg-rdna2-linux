@@ -593,3 +593,385 @@ exata da fase do binário original. A latência medida é proxy de software
 (`Present` → submit do blit); input-to-photon físico e análise quadro a quadro
 em cenas dinâmicas continuam pendentes. O gate 2 tem bloqueio de apresentação
 conhecido e não deve ser recomendado ao usuário.
+
+## 10. Rodada 4 — Fase 1: `vkd3d_build`, `.psol` e seleção do regime
+
+> Correção da interpretação da rodada 3: a diferença entre o binário GE e os
+> builds locais do mesmo fonte não era causada por compilador, CRT ou layout.
+> Ela vinha do valor de `vkd3d_build` gravado no header dos blobs de PSO e da
+> validação do pipeline library do jogo (`ffxvi_b96bc3fb.psol`). Os builds
+> locais de 2026-12-27 foram feitos a partir de árvores sem `.git`; o
+> `vcstagger` do Meson caiu no fallback `0x12345678` / `"301000"`, enquanto o
+> binário GE tem `0x91320c71a02fcd80` e `"v3.2-1-g91320c71a-GE-Proton(dirty)+"`.
+> Todos os resultados “suaves” dos builds locais da rodada 3/4 iniciais eram,
+> portanto, medições de **primeira execução com `.psol` invalidado**, não do
+> estado quente do prefixo.
+
+### 10.1 Evidência de build e caches efetivamente usados
+
+- **Binário GE original (`999b482a…`, 5.750.784 bytes):** `GE-Proton11-19`,
+  commit `91320c71a02fcd8852d427c73c8e7cd2351cdb14` + patches `0001` (espera
+  de Present limitada/poll), `0002` (não mapear imagem do processo pai),
+  `0003` (imprimir versão dirty), `0005` (clamp de wave para Townfall no JSON)
+  e `0006` (desligar descriptor heap em NVIDIA). Submódulos idênticos aos
+  fontes usados: `dxil-spirv 7ce4a2d`, `dxbc-spirv ffb2ce3` (inclui
+  `05f3788`), `Vulkan-Headers ee2ec5f`, `SPIRV-Headers f88a2d7`. O commit
+  `91320` difere de `16ff748` apenas em `vkd3d_proton_app_workarounds.json`
+  (007 First Light), sem efeito no FFXVI.
+- **Compilação:** Meson `--buildtype=plain -Db_ndebug=true
+  -Denable_extended_emulation=true`, `b_lto=false`, `b_pgo=off`, C/C++
+  `-mcmodel=small -march=nocona -mtune=core-avx2 -mfpmath=sse -O2 -fwrapv
+  -fno-strict-aliasing -ffunction-sections -fdata-sections
+  -fno-omit-frame-pointer`; no workflow GE `-ggdb` é trocado por `-s`; link
+  `-static -static-libgcc -static-libstdc++`, alinhamento de arquivo 4096.
+  O binário GE traz comentários `GCC 13-win32`/`14-win32`, importa
+  `msvcrt.dll` e tem `.text 0x4833c0`, `.tls 0x10`, `.pdata 0x1c29c`,
+  `.idata 0x1d08`.
+- **Rebuilds de controle:** GCC 16.2.0 do host (`UCRT`/pthreads, strings
+  `15.2.0`/`16.2.0`, `.text 0x485050` no build GE-flags) e GCC 14.2.0-win32
+  de pacotes Debian extraídos fora do sistema (`msvcrt`/win32, strings
+  `14-win32`/`15-win32`, `.text 0x485170` sem match e `0x4851b0` com match).
+  O rebuild GCC 14-win32 de `91320+patches` não é byte-idêntico ao GE
+  (`.text 0x4851b0` vs `0x4833c0`, diferença de runtime/objetos pré-compilados
+  `15-win32` vs `13-win32`), mas tem os mesmos imports, `.tls 0x10` e
+  `vkd3d_shader_interface_key` `0x9e5eb6873d70ddf8`.
+- **Onde o build ID é usado:** `vkd3d_serialized_pipeline_library_stream` e
+  `vkd3d_pipeline_blob` carregam `vkd3d_build`;
+  `d3d12_cached_pipeline_state_validate` em `libs/vkd3d/cache.c` rejeita o
+  blob com `D3D12_ERROR_DRIVER_VERSION_MISMATCH` quando `blob->vkd3d_build !=
+  vkd3d_build`. O jogo guarda o pipeline library em
+  `prefix/drive_c/users/steamuser/AppData/Local/SquareEnix/FINAL FANTASY
+  XVI/ffxvi_b96bc3fb.psol` (12.458.648 bytes; contém 77.867 ocorrências do
+  build GE `0x91320c71a02fcd80`). O cache PSO do runtime XeFG
+  (`.../AppData/Local/dlssg-to-xefg/d3d12_pso_cache_v1_1002_73a5.bin`) também
+  é regravado quando o build não coincide.
+- **Efeito observável no carregamento:** com `.psol` válido, o FFXVI cria
+  28.883 PSOs novos na sessão e grava `vkd3d-proton.cache.write` de
+  8.729.656 bytes; com `.psol` rejeitado, cria 75.790 PSOs (superconjunto
+  exato: todos os 28.883 hashes do GE mais 46.907 extras) e grava
+  22.102.448 bytes. O tamanho por hash comum é idêntico. O cache e o `.psol`
+  terminam de ser escritos 3,4–3,8 s **antes** do início da janela de captura;
+  não há compilação de PSO concorrendo com a medição. O prefixo do
+  `.vkd3d-proton.cache` em `p*/shadercache/VKD3D_shader_cache` não é usado no
+  laboratório (`VKD3D_SHADER_CACHE_PATH` não é definido; o vkd3d usa
+  `vkd3d-proton.cache` no diretório atual, frio a cada execução); o
+  `home/.cache/mesa_shader_cache` é compartilhado e não muda entre os regimes.
+
+### 10.2 Resultados controlados (mesmo lab, `SEC=6`, Hybrid7, 2×, XWayland)
+
+| Condição | `psol` / build ID | n | Regime | KMS Hz | KMS std (ms) | KMS P99 (ms) | `cache.write` (bytes) |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| GE original `999b482a…` | base `9171f42c…`, build GE | 6 | 6/6 alternado | 145,05–145,96 | 1,068–1,140 | 8,352–8,484 | 8.729.656 |
+| GE original, `.psol` deletado | reescrito `cdb45cc4…` | 3 | 3/3 suave | 151,24–152,61 | 0,217–0,321 | 6,961–7,086 | 22.102.448 |
+| Rebuild GCC 14-win32, build ID match | base `9171f42c…` | 3 | 3/3 alternado | 145,43–145,67 | 1,071–1,189 | 8,383–8,447 | 8.729.656 |
+| Rebuild GCC 14-win32, build ID fallback | base `9171f42c…` | 2 | 2/2 suave | 152,29–152,54 | 0,298–0,302 | 7,071–7,079 | 22.102.448 |
+| GCC 16 UCRT/posix, build ID match | base `9171f42c…` | 2 | 2/2 alternado | 145,32–145,77 | 1,155–1,183 | 8,409–8,458 | 8.729.656 |
+| GCC 16 UCRT/posix, fallback | base `9171f42c…` | 5 | 5/5 suave | 152,57–153,17 | 0,297–0,322 | 7,003–7,079 | 22.102.448 |
+| Upstream `91320` GCC 14-win32, match | base `9171f42c…` | 2 | 2/2 alternado | 145,62–145,65 | 1,030–1,125 | 8,405–8,421 | 8.729.656 |
+| Upstream `91320` GCC 14-win32, fallback | base `9171f42c…` | 2 | 2/2 suave | 152,17–152,34 | 0,289–0,307 | 7,048–7,067 | 22.102.448 |
+| llvm-mingw/libc++, fallback | base `9171f42c…` | 2 | 2/2 suave | 152,69–152,92 | 0,266–0,285 | 6,969–6,988 | 22.102.448 |
+| GE original, cache XeFG deletado (`.psol` mantido) | base `9171f42c…` | 2 | 2/2 alternado | 145,54–146,02 | 1,076–1,131 | 8,337–8,424 | 8.729.656 |
+| GE com `.psol` reescrito pelo GE frio (`cdb45cc4…`) | `cdb45cc4…` | 1 | alternado | 145,70 | 1,041 | 8,420 | 8.729.656 |
+| Rebuild GCC 14 com `.psol` do próprio build (`079c06b5…`) | `079c06b5…` | 1 | alternado | 145,85 | 1,041 | 8,428 | 8.729.656 |
+
+Leitura: com o **mesmo** build ID/`.psol` quente, três toolchains/runtimes
+diferentes (GCC 14 msvcrt/win32, GCC 16 UCRT/posix e upstream) reproduzem o
+alternado do GE; com fallback de build ID, todos ficam suaves na primeira
+execução. Apagar apenas o cache PSO do XeFG não altera o regime; o `.psol`
+do jogo é o fator dominante. A persistência mostra que **não é correção**
+trocar o build ID ou apagar o `.psol`: após a primeira execução o jogo regrava
+o `.psol` com o novo build ID e a execução seguinte volta ao alternado. O
+alvo do projeto continua sendo o estado quente (`.psol` válido).
+
+### 10.3 Instrumentação e limites da Fase 1
+
+- **Logs desligados (`VKD3D_DEBUG` ausente):** DLL de trace com build ID
+  match, `XEFG_VK_TRACE` ausente → 2/2 alternado (145,63–145,95 Hz, std
+  1,008–1,083 ms), `.psol` intacto e `cache.write` 8.729.656.
+- **Log mínimo (`VKD3D_DEBUG=info`):** 1/1 alternado (145,67 Hz, std
+  1,062 ms) com a mesma DLL; o binário GE já havia alternado com `info`
+  (145,94 Hz, std 1,117 ms).
+- **Trace textual completo (`XEFG_VK_TRACE`, 50–53 MB/sessão):** com build ID
+  match e `.psol` quente, 3 execuções deram 1 suave (152,06 Hz, std 0,289),
+  1 mista (145,40 Hz, std 0,763) e 1 alternada (145,09 Hz, std 0,917). O
+  trace completo é uma perturbação forte; os traces `R3_T*` da rodada 3
+  (trace completo + layer stamp) ficaram todos suaves (std 0,22–0,32) e não
+  devem ser tratados como retrato do regime alternado. Uma layer stamp com
+  timestamps extras preservou o alternado em 2/2 (145,49/145,30 Hz, std
+  1,069/1,115 ms); os novos traces controlados alternado/suave estão em
+  `S4_P8_STAMP_*`/`S4_P9_STAMP*` e nos traces textuais `S4_P8_ON_3`
+  (alternado) e `S4_P7_ON_1` (suave).
+- **Limites:** a Fase 1 identifica a causa da divergência GE × rebuilds e o
+  seletor de bacia de inicialização; não identifica ainda o estado dinâmico
+  exato que mantém o ciclo-limite após o carregamento (Fase 2), nem valida
+  ganho de latência ou de qualidade visual. O `.psol`/cache XeFG são
+  artefatos do prefixo de laboratório; originais do usuário permanecem
+  intactos. Evidências e DLLs de controle ficam em `~/xefg-cross/round4/`
+  (`phase1_summary.tsv`, `d3d12core-*.dll`), fora do Git.
+
+## 11. Rodada 4 — Fase 2: contabilidade, linha temporal e modelo do ciclo-limite
+
+### 11.1 Contabilidade dos command buffers (resolve 11 vs 5/1/1/1/2)
+
+O parser por **fila + worker TID** (sem misturar threads) fecha a soma dos
+chunks com `cmds` em 100% dos `ExecuteCommandLists` da janela: **zero
+divergências**. O `ExecuteCommandLists` de 11 command buffers aparece em duas
+formas conforme o custo estimado dos command buffers daquele quadro:
+
+- sequência de 6 chunks: `5/1/1/1/1/2` (soma 11);
+- sequência de 5 chunks: `5/1/1/2/2` (soma 11).
+
+O antigo `5/1/1/1/2 = 10` era um artefato de leitura cruzada de linhas de
+threads/filas diferentes; não falta command buffer nem existe um 12º oculto.
+O trace `S4_P8_ON_3` (alternado) teve 234 quadros `5/1/1/1/1/2` e 201
+`5/1/1/2/2`; o `S4_P7_ON_1` (suave) teve 450/456 na primeira forma. A
+variação é de agrupamento por `exec->cmd_cost` (e aparece em blocos de
+quadros), não de um comando perdido.
+
+Por quadro real (435 quadros em 6 s no trace alternado; 456 no suave):
+
+| Fila (família/tipo/prio) | Trabalho por quadro real | Command buffers |
+| --- | --- | ---: |
+| render (0, `DIRECT`, 0) | 2× `cmds=4`, 1× `cmds=3`, 1× `cmds=18`, 1× `cmds=11` | 40 |
+| apresentação (0, `DIRECT`, 100) | 1 EXEC curto `cmds=1` + 1 blit por apresentação; 2 apresentações/quadro real | 4 |
+| cópia (1, copy, 0) | `cmds=1` + `cmds=8` + `cmds=16` | 25 |
+| compute XeFG (1, compute, 100) | 2 execuções `cmds=1` submetidas em par (~0,1 ms entre si) | 2 |
+| **total** | | **71** (~70,95 médio) |
+
+Os 44 `VkCommandBuffer`s da família 0 por quadro real documentados na rodada
+3 são, portanto, 40 do render + 2 por apresentação (EXEC curto + blit) ×2.
+A fila de apresentação usa `stagger=0`; a fila de render usa `stagger=1`
+durante toda a captura. O par de `EXEC_WORK` do compute XeFG é submetido
+~0,2 ms antes do início do `cmds=11` do render em cada quadro real.
+
+### 11.2 Duração real dos chunks e a corrida dos dois blits por quadro
+
+No `stagger` com profundidade 2 (código de `91320`), após submeter o chunk
+`i` o worker espera o valor de timeline do chunk **anterior** e só então
+avança para `i+1`; a fila GPU compartilhada mantém um chunk em execução e
+outro pendente. Medindo a conclusão de cada chunk pelos intervalos de espera
+do worker (trace suave → alternado, em ms):
+
+| chunk | tamanho | suave | alternado |
+| --- | ---: | ---: | ---: |
+| c0 (`cmd5`/lote de 5 command buffers) | 5 | 2,90 | 3,06 |
+| c1 | 1 | 0,85 | 0,84 |
+| c2 | 1 | 2,20 | 2,53 |
+| c3 | 1 (ou 2) | 0,52 | 0,47 |
+| c4 | 1 (ou 2) | 1,15 | 1,35 |
+| c5 | 2 (ou ausente no 5-chunk) | 4,95 | 4,93 |
+| **soma GPU aprox.** | | **12,6** | **13,2** |
+| período do quadro real | | 13,21 | 13,69 |
+
+O `cmd5`/c0 fica ~5–6% mais lento no alternado (2,90→3,06 ms), coerente com
+maior sobreposição/contenção com o compute XeFG; c2 e c4 também crescem
+~0,3 e ~0,2 ms. A diferença de taxa base (~72 vs ~76 FPS) vem dessa soma, não
+de shader diferente.
+
+Cada quadro real tem **dois** `BLIT_QSUB` (um por apresentação, porta de
+`PRESENT_API`): um cai na espera do work `cmds=3` (o “bloco” seguinte ao
+`cmds=11`) e o outro dentro do `cmds=11`, entre submissões de chunks. O que
+distingue os regimes é **onde o segundo blit entra na ordem FIFO da
+`VkQueue`**:
+
+- **Suave (`S4_P7_ON_1`, 456/456):** o blit de dentro do `cmds=11` chega
+  sempre entre o chunk `c2` submetido e `c3` (`idx 2→3`), ~0,25 ms depois de
+  `c2` e ~0,61 ms antes de `c3` (p10–p90: prev 0,18–0,40 ms, next
+  0,53–0,65 ms). Ordem GPU: `c0,c1,c2,c3...` com o blit depois de c2; o
+  trabalho GPU entre os dois blits fica ~6,3–6,7 ms de cada lado.
+- **Alternado (`S4_P8_ON_3`, 870 blits):** 180 dos 435 blits de dentro do
+  `cmds=11` chegam **~0,08 ms antes de `c2` ser submetido** (race no fim da
+  espera de `c0`: prev ~3,0 ms, next 0,08 ms); outros 255 chegam logo após
+  `c2` (prev ~0,05 ms, next ~0,78 ms). Quando o blit vence a corrida e entra
+  antes de `c2`, a ordem GPU vira `c0,c1,blit,c2,c3,c4,c5...`: o blit executa
+  depois de c1, deixando ~9,4 ms de trabalho GPU até o próximo blit e ~4,1
+  ms no intervalo seguinte; se `c2` vence, a divisão fica equilibrada.
+
+O layer `XEFG_STAMP=1` (baixa perturbação, 2/2 alternado e 2/2 suave)
+confirma a assinatura em GPU, independente do trace textual:
+
+| Condição (`S4_P9_*`) | Intervalo GPU entre blits (top_tick, ×10 ns) | KMS std/P99 | Intervalo CPU de `vkQueueSubmit2` do blit |
+| --- | --- | ---: | ---: |
+| alternado (`STAMPALT_1/2`) | 9,34 / 4,51 ms, std 0,194 ms | 1,059–1,075 ms / 8,47–8,62 ms | 6,88 ms, std 0,22 ms |
+| suave (`STAMPSM_1/2`) | 6,36 / 6,71 ms, std 0,023 ms | 0,296–0,302 ms / 7,03–7,06 ms | 6,55 ms, std 0,10–0,16 ms |
+
+Ou seja: o intervalo de **submissão** do Present/blit é regular nos dois
+regimes (WSI std 0,10–0,22 ms); a alternância nasce do **tempo de execução
+GPU** do blit conforme sua posição relativa aos chunks do render na fila
+compartilhada, e o `X11`/KMS herdam essa divisão (X11 std 2,27 ms no
+alternado vs 0,73 ms no `D3` experimental). O KMS suave ainda mostra uma
+alternância residual pequena ~6,3/6,8 ms (std ~0,30 ms) pela fase
+180 Hz/VRR/KWin, distinta da divisão severa ~5,56/8,15 ms (std >1 ms).
+
+### 11.3 Evento inicial, manutenção e modelo temporal
+
+O evento de seleção de bacia na Fase 1 é a validação do `.psol`/carga de
+28.883 vs 75.790 PSOs; o maintainer dinâmico é o ciclo fechado
+`fase do presentador → posição FIFO do blit → divisão do trabalho GPU
+entre os dois blits → tempos de conclusão dos chunks → período/fase do
+quadro → próxima posição do blit`. O trace `S4_P8_ON_3` é levemente
+perturbado (std 0,917 ms; divisão 6,6/7,15 ms) e mostra os dois lados da
+race; o `S4_P9_STAMPALT` preserva a divisão severa do GE. Em `S4_P8_ON_2`
+o trace completo produziu regime misto (std 0,763 ms); em `S4_P7_ON_1`
+suave (std 0,289 ms). O ajuste de fase do Present/blit (não o valor médio)
+é o que troca de bacia.
+
+**Replay offline (eventos, não médias):** `~/xefg-cross/round4/tools/trace_replay.py`
+lê `vk-trace.txt` + `wsi-*.csv` + `drm.csv`, calibra o offset do QPC do
+Wine (~0,505 s em relação ao `CLOCK_MONOTONIC`; o clock do trace textual é
+QPC, não monotônico) e gera `replay_events.csv`, `replay_summary.json` e um
+`replay.html` (SVG) com linhas para chunks do render, submits, compute,
+`PRESENT_API`/`PRESENT_KHR`, `BLIT_QSUB` e vblanks KMS. Saídas verificadas em
+`~/xefg-cross/round4/replay_alt/` e `replay_smooth/`. **Modelo:**
+`~/xefg-cross/round4/tools/pacing_model.py` reproduce o mapa de fase com os
+tempos de serviço medidos: para `p1` (chegada do blit dentro do `cmds=11`)
+antes de ~3,0–3,2 ms o blit entra antes de c2 e a divisão GPU fica
+~9,4/4,1 ms; depois desse limiar entra depois de c2 e fica ~6,3–6,7 ms
+(std cai de ~2,5 para ~0,2 ms). O modelo é **aberto** (tempos de serviço
+constantes por regime) e serve para sensibilidade/triagem: ele indica que
+aumentar a profundidade do stagger para 3 desloca a janela de inserção (e
+que um gate limitado só ajuda se pegar a chegada do blit dentro da janela
+de ~0,1–0,2 ms antes de c2, sem atrasar o regime suave).
+
+### 11.4 Limites e correção da rodada 3
+
+O trace textual completo (50–53 MB) não é neutro: 3 execuções quentes deram
+1 suave, 1 mista e 1 alternada; os traces `R3_T*` da rodada 3 eram todos
+suaves (KMS std 0,22–0,32 ms) e **não** devem ser citados como retrato do
+regime alternado. O trace `S4_P8_ON_3` é alternado, porém moderado pela
+própria instrumentação; os números severos de alternância vêm do GE original
+e dos stamps de baixa perturbação. O modelo não fecha ainda a realimentação
+fina de contenção XeFG/clocks/VRR/KWin nem prevê transições espontâneas
+sem dados de fase; latência física input-to-photon continuou fora do escopo.
+As próximas seções registram os protótipos opt-in de agendamento no clone
+externo do vkd3d (Fases 3–5), sempre testados no estado quente de `.psol`.
+
+## 12. Rodada 4 — Fases 3–5: protótipos opt-in, máquina adaptativa e pacote externo
+
+### 12.1 Estratégias A–L no clone externo (`src-91320-proto*`)
+
+Todos os protótipos foram construídos em clones externos do `vkd3d-proton`
+`91320` + patches GE, com o **mesmo `vkd3d_build`** (`0x91320c71a02fcd80`) para
+carregar o `.psol` quente; cada opção é desligada por padrão, reversível e
+não toca o runtime público, o Proton/GE instalado nem perfis/jogos.
+
+| Estratégia | Implementação / env | Resultado (triagem `SEC=6`, Hybrid7 2×) |
+| --- | --- | --- |
+| A — baseline | sem env (profundidade 2, threshold 16) | 6/6 alternado no GE quente (145,05–145,96 Hz; std 1,07–1,14; P99 8,35–8,48); probe P10 BASE 145,35/std 1,155 |
+| B — profundidade 1 | `XEFG_VKD3D_STAGGER_DEPTH=1` | alternado pior: 143,37 Hz, std 1,414, P99 8,624 (mais esperas de CPU/GPU) |
+| C — profundidade 3 | `DEPTH=3` | parcial: 3 sessões 145,53–145,80 Hz, std 0,579–0,735, P99 8,51–8,59 (mixed/smooth; não elimina cauda) |
+| D — profundidade 4/5 | `DEPTH=4/5` | alternado severo: std 1,75/1,67, P99 13,1 ms (pior) |
+| E — agrupamento de chunks | `XEFG_VKD3D_MERGE_THRESHOLD=8 ou 32` | sem efeito: 145,49–145,51 Hz, std 1,072–1,137, P99 8,42–8,46 |
+| F — handoff cego limitado | `XEFG_VKD3D_BLIT_HANDOFF_US=100/150/200/300` | H100 parcial (std 0,589/P99 8,38); H150/200/300 suaves na triagem: H200 std 0,20–0,28/P99 7,21–7,91/7,32; H300 std 0,21–0,31/P99 7,33–7,36 |
+| G — handoff preditivo (EWMA) | `HANDOFF_US=200`, `ADAPTIVE=1` | candidato simples: 8 de 9 sessões com std 0,21–0,29 ms/P99 7,21–7,46 ms; 1 outlier (std 0,382/P99 8,428); KMS sempre suave |
+| H — máquina de estados com histerese | `ADAPTIVE=3` (`proto6`, entrada >=8 eventos próximos em 32, saída 256 blits sem eventos, limite 32) | **candidato principal**: quente 5/5 suave (std 0,243–0,306; P99 7,31–7,40); frio (`.psol` deletado): 1/1 suave sem engajar e **0 esperas**; varredura anterior B8/B64 (pulsos/cooldown) alternou/misturou — cooldown que desliga a correção reabre a alternância |
+| I — Gate 1 / Gate 2 (rodada 3) | `XEFG_VKD3D_BLIT_GATE=1/2` | Gate 1 negativo; Gate 2 suaviza KMS sob perturbação mas bloqueia a apresentação (+~0,9 ms `Present`→submit; WSI std 1,56 ms) — referência negativa |
+| J — sem stagger | `VKD3D_CONFIG=no_staggered_submit` (rodada 2) | negativo (KMS std ~1,35) |
+| K — atraso de `Present`/skip-last | `XEFG_VKD3D_SKIP_LAST_WAIT`, atrasos 50–800 µs | sem correção estável (perturbação de fase/controle) |
+| L — ordenação em GPU/outra fila | sem protótipo seguro | bloqueada: `queueCount=1` na família gráfica; espera de semáforo em submissão futura da mesma fila é insegura; blit cross-queue exigiria ownership/concorrência de swapchain fora do escopo pequeno |
+
+O ponto-chave da estratégia G/F é que o blit só é adiado na thread de
+apresentação, **com teto de 200 µs** (`HANDOFF_US`), quando o preditor EWMA
+(duração esperada por posição/tamanho de chunk registrada pelo worker de
+render) indica que o próximo chunk será submetido dentro desse teto. O log
+`S4_P15_LOG5` (sessão curta, 3 s) mostrou 168 esperas: 163 terminaram quando
+o chunk foi submetido (`seq_delta=1`, p50 31,9 µs) e apenas 5 bateram no teto
+de 200 µs; total 8,9 ms de espera na sessão. A versão anterior com preditor
+ingênuo (`last_dur`) fazia 619 esperas e 393 estouros (89,9 ms totais); a
+EWMA reduziu o custo em ~10×. O KMS ficou suave em ambos os testes
+(L5: 144,38 Hz, std 0,234, P99 7,283; LOGTEST: 145,73 Hz, std 0,178,
+P99 7,215). No modo cego H200, a espera é aplicada sempre que o render está
+ativo; por isso o modo preditivo é preferível para latência/CPU.
+
+### 12.2 Máquina de estados adaptativa (Fase 4)
+
+O modo `ADAPTIVE=3` monitora apenas eventos internos do vkd3d (sem KMS nem
+privilégio): a classificação `near` usa `waiting`, `wait_start_ns` e a
+duração EWMA esperada do alvo; o anel de 32 bits mantém a histerese. Entrada
+com >=8 eventos próximos em 32 blits; saída somente após 256 blits sem
+eventos próximos; limite de 32 engajamentos, após o qual a intervenção é
+desligada (fallback). Em regime quente alternado o modo engajou e permaneceu
+ativo (`S4_P16_M3W_1`: 1.780 linhas em `state=1`, 509 em `state=0` inicial,
+475 esperas, 41,2 ms totais; KMS 145,57/std 0,243/P99 7,328). Nas 5 sessões
+quentes finais (`S4_P16_M3W_1`, `S4_P17_M3W_2/3`, `S4_P18_M3W_4/5`) o
+resultado foi 5/5 suave: KMS std 0,243–0,306 ms (média 0,265, sd 0,025),
+P99 7,309–7,400 ms (média 7,338), KMS Hz 145,50–145,86, WSI std
+0,109–0,143 ms, X11 std 0,308–0,367 ms, base 72,78–72,96 FPS; tensão,
+clock, temperatura, potência e CPU ficaram dentro do ruído do baseline. Em
+regime frio já suave (`.psol` deletado) o modo ficou o tempo todo em
+`state=0`, com apenas 15 eventos próximos dispersos em 1.844 linhas e
+**zero esperas** (`S4_P16_M3C_1`: 152,71 Hz, std 0,318/P99 7,060) — não
+corrige permanentemente um regime já bom. A versão anterior com limiar
+`near_count>=2` engajou brevemente no frio (`S4_P15_M3COLD_1`: 32 esperas,
+1,43 ms) e foi corrigida para o limiar 8/32. A tentativa de pulsos com
+cooldown (`ADAPTIVE=2`, B=8/B=64) mostrou que desligar a correção por um
+bloco de blits reabre a bacia alternada (std 1,114/0,834), confirmando que o
+estado suave não é absorvente sem a ordenação; a máquina deve permanecer
+engajada enquanto o sinal `near` persistir.
+
+### 12.3 Fase 5 — integração, pacote externo e rollback
+
+A solução escolhida é o patch isolado do vkd3d-proton com o handoff preditivo
+opt-in (não um fork público nem mudança em Proton/GE/XeFG/OptiScaler). O
+pacote de laboratório em `~/xefg-cross/round4/phase5/` contém:
+`vkd3d-handoff-opt.patch` (447 linhas de diff sobre `91320+patches`),
+`d3d12core-91320-handoff-opt.dll`, `README.md`, `rollback.sh` e
+`SHA256SUMS`. `rollback.sh` restaura o DLL GE original no runner
+`runner-vk-exp` e valida o SHA-256 `999b482a…`; nunca toca o Proton instalado.
+O candidato principal é `XEFG_VKD3D_BLIT_HANDOFF_US=200` com
+`XEFG_VKD3D_BLIT_HANDOFF_ADAPTIVE=3` (máquina com histerese; o modo `1` é a
+alternativa mais simples, sem histerese). O build reprodutível usa o Meson
+do laboratório com `--buildtype=plain -Db_ndebug=true
+-Denable_extended_emulation=true`, GCC 16 UCRT/posix e o mesmo `.psol`
+quente; o patch mantém todas as opções desligadas por padrão (sem env, nada
+muda).
+**Limitações desta rodada:** o patch não foi testado em Windows nativo,
+Wayland nativo, Gamescope, 3×, outras cenas/resoluções nem sessões
+prolongadas; a taxa base quente permanece ~72,8 FPS (~145,6 FPS
+apresentados), não recuperando os ~75,6–76,4 FPS/151 Hz do regime frio — o
+handoff resolve a ordenação blit/chunks e a alternância de KMS, mas não
+reduz a contenção gráfica/compute que alonga os chunks no estado quente. O
+profiling RADV/ACO dos sete programas Hybrid7 (Fase 9), a automação de
+gameplay dinâmico com análise visual (Fase 7) e a validação de latência
+física input-to-photon (Fase 8) seguem pendentes e estão registradas no
+HANDOFF.
+
+## 13. Rodada 4 — Fase 6 (triagem ABBA) e Fase 8 (latência de software)
+
+A triagem curta `SEC=6`, Hybrid7 2×, XWayland, com `.psol` quente, comparou
+o baseline sem env (`proto6`, n=5: `S4_P10_BASE_1`, `S4_P16_BASE_1/2/3`,
+`S4_P17_BASE_4`) com o candidato adaptativo `ADAPTIVE=3`, `HANDOFF_US=200`
+(n=5: `S4_P16_M3W_1`, `S4_P17_M3W_2/3`, `S4_P18_M3W_4/5`), em ordem
+intercalada; métricas por sessão em `~/xefg-cross/round4/phase6_summary.tsv`
+e `phase6_mode3.tsv`:
+
+| Métrica (média ± sd; min–max) | Baseline quente (n=5) | Candidato H=200/ADAPTIVE=3 (n=5) |
+| --- | --- | --- |
+| Base FPS (`timing_window`) | 72,76 ± 0,12 (72,66–73,00) | 72,85 ± 0,08 (72,78–72,96) |
+| KMS Hz | 145,46 ± 0,26 (145,25–145,98) | 145,66 ± 0,14 (145,50–145,86) |
+| KMS std ms | 1,059 ± 0,198 (0,663–1,176) | **0,265 ± 0,025 (0,243–0,306)** |
+| KMS P99 ms | 8,462 ± 0,098 (8,284–8,579) | **7,338 ± 0,036 (7,309–7,400)** |
+| KMS lag1 | −0,893 ± 0,062 | −0,769 ± 0,029 |
+| KMS alt ms | ~5,56/8,14 (4/5 sessões) | ~6,9/7,0 (5/5 suaves) |
+| WSI std ms | 0,120 ± 0,012 | 0,124 ± 0,014 |
+| X11 std ms | 2,069 ± 0,430 | **0,351 ± 0,025** |
+| GPU busy / sclk / temp / power | 99% / ~2606 MHz / 55,7 °C / 302,5 W | 99% / ~2605 MHz / 56,0 °C / 302,7 W |
+| CPU busy % | 20,73 ± 0,24 | 20,80 ± 0,21 |
+
+O baseline de 5 sessões teve 4 alternadas e 1 mista/suave parcial (std
+0,663/P99 8,284); o candidato teve 5/5 suaves e manteve WSI, CPU, clocks,
+temperatura e potência estatisticamente iguais ao baseline, com ganho
+grande em X11 std (2,07→0,35 ms) e KMS std (1,06→0,265 ms). A taxa base não
+muda (~72,8 vs 72,8 FPS) e a referência fria de `.psol` fica em 75,65–76,38
+FPS (KMS std 0,217–0,318/P99 6,96–7,06), mostrando que o handoff corrige a
+ordenação/alternância mas não a contenção de GPU que diferencia o regime
+frio. A latência de software foi avaliada pelo log de esperas do preditor
+(`S4_P15_LOGTEST`/`LOG5`): 168 esperas em sessão de 3 s, 163 através de
+submissão de chunk (p50 31,9 µs), 5 no teto de 200 µs, 8,9 ms totais; o
+teto por construção limita o bloqueio da thread de apresentação a 200 µs.
+Não houve medida física input-to-photon; `Present`→`blit` foi proxy de
+software, e o `ADAPTIVE=3` mantém uma máquina de estados com fallback por
+limite de 32 engajamentos. Ficam pendentes para rodadas futuras: ABBA de
+sessões longas (≥20 s), cenas dinâmicas/visuais (Fase 7), 3×/Wayland/
+Gamescope/VRR (Fase 10), profiling RADV/ACO por shader (Fase 9) e a
+validação física de latência.

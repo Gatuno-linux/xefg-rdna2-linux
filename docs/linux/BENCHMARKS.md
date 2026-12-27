@@ -457,3 +457,104 @@ com o compute XeFG), não de shaders ou do Hybrid7 em si; nenhum gate foi
 incorporado ao runtime/produção. Detalhes em [FRAME_PACING.md](FRAME_PACING.md)
 seção 9; artefatos e patch experimental ficam no laboratório externo, fora do
 Git.
+
+## Rodada 4 — Fase 1: build ID, `.psol` e seleção do regime (corrige rodada 3)
+
+A rodada 4 isolou a causa da diferença GE × builds locais vista na rodada 3:
+não é compilador/CRT/layout, mas o **valor de `vkd3d_build`** e a validação
+do pipeline library do jogo (`ffxvi_b96bc3fb.psol`) em `cache.c`. Os builds
+locais de árvore sem `.git` usaram o fallback `0x12345678`/`"301000"` e
+rejeitaram o `.psol` do prefixo (que contém o build GE
+`0x91320c71a02fcd80`); o binário GE e os rebuilds com o build ID correto
+carregam o `.psol` quente.
+
+- `.psol` válido: 28.883 PSOs novos por sessão, `vkd3d-proton.cache.write`
+  com 8.729.656 bytes; `.psol` rejeitado: 75.790 PSOs (todos os 28.883 hashes
+  do GE + 46.907 extras), cache com 22.102.448 bytes. A carga/escrita de PSO
+  termina 3,4–3,8 s antes da janela de captura.
+- **Quente (`psol` GE `9171f42c…`):** GE original 6/6 alternado
+  (145,05–145,96 Hz, KMS std 1,068–1,140 ms, P99 8,352–8,484 ms); rebuild
+  GCC 14-win32 Debian 3/3 alternado (145,43–145,67 Hz, std 1,071–1,189 ms);
+  rebuild GCC 16 UCRT/posix 2/2 alternado (145,32–145,77 Hz, std
+  1,155–1,183 ms); upstream `91320` GCC 14 2/2 alternado (145,62–145,65 Hz,
+  std 1,030–1,125 ms); GE com cache XeFG apagado 2/2 alternado
+  (145,54–146,02 Hz, std 1,076–1,131 ms). Todos os casos quentes mantêm
+  `cache.write` 8.729.656 bytes.
+- **Frio (`psol` deletado ou build ID fallback):** GE original com `.psol`
+  deletado 3/3 suave (151,24–152,61 Hz, std 0,217–0,321 ms, P99
+  6,961–7,086 ms, `.psol` reescrito `cdb45cc4…`, cache 22.102.448 bytes);
+  rebuilds GCC 14, GCC 16, upstream e llvm-mingw sem match ficaram suaves
+  (152,17–153,17 Hz, std 0,266–0,334 ms, cache 22.102.448 bytes).
+- **Persistência:** a suavidade do primeiro run não é correção: com o `.psol`
+  reescrito pelo GE frio (`cdb45cc4…`) a execução seguinte com GE original
+  alternou (145,70 Hz, std 1,041 ms); o rebuild GCC 14 usando o `.psol` que
+  ele mesmo regravou (`079c06b5…`) também alternou (145,85 Hz, std 1,041 ms).
+  Trocar o build ID/limpar o `.psol` só desloca o regime para um único run.
+- **Instrumentação:** DLL de trace com build ID correto, trace desligado →
+  2/2 alternado (145,63–145,95 Hz, std 1,008–1,083 ms); `VKD3D_DEBUG=info`
+  → 1/1 alternado (145,67 Hz, std 1,062 ms); trace textual completo
+  (`XEFG_VK_TRACE`) → 1 suave (152,06 Hz, std 0,289), 1 mista (145,40 Hz,
+  std 0,763) e 1 alternada (145,09 Hz, std 0,917); layer `XEFG_STAMP=1`
+  preservou 2/2 alternado (145,49/145,30 Hz, std 1,069/1,115 ms). Os traces
+  `R3_T*` da rodada 3 eram todos suaves (std 0,22–0,32) e não representam o
+  regime alternado; os traces controlados novos ficam em
+  `S4_P8_STAMP_*`/`S4_P9_STAMP*` e `S4_P8_ON_3`/`S4_P7_ON_1`.
+- **Limite:** os números de FPS/KMS acima são da janela curta de 6 s de
+  triagem (`SEC=6`); a Fase 6 deverá repetir ABBA com n≥5 e métricas
+  completas. Detalhes e tabela completa em [FRAME_PACING.md](FRAME_PACING.md)
+  §10; resumo por sessão em `~/xefg-cross/round4/phase1_summary.tsv`, fora do
+  Git.
+
+## Rodada 4 — Fases 2–5: linha temporal, protótipos e handoff preditivo
+
+- **Contabilidade/linha temporal:** parser por fila+TID fechou a soma dos
+  chunks em 100% (zero divergências); o `ExecuteCommandLists` de 11 command
+  buffers é `5/1/1/1/1/2` (6 chunks) ou `5/1/1/2/2` (5 chunks), não
+  `5/1/1/1/2=10`. Por quadro real: 40 command buffers no render + 4 na
+  apresentação (2 por apresentação ×2) = 44 na família 0; 27 na família 1
+  (25 cópia + 2 compute XeFG) = 71 (~70,95). Duração GPU aprox. dos chunks
+  (suave→alternado): `cmd5`/c0 2,90→3,06 ms; c1 0,85→0,84; c2 2,20→2,53;
+  c3 0,52→0,47; c4 1,15→1,35; c5 4,95→4,93. O segundo blit do quadro entra
+  no `cmds=11`: no suave sempre após c2 (450/456; prev 0,25 ms/next 0,61 ms);
+  no alternado 180/435 chegam ~0,08 ms antes de c2, criando ordem
+  `c0,c1,blit,c2...`. Stamps de baixa perturbação: intervalos GPU do blit
+  9,34/4,51 ms (std 0,194) no alternado vs 6,36/6,71 ms (std 0,023) no
+  suave; submits CPU regulares (std 0,10–0,22 ms). Replay offline/HTML e
+  modelo de fase em `~/xefg-cross/round4/tools/{trace_replay,pacing_model}.py`
+  e `replay_alt/`/`replay_smooth/`; o limiar de fase do modelo fica em
+  ~3,0–3,2 ms (antes de c2 → divisão 9,4/4,1; depois → 6,3–6,7).
+- **Protótipos A–L (`SEC=6`, Hybrid7 2×, `.psol` quente):** baseline 6/6
+  alternado (std 1,07–1,16; P99 8,35–8,50); profundidade 1 alternado pior
+  (143,37 Hz/std 1,414); profundidade 3 parcial (std 0,579–0,735/P99 8,51–
+  8,59); profundidade 4/5 severa (std 1,67–1,75/P99 13,1); threshold 8/32
+  sem efeito (std 1,07–1,14); Gate 1 negativo, Gate 2 bloqueia apresentação
+  (+~0,9 ms/WSI std 1,56); sem stagger/handoff cego/atrasos já negativos ou
+  insuficientes. Handoff limitado cego: US=200 deu std 0,20–0,28/P99 7,21–
+  7,91; handoff **preditivo por EWMA** (US=200, `ADAPTIVE=1`) deu 8/9
+  sessões com std 0,21–0,29 ms e P99 7,21–7,46 ms (1 outlier std 0,382/P99
+  8,428; KMS sempre suave). O log de esperas (sessão 3 s) mostrou 168
+  esperas, 163 resolvidas na submissão do chunk (p50 31,9 µs) e 5 no teto
+  de 200 µs; total 8,9 ms vs 89,9 ms/619 esperas/393 estouros do preditor
+  ingênuo.
+- **Máquina adaptativa (candidato principal):** modo 3 com histerese 8/32,
+  saída 256 blits sem eventos e limite 32 engajamentos: **5/5 sessões
+  quentes suaves** — KMS std 0,265±0,025 ms (0,243–0,306), P99 7,338±0,036 ms
+  (7,309–7,400), base 72,85±0,08 FPS, WSI std 0,124±0,014 ms, X11 std
+  0,351±0,025 ms; baseline quente n=5: 4/5 alternado + 1 parcial (std
+  1,059±0,198/P99 8,462±0,098, X11 2,069±0,430, WSI 0,120). Frio M3C_1
+  (`.psol` deletado): std 0,318/P99 7,060 com zero esperas/falso
+  engajamento; pulsos/cooldown (B8/B64) reabrem a alternância (std
+  1,114/0,834). Sensores: GPU 99%, sclk ~2,6 GHz, 56 °C, ~302 W, CPU
+  ~20,8% — sem regressão vs baseline. Detalhes em
+  [FRAME_PACING.md](FRAME_PACING.md) §11–§13 e nos TSVs
+  `phase6_summary.tsv`/`phase6_mode3.tsv` (fora do Git).
+- **Pacote e limites:** patch opt-in de 447 linhas, DLL, README,
+  `SHA256SUMS` e `rollback.sh` em `~/xefg-cross/round4/phase5/` (fora do
+  Git; dry-run aplica limpo em `91320+patches`); rollback restaura o DLL GE
+  `999b482a…` no runner de laboratório, sem tocar o Proton instalado.
+  Limitações: taxa base quente permanece ~72,8 FPS (~145,7 Hz apresentados;
+  o regime frio de `.psol` dá ~76,0 FPS/152 Hz), P99 de KMS ~7,34 ms,
+  WSI std ~0,12 ms; teste foi triagem curta de 6 s, não ABBA longo; não
+  testado em 3×, Wayland nativo, Gamescope, Windows, outras cenas/resoluções
+  ou sessões longas; Fases 7 (gameplay dinâmico/visual), 9 (profiling
+  RADV/ACO) e latência física input-to-photon continuam pendentes.

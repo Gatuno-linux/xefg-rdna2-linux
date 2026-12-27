@@ -124,6 +124,52 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
    `~/xefg-cross/round3/`. Detalhes em [FRAME_PACING.md](FRAME_PACING.md) §9 e
    [BENCHMARKS.md](BENCHMARKS.md).
 
+10. **Rodada 4 — Fase 1 (em andamento):** resolvida a diferença GE × rebuilds:
+    o valor `vkd3d_build` nos blobs de PSO e a validação do `.psol` do jogo
+    (`ffxvi_b96bc3fb.psol`) determinam se o prefixo carrega o pipeline library
+    quente; builds sem `.git` caíam no fallback `0x12345678` e por isso
+    ficavam suaves apenas no primeiro run (`.psol` rejeitado/regravado). Com
+    `.psol` quente, GE, GCC 14 msvcrt/win32, GCC 16 UCRT/posix e upstream
+    `91320` coincidem em 145–146 Hz/KMS std ~1,0–1,19 ms/alternado;
+    apagando o `.psol`, o próprio GE fica suave em 151–153 Hz, mas a execução
+    seguinte volta ao alternado. Cache XeFG isolado não muda o regime.
+    Trace textual completo perturba o regime (1 suave/1 mista/1 alternada em
+    3 runs); `VKD3D_DEBUG=info` e layer stamp preservam o alternado. Próximo
+    passo: Fase 2 (replay/modelo temporal dos traces controlados) e, depois,
+    protótipos de agendamento testados no estado **quente**, sem depender de
+    trocar build ID ou limpar cache. Detalhes em [FRAME_PACING.md](FRAME_PACING.md)
+    §10 e [BENCHMARKS.md](BENCHMARKS.md).
+
+11. **Rodada 4 — Fases 2–5 (em andamento):** contabilidade fechada (11 =
+    `5/1/1/1/1/2` ou `5/1/1/2/2`; zero divergências por fila/TID; 44 CBs
+    família 0 = 40 render + 4 apresentação; 27 família 1 = 25 cópia + 2
+    compute XeFG; total 71). O segundo blit do quadro entra no `cmds=11`:
+    suave sempre após c2 (450/456), alternado 180/435 ~0,08 ms antes de c2;
+    stamps mostram intervalos GPU do blit 9,34/4,51 ms (std 0,194) no
+    alternado vs 6,36/6,71 ms (std 0,023) no suave, com submits CPU
+    regulares. Replay/HTML e modelo de fase ficam em
+    `~/xefg-cross/round4/tools/`; modelo indica limiar ~3,0–3,2 ms. Entre
+    os protótipos A–L, profundidade 1/4/5, threshold 8/32, sem stagger,
+    Gate 1 e atrasos foram negativos; profundidade 3 ficou parcial
+    (std 0,58–0,74/P99 8,5–8,6); Gate 2 bloqueia a apresentação. O handoff
+    limitado a 200 µs na thread de apresentação com preditor EWMA
+    (por posição/tamanho de chunk) foi positivo: `ADAPTIVE=1` 8/9 sessões
+    std 0,21–0,29/P99 7,21–7,46 (1 outlier 8,43); `ADAPTIVE=3` com histerese
+    8/32, saída 256 blits, limite 32 engajamentos e fallback foi 5/5
+    suave no quente (KMS std 0,265±0,025, P99 7,338±0,036, WSI std 0,124,
+    X11 std 0,351, base 72,85 FPS) e não engajou no frio (0 esperas,
+    sem falso engajamento). Log de esperas: 168 esperas em 3 s, 163 resolvidas
+    na submissão do chunk (p50 31,9 µs), 5 no teto, 8,9 ms totais. Patch
+    opt-in de 447 linhas, DLL, README, `SHA256SUMS` e rollback em
+    `~/xefg-cross/round4/phase5/`, fora do Git; dry-run aplica limpo e não
+    toca o Proton instalado. Limitações: taxa base quente ~72,8 FPS (~145,7
+    Hz) abaixo do regime frio (~76,0 FPS/152 Hz) e da meta ~75/150; P99
+    ~7,34 ms; não testado em 3×, Wayland nativo, Gamescope, Windows, outras
+    cenas/resoluções, sessões longas, gameplay dinâmico/visual (Fase 7),
+    profiling RADV/ACO (Fase 9) ou latência física input-to-photon (Fase 8);
+    ABBA longo (≥20 s) e Fase 10 seguem pendentes. Detalhes em
+    `docs/linux/FRAME_PACING.md` §10–§13 e `BENCHMARKS.md`.
+
 ## Próximos passos técnicos
 
 1. Refinar o agendamento para tornar absorvente o regime suave do vkd3d

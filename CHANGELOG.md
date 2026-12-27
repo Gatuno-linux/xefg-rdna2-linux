@@ -1,5 +1,78 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — rodada 4 (em andamento): Fases 2–5, handoff preditivo
+
+- **Fase 2:** contabilidade fechada por fila/TID (11 command buffers =
+  `5/1/1/1/1/2` ou `5/1/1/2/2`, soma sempre igual, zero divergências; 44
+  command buffers família 0/quadro real = 40 render + 4 apresentação; 27
+  família 1 = 25 cópia + 2 compute XeFG; 71 total). O blit interno do
+  `cmds=11` cai após c2 no suave (450/456; prev 0,25 ms/next 0,61 ms) e em
+  180/435 quadros ~0,08 ms antes de c2 no alternado, criando a ordem
+  `c0,c1,blit,c2...` que separa os intervalos GPU do blit em 9,34/4,51 ms
+  (stamp std 0,194) vs 6,36/6,71 ms (std 0,023) no suave; submits CPU
+  regulares (std 0,10–0,22 ms). Duração aprox. dos chunks (suave→alternado):
+  c0 2,90→3,06; c1 0,85→0,84; c2 2,20→2,53; c3 0,52→0,47; c4 1,15→1,35;
+  c5 4,95→4,93 ms. Criados replay HTML/SVG+CSV+JSON e modelo de fase
+  calibrado em `~/xefg-cross/round4/tools/{trace_replay,pacing_model}.py`
+  (saídas `replay_alt/`, `replay_smooth/`), mostrando o limiar de fase em
+  ~3,0–3,2 ms. Corrigida a atribuição da rodada 3: os traces `R3_T*` eram
+  suaves (std 0,22–0,32) e não retratam o alternado.
+- **Fases 3–4:** protótipos A–L no clone externo do vkd3d com build ID match
+  e `.psol` quente: baseline alternado 6/6; profundidade 1/4/5, threshold
+  8/32, sem stagger, Gate 1 e atrasos negativos; profundidade 3 parcial
+  (std 0,58–0,74/P99 8,5–8,6); Gate 2 bloqueia apresentação (+~0,9 ms/WSI
+  std 1,56). O handoff limitado (`XEFG_VKD3D_BLIT_HANDOFF_US=200`) na thread
+  de apresentação com preditor EWMA por posição/tamanho de chunk e máquina
+  de estados (`ADAPTIVE=3`: histerese 8/32, saída 256 blits, limite 32
+  engajamentos, fallback) deu 5/5 sessões quentes suaves: KMS std
+  0,265±0,025 ms (0,243–0,306), P99 7,338±0,036 ms (7,309–7,400), base
+  72,85±0,08 FPS, WSI std 0,124±0,014 ms (baseline 0,120), X11 std
+  0,351±0,025 ms (baseline 2,069); GPU 99%, ~2,6 GHz, 56 °C, ~303 W, CPU
+  ~20,8%, sem regressão. No regime frio já suave (`.psol` deletado) não
+  engajou e fez 0 esperas. Log de esperas: 168 esperas em 3 s, 163
+  resolvidas na submissão do chunk (p50 31,9 µs), 5 no teto de 200 µs,
+  8,9 ms totais (vs 89,9 ms/619 esperas do preditor ingênuo).
+- **Fase 5:** integração escolhida como patch isolado opt-in de vkd3d-proton
+  (447 linhas sobre `91320+patches`), com patch, DLL, README, `SHA256SUMS` e
+  `rollback.sh` em `~/xefg-cross/round4/phase5/`, fora do Git; dry-run aplica
+  limpo, todas as opções desligadas por padrão, rollback restaura o DLL GE
+  `999b482a…` no runner de laboratório sem tocar o Proton instalado. Não é
+  fork público nem alteração de Proton/GE/XeFG/OptiScaler.
+- **Limites/pendências:** a taxa base quente permanece ~72,8 FPS (~145,7 Hz
+  apresentados) vs ~76,0 FPS/152 Hz no regime frio e meta ~75/150; P99 KMS
+  ~7,34 ms (meta ≤~7,2); triagem `SEC=6` intercalada n=5 (não ABBA longo
+  ≥20 s); Fase 7 (gameplay dinâmico/visual), Fase 8 física, Fase 9
+  (profiling RADV/ACO) e Fase 10 (3×/Wayland/Gamescope/VRR/PSO) pendentes.
+  Documentação em `FRAME_PACING.md` §10–§13, `BENCHMARKS.md`, `ROADMAP.md`,
+  `CHANGELOG.md`, `HANDOFF.md`; nenhuma alteração de runtime público.
+
+## Unreleased · 2026-12-27 — rodada 4 (em andamento): Fase 1, `vkd3d_build` e `.psol`
+
+- Causa da diferença GE × builds locais isolada no laboratório externo: o
+  binário GE (`999b482a…`) tem `vkd3d_build=0x91320c71a02fcd80` e valida o
+  pipeline library do jogo (`ffxvi_b96bc3fb.psol`); rebuilds feitos de
+  árvores sem `.git` caíram no fallback `0x12345678`/`"301000"` e rejeitaram
+  o `.psol`, criando 75.790 PSOs por sessão em vez de 28.883 (cache.write
+  22.102.448 vs 8.729.656 bytes). A carga de PSO termina 3,4–3,8 s antes da
+  captura.
+- Evidência controlada: com `.psol` quente, GE (6/6), rebuild GCC 14-win32
+  (3/3), GCC 16 UCRT/posix (2/2) e upstream `91320` (2/2) alternam
+  (~145–146 Hz, KMS std ~1,0–1,19 ms); deletando o `.psol`, o GE original
+  fica suave (3/3, 151,24–152,61 Hz, std 0,217–0,321 ms). Apagar o cache PSO
+  do XeFG não altera o regime. A suavidade do primeiro run não persiste: o
+  `.psol` regravado faz a execução seguinte voltar ao alternado, tanto no GE
+  quanto no rebuild. Compilador/CRT/layout não são causais.
+- Instrumentação: `VKD3D_DEBUG=info` e layer `XEFG_STAMP=1` preservam o
+  alternado (2/2 e 1/1); trace textual completo (`XEFG_VK_TRACE`) perturbou
+  em 3 execuções (1 suave, 1 mista, 1 alternada). Os traces `R3_T*` da rodada
+  3 eram suaves (std 0,22–0,32) e não representam o alternado; novos traces
+  controlados foram gravados em `S4_P8_STAMP_*`/`S4_P9_STAMP*` e
+  `S4_P8_ON_3`/`S4_P7_ON_1`.
+- Documentação: `docs/linux/FRAME_PACING.md` §10, `BENCHMARKS.md`,
+  `ROADMAP.md`, `HANDOFF.md` e este changelog. Nenhuma alteração de runtime
+  público, perfil, jogo, prefixo original, driver ou Proton instalado; artefatos
+  e DLLs de controle em `~/xefg-cross/round4/`, fora do Git.
+
 ## Unreleased · 2026-12-27 — rodada 3: topologia D3D12/vkd3d, bistabilidade e protótipo de gate
 
 - Investigação externa (laboratório, sem alterar o runtime público) com trace
