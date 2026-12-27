@@ -35,9 +35,10 @@ perfil explícito e não pode ser usado com configuração A/B.
 | `XEFG_RDNA2_PROFILE` | `stock`, `hybrid7`, `hybrid7-experimental` | automático/INI |
 | `XEFG_RDNA2_DOT4` | `0` desliga DOT4; `1` permite | automático |
 | `XEFG_HOST_VSYNC` | `1`/`0` informa VSync ao host D3D12 | desconhecido |
-| `XEFG_HOST_SPIN_US` | `100`/`250` reduz janela de spin do host sob Wine | 400 µs |
-| `XEFG_RDNA2_SELECTIVE_PSO` | cria só os PSOs das sete camadas | desligado |
-| `XEFG_VK_GENERATED_BIAS_US` | atraso experimental (0–4000 µs) apenas em presents gerados no `PresentPacer` Vulkan | 0 (desligado) |
+| `XEFG_HOST_SPIN_US` | `100`/`250` reduz janela de spin do host sob Wine; `auto` ativa margem adaptativa do timer de espera sob Wine (experimental) | 400 µs |
+| `XEFG_RDNA2_SELECTIVE_PSO` | cria só os PSOs das sete camadas (experimental; exige perfil explícito e sem A/B; no FFXVI 28→12 PSOs) | desligado |
+| `XEFG_RDNA2_FENCE_CACHE` | `1` ativa cache experimental de progresso da fence privada da fila (exige `hybrid7` e Wine/Proton; sem ganho mensurável no FFXVI) | desligado |
+| `XEFG_VK_GENERATED_BIAS_US` | atraso experimental (0–4000 µs) apenas em presents gerados no `PresentPacer` Vulkan; inerte no caminho D3D12/vkd3d do FFXVI | 0 (desligado) |
 | `XEFG_VK_PACING` | `off`, `auto`, `force` para o pacer Vulkan | `auto` |
 | `XEFG_VK_SWAPCHAIN_BUFFERS` | alvo de imagens da swapchain MFG | 8 |
 | `XEFG_FRAME_TIMING` | grava TSV de tempos por quadro (diagnóstico) | desligado |
@@ -53,6 +54,16 @@ O log do provedor fica em `custom/XeMFG XMX/dlssg/` dentro da raiz do
 OptiScaler. Campos úteis: `programs_build` (`state":"match","id":...`),
 `wmma_adapter_probe`, `wmma_rdna2_profile`, `wmma_rdna2_dispatch`,
 `eval_summary` e `Session end (clean exit)`. `estimated_output_fps` é uma
-estimativa de produção; não mede o que o monitor exibiu. Consulte
-[LAUNCHER.md](../rdna2/LAUNCHER.md) para o launcher A/B e
+estimativa de produção; não mede o que o monitor exibiu.
+
+Em 3×, a primeira passagem intermediária executa a máscara oficial completa
+`0x0001C238` e a segunda executa a continuação `0x00000238`; o log confirma o
+par com `hybrid7_pair_observed:true`. Por isso `official_hybrid7_executed`
+aparece `true` na primeira entrada de despacho e `false` na segunda, e o
+rótulo de rota do `timing.tsv` pode sair como `rdna2_hybrid` (última
+passagem) mesmo com `profile":"hybrid7"`. Para validar o 3×, use
+`hybrid7_pair_observed`, `executed_hybrid_w32_mask` e as duas entradas de
+`wmma_rdna2_dispatch`, não apenas o rótulo de rota.
+
+Consulte [LAUNCHER.md](../rdna2/LAUNCHER.md) para o launcher A/B e
 [FRAME_PACING.md](FRAME_PACING.md) para os limites de medição.

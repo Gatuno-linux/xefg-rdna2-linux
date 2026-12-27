@@ -2,13 +2,183 @@
 
 ## Escopo
 
-Os números abaixo vêm de medições históricas em FFXVI (Três Juncos), RX
+Os números deste documento vêm de medições em FFXVI (Três Juncos), RX
 6950 XT, RADV, CachyOS, KWin Wayland com XWayland privado, 2560×1440 a 180 Hz,
-GE-Proton11-19 e Hybrid7 `0x1C238`. Foram coletados em cópias isoladas; não
-são resultados de um build PE novo desta árvore. Nenhum valor deve ser lido
-como promessa universal para outras cenas, resoluções ou GPUs.
+GE-Proton11-19 e Hybrid7 `0x1C238`, em cópias isoladas. A primeira seção
+descreve o build real `fe4f1b4cc999` desta árvore; as seções seguintes
+preservam o histórico de builds anteriores e não devem ser misturadas com o
+build novo. Nenhum valor é promessa universal para outras cenas, resoluções
+ou GPUs.
 
-## Fase 1 — 14 janelas centrais de 20 s
+## Build `fe4f1b4cc999` — medição real no FFXVI (27/12/2026)
+
+### Ambiente e método
+
+- Build PE x64 `fe4f1b4cc999` (commit `fe4f1b4`), DLL
+  `1f146441aa2fe548c7ea3e59c275d0de0b4e3d9deedb2d542665e0d4e5d447ef` e ASI
+  `7a5c986d14324af568c6e12a36014d9a6c2d243568f5e7e99e27fe966702b302`;
+  25/25 exports da DLL e 2/2 do ASI conferidos por `tools/CheckExports.py`.
+- CachyOS, kernel `7.4.0-6-cachyos`, Mesa/vulkan-radeon `26.3.3`, RX 6950 XT
+  (`1002:73A5`, RADV NAVI21), GE-Proton11-19, monitor 2560×1440 180 Hz com
+  Adaptive Sync, OptiScaler/Streamline do prefixo de teste. O jogo de
+  referência foi FFXVI em Três Juncos, em cópias reflink isoladas de jogo e
+  prefixo; os originais não foram modificados.
+- XWayland privado em tela cheia (VRR ligado) e uma variante em janela sem
+  `-fullscreen` (VRR desligado). Cada sessão tem ~23 s de coleta; a análise
+  usa a janela central de 20 s. `timing_window.tsv` é recortado pela mesma
+  janela. Foram coletados KMS via CRTC, XPresent, `vkQueuePresentKHR` (WSI),
+  tempos por quadro do provedor e sensores (`amdgpu`/CPU).
+- **32 sessões válidas** na matriz final: todas com
+  `programs_build "state":"match","id":"fe4f1b4cc999"`, saída limpa
+  (`Session end (clean exit)`), `error_lines=0`, `eval_fail=0`, zero lacunas
+  de sequência KMS e VRR=`1` nas sessões em tela cheia. O único aviso do log
+  em todas as sessões é o esperado `XMX (native) ... automatically switched
+  to WMMA` (`warn_lines=1`). Nenhum fallback de Hybrid7 foi observado.
+- Três tentativas preliminares foram descartadas porque o bloqueio de tela
+  do KDE entrou no meio da captura e corrompeu VRR/KMS; foram repetidas após
+  inibição temporária de idle/screensaver, sem alterar configurações
+  permanentes do KDE. A rota Wayland nativo do build novo não teve automação
+  de foco confiável nesta rodada; a comparação histórica de rotas permanece
+  nas seções seguintes.
+
+### 2× — Hybrid7 versus Stock (ABBA)
+
+Cada linha é a média de duas sessões alternadas (Hybrid7, Stock, Stock,
+Hybrid7) em XWayland com VRR ligado; `Out` é `base × 2` e KMS/WSI são a taxa
+apresentada.
+
+| Perfil | Base FPS | Out FPS | KMS Hz | KMS desvio ms | KMS P99 ms | KMS lag1 | WSI desvio ms | WSI P99 ms | X11 desvio ms | X11 lag1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hybrid7 `0x1C238` | 68,02 | 136,03 | 136,01 | 1,774 | 9,461 | −0,994 | 0,157 | 7,815 | 2,074 | −0,996 |
+| Stock (28 despachos) | 67,44 | 134,88 | 134,80 | 1,815 | 9,484 | −0,996 | 0,140 | 7,816 | 2,014 | −0,997 |
+
+Hybrid7 ficou ~0,85% acima de Stock na taxa base/saída nesta cena, com a
+mesma alternância KMS curto/longo (medianas ~5,56/9,4 ms, `lag1` ≈ −0,995) e
+sem regressão de estabilidade. A regularidade da entrada WSI (`lag1` −0,23)
+contrasta com KMS/X11, que carregam a alternância de conclusão de quadro. O
+padrão KMS é o mesmo já atribuído à diferença de conclusão real/gerado; não
+é causado pelo limiar de perfil.
+
+Recursos medianos nessas sessões: GPU 99%, CPU 14,7–18,9%, VRAM
+10,36–10,51 GB, potência ~302 W, temperatura 58–59 °C.
+
+### 2× — VRR desligado em janela
+
+Duas sessões Hybrid7 em janela XWayland sem `-fullscreen` (VRR=`0`):
+
+| Modo | Base FPS | Out FPS | KMS Hz | KMS desvio ms | KMS lag1 | WSI desvio ms | WSI P99 ms | X11 desvio ms | X11 lag1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Janela VRR desligado | 67,84 | 135,69 | 180,00 | 0,000 | −0,504 | 0,157 | 7,869 | 2,576 | −0,504 |
+
+Com VRR desligado o KMS trava em 5,556 ms, mas o WSI continua com o mesmo
+desvio (~0,157 ms) e a alternância aparece em X11 (`lag1` ≈ −0,50). Desligar
+VRR não elimina a irregularidade de conclusão, apenas a esconde no intervalo
+fixo do vblank. Isso é coerente com os controles históricos de janela.
+
+### 3× — varredura de `FramerateLimit` em 180 Hz
+
+`OverrideInterpolationCount=2`; `FramerateLimit` é o limite de saída do
+OptiScaler. As células com intervalo mostram min–max entre repetições.
+
+| Limite | n | Base FPS | Out FPS | KMS Hz | KMS desvio ms | KMS P99 ms | KMS P999 ms | KMS máx ms | KMS lag1 | WSI desvio ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| auto | 1 | 62,30 | 186,90 | 175,10 | 0,467 | 8,129 | 8,394 | 8,602 | +0,140 | 0,140 |
+| 174 | 1 | 58,00 | 174,00 | 174,00 | 0,334 | 6,807 | 7,570 | 7,955 | −0,308 | 0,266 |
+| 177 | 3 | 59,00 | 176,98 | 176,98 | 0,218 (0,217–0,219) | 6,526 (6,493–6,542) | 7,542 (7,472–7,623) | 8,012 (7,823–8,258) | −0,161 | 0,255 |
+| 178 | 2 | 59,33 | 177,99 | 177,98 | 0,177 (0,171–0,183) | 6,380 (6,376–6,383) | 7,360 (7,324–7,396) | 7,995 (7,831–8,160) | −0,094 | 0,262 |
+| 179 | 3 | 59,66 | 178,98 | 178,98 | 0,122 (0,116–0,133) | 6,150 (6,100–6,190) | 7,057 (6,859–7,237) | 7,304 (7,075–7,570) | −0,046 | 0,254 |
+| 180 | 3 | 59,99 | 179,98 | 179,44 | 0,175 (0,172–0,179) | 5,706 (5,624–5,782) | 8,873 (8,413–9,218) | 9,465 (9,411–9,524) | +0,208 | 0,255 |
+
+
+Observações:
+
+- Os valores de 174 e 177 reproduzem o histórico (desvio 0,334/0,335 ms em
+  174; 0,215–0,219 ms em 177), confirmando que a medição é comparável entre
+  builds e execuções.
+- Em **179**, o desvio KMS cai ~44% frente a 177 (0,122 vs 0,218 ms), o P99
+  cai ~5,8% e o máximo ~8,8%; o P99.9 (~7,06 ms) é o menor da varredura. O
+  KMS acompanha a saída (178,98 Hz) sem os episódios de ~9 ms vistos em 180.
+- Em **180**, o P99 é baixo (~5,71 ms), mas há eventos raros de 8,4–9,2 ms
+  no P99.9 (máximo ~9,5 ms) e o KMS médio cai para 179,44 Hz, abaixo da
+  saída de 179,98 Hz. Ou seja, encostar no teto de 180 Hz troca hits raros
+  por perda de uniformidade; **179** é o melhor candidato local desta cena.
+- `FramerateLimit=177` continua sendo o valor histórico documentado; a
+  varredura nova **não foi aplicada automaticamente** a nenhum perfil. A
+  recomendação permanente exige repetir 179 em outras cenas, cargas e taxas
+  de atualização e medir a latência/qualidade visual.
+
+Recursos medianos da faixa 3× (limites 174–180): GPU 92–96%, CPU
+13,3–13,8%, VRAM 10,4–10,6 GB, potência 290–298 W, temperatura 58–61 °C;
+a base em 174–180 ficou em 58,00, 59,00, 59,33, 59,66 e 59,99 FPS para
+174, 177, 178, 179 e 180, respectivamente.
+
+### 3× — controles Stock
+
+| Configuração | n | Base FPS | Out FPS | KMS Hz | KMS desvio ms | KMS P99 ms | KMS máx ms | KMS lag1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock auto | 1 | 61,71 | 185,13 | 175,93 | 0,402 | 7,143 | 8,590 | +0,286 |
+| Stock 179 | 1 | 59,66 | 178,98 | 178,98 | 0,116 | 6,179 | 7,120 | −0,047 |
+| Stock 180 | 1 | 59,99 | 179,98 | 179,57 | 0,128 | 5,714 | 9,199 | +0,204 |
+
+O controle Stock no mesmo limite reproduz a mesma tendência de pacing
+(179 estável, 180 com eventos raros e KMS abaixo da saída), confirmando que
+o efeito do limitador não é exclusivo do Hybrid7. No automático, Hybrid7
+ficou ~1% acima de Stock na taxa base (62,30 vs 61,71 FPS), com sete
+despachos Wave32 oficiais e o par de continuação `0x0001C238`/`0x00000238`
+registrado no 3× (`hybrid7_pair_observed=true`).
+
+### PSO seletivo — `XEFG_RDNA2_SELECTIVE_PSO=1`
+
+| Caso | PSO attempts | PSO create µs | Máscara anexada | Máscara executada | KMS desvio ms | Base/Out FPS |
+| --- | ---: | ---: | --- | --- | ---: | ---: |
+| Hybrid7 2× padrão (n=2) | 28 | 381–417k | `0x0001FFFF` | `0x0001C238` | 1,77 | 68,02 / 136,03 |
+| Hybrid7 2× seletivo | 12 | 142.990 | `0x0001C238` | `0x0001C238` | 1,782 | 68,05 / 136,10 |
+| Hybrid7 3× 177 padrão (n=3) | 28 | 299–363k | `0x0001FFFF` | par `0x0001C238`/`0x00000238` | 0,218 | 59,00 / 176,98 |
+| Hybrid7 3× 177 seletivo | 12 | 118.834 | `0x0001C238` | par `0x01C238`/`0x238` | 0,230 | 58,99 / 176,97 |
+| Hybrid7 3× 179 padrão (n=3) | 28 | 393–611k | `0x0001FFFF` | par `0x01C238`/`0x238` | 0,122 | 59,66 / 178,98 |
+| Hybrid7 3× 179 seletivo | 12 | 129.527 | `0x0001C238` | par `0x01C238`/`0x238` | 0,138 | 59,66 / 178,97 |
+
+O modo seletivo reduz a criação inicial de 28 para 12 tentativas de PSO e o
+tempo correspondente (~60–70% menor nas comparações), preservando os sete
+despachos oficiais e o par do 3×. Os despachos Stock fora das sete camadas
+ficam fora dos contadores do hook (`stock_dispatches=0`), como documentado.
+A cadência em regime não muda além do ruído; continua experimental e
+desligado por padrão.
+
+### Cache de fence privada — `XEFG_RDNA2_FENCE_CACHE=1`
+
+Em duas sessões 2× Hybrid7, o log de encerramento registrou
+`private_fence_cache hits=3 reads=3761` e `hits=3 reads=3769` (~0,08% de
+acertos). Base 68,05/68,20 FPS, KMS desvio 1,780/1,770 ms e P99 9,44/9,34 ms,
+indistinguíveis do controle. O cache é correto e opt-in, mas não traz ganho
+mensurável nesta cena; permanece desligado.
+
+### `XEFG_VK_GENERATED_BIAS_US` — resultado negativo no FFXVI
+
+Quatro sessões 2× Hybrid7 com `XEFG_VK_GENERATED_BIAS_US=0`, `1000`, `2000`
+e `3000` µs não registraram nenhuma linha de `Vulkan present pacer generated
+bias` nem de `host_pacing`. As métricas ficaram em: base 67,84–68,45 FPS,
+saída 135,69–136,90 FPS, KMS desvio 1,737–1,793 ms, P99 9,35–9,49 ms,
+`lag1` −0,994 a −0,997, sem regressão. Isso confirma que, no FFXVI, o
+caminho é D3D12/vkd3d DP4a/Hybrid7 e o `PresentPacer` do `VulkanHost` não
+recebe as apresentações da translation layer; a variável é **inerte** aqui.
+O resultado não valida a hipótese de bias em jogos Vulkan nativos; a opção
+continua desligada por padrão e exige teste em um título com host Vulkan.
+
+### Estabilidade e limites
+
+- Todas as 32 sessões válidas tiveram build matching, saída limpa, zero
+  erros de runtime, zero falhas de avaliação e zero lacunas KMS.
+- O encerramento solicitado via WM_DELETE_WINDOW faz o runner Proton retornar
+  código 1 em algumas sessões, mas o provedor registra saída limpa; isso já
+  era known limitation do laboratório X11 e não é falha do runtime.
+- KMS mede vblank; não mede fótons, latência de entrada, descarte individual
+  nem tempo de scanout. A conclusão GPU e os tempos internos são calibrados
+  ou amostrados, não relógio do monitor.
+- A cena/não há sincronização de câmera entre sessões; pequenas diferenças de
+  FPS base entre execuções (~0,5–1%) devem ser lidas como ruído de cena.
+
+## Fase 1 — 14 janelas centrais de 20 s (histórico, builds anteriores)
 
 Resumo: 40.759 apresentações, 18.035 grupos completos, VRR ativo nas amostras
 centrais, sem lacunas de sequência KMS e sem falhas de runtime nas sessões
@@ -29,7 +199,9 @@ válidas. A ordem das capturas foi A, B, C, D, R, Q, F, G, H, E, I, T, J e U.
 | R | 2× + limite VKD3D 128 | 127,99 | 2,022 | 10,113 | 1,992 | −0,995 |
 
 Em 3×, 177 FPS reduziu o desvio médio em ~35% e o P99 médio em ~4,5% nesta
-cena. `R` mostrou que reduzir a espera do pacer não elimina a alternância.
+cena contra 174. `R` mostrou que reduzir a espera do pacer não elimina a
+alternância. O build `fe4f1b4cc999` repetiu 174 e 177 com os mesmos desvios
+e estendeu a varredura para 178–180, onde 179 foi o melhor candidato local.
 
 ## Assimetria de conclusão GPU
 
@@ -45,7 +217,10 @@ Em 3× a 174 FPS, XWayland, Wayland nativo e Gamescope entregaram 58,00 FPS
 base, P99 KMS de 6,86–6,98 ms e desvio ~0,34 ms. Em 2× automático, as três
 rotas mostraram alternância curto/longo (ex.: XWayland 5,56/8,55 ms;
 Wayland nativo 5,56/9,18 ms; Gamescope 5,56/9,29 ms), com lag1 por volta de
-−0,99. Um limite de 116 FPS piorou a dispersão (P99 14,74–14,82 ms).
+−0,99. Um limite de 116 FPS piorou a dispersão (P99 14,74–14,82 ms). A
+medição nova em `fe4f1b4cc999` cobriu XWayland (VRR ligado e desligado); a
+rota Wayland nativo não teve automação confiável nesta rodada e permanece
+com evidência histórica.
 
 ## Outros marcos históricos
 
@@ -59,8 +234,11 @@ Wayland nativo 5,56/9,18 ms; Gamescope 5,56/9,29 ms), com lag1 por volta de
 
 ## O que falta medir
 
-- Build PE desta árvore com `XEFG_VK_GENERATED_BIAS_US` em ABBA (Stock,
-  Hybrid7, variante) e em outras cenas/cargas.
-- 3× a 177 FPS em exploração, combate, menus, cutscenes, resize e foco.
-- Consumo, temperatura, clocks, VRAM e latência de entrada (não medida até
-  aqui).
+- Validar `FramerateLimit=179` em outras cenas (exploração, combate, menus,
+  cutscenes), cargas e resoluções, além de resize/foco em cópia privada.
+- Confirmar qualidade visual e latência de apresentação de forma física;
+  KMS não mede pixels nem latência de entrada.
+- Testar `XEFG_VK_GENERATED_BIAS_US` em um título com host Vulkan nativo,
+  onde o `PresentPacer` receba presents; no FFXVI D3D12 ele é inerte.
+- Levar o Hybrid7 oficial a outras RX 6000 elegíveis fisicamente (o restante
+  continua coberto apenas por política/simulação).

@@ -15,19 +15,21 @@
 
 ## Rotas e evidências
 
-| Rota | Validação histórica | Observação |
+| Rota | Validação | Observação |
 | --- | --- | --- |
-| XWayland privado em tela cheia | 14 janelas/40.759 apresentações na fase 1 | VRR ativo, sem lacunas KMS; usado como referência principal |
-| Wayland nativo do Wine (`PROTON_ENABLE_WAYLAND=1`) | Comparativo com 3×/2× | Alternância 2× persistiu; não isolar como causa exclusiva |
-| Gamescope aninhado com XWayland interno | Comparativo | Sem sessão DRM direta; alternância também observada |
-| Janela XWayland | Controles com VRR desligado | KMS fixo em 5,56 ms; P99 de X Present 12–16,7 ms |
+| XWayland privado em tela cheia | Fase 1 (14 janelas/40.759 apresentações) e build `fe4f1b4cc999` (32 sessões válidas, 2×/3×/VRR) | VRR ativo, sem lacunas KMS; referência principal |
+| Wayland nativo do Wine (`PROTON_ENABLE_WAYLAND=1`) | Comparativo histórico (3×/2×) | Alternância 2× persistiu; no build novo o jogo iniciou e gerou WSI, mas a automação de foco/teclado não foi confiável e a série não foi repetida |
+| Gamescope aninhado com XWayland interno | Comparativo histórico | Sem sessão DRM direta; alternância também observada; não repetido no build novo |
+| Janela XWayland (VRR desligado) | Build `fe4f1b4cc999`: 2 sessões 2× | KMS fixo em 180 Hz (desvio 0), WSI manteve desvio ~0,157 ms e X11 alternou (`lag1` ≈ −0,50); não resolve a assimetria |
 
 - Em 2×, a entrada de Present fica regular e a conclusão GPU alterna; ver
   [FRAME_PACING.md](FRAME_PACING.md). Não atribua a alternância somente ao
   XWayland ou ao KWin.
-- Em 3×, o limite de saída de 177 FPS foi o melhor candidato na cena de
-  referência, mas não é aplicado automaticamente e precisa ser revalidado em
-  outras cenas e cargas.
+- Em 3×, o limite de saída de 177 FPS era o melhor candidato histórico; a
+  varredura do build `fe4f1b4cc999` em 180 Hz mostrou **179 FPS** com menor
+  desvio/P99.9 (0,122 ms e ~7,06 ms em três sessões) que 177 (0,218 ms e
+  ~7,54 ms), mas o valor não é aplicado automaticamente e precisa ser
+  revalidado em outras cenas, cargas e taxas de atualização.
 
 ## Limitações e cuidados
 

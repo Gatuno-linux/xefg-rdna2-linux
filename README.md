@@ -9,6 +9,8 @@ Adaptação do XeMFG XMX para geração de quadros em GPUs AMD RDNA 2 no Linux/P
 
 **Validação no Windows 11 nativo (17/12/2026):** o build público Windows x64 `v0.2.0-rdna2` (`fa83858f7f87`) foi testado e aprovado em jogo no Windows 11 Pro 26H2 com RX 6950 XT, Final Fantasy XVI 1.03 (D3D12, 2560×1440, FG 3×, modelo 16) e Hybrid7. As sessões Stock, Auto, Hybrid7 explícito e fallback com `XEFG_RDNA2_DOT4=0` passaram com `execute_success=true`, `warn=0`, `fail=0` e saída limpa; uma variante experimental local de reconstrução foi bit-exata e teve ganho interno nos tempos de despacho, mas empatou em FPS e não é distribuída — mantenha o build original. Detalhes e limitações em [docs/rdna2/WINDOWS.md](docs/rdna2/WINDOWS.md).
 
+**Validação Linux/Proton (27/12/2026):** o cross-build PE x64 `fe4f1b4cc999` desta árvore foi executado em Final Fantasy XVI na RX 6950 XT (CachyOS, RADV/Mesa 26.3.3, GE-Proton11-19, KWin Wayland, XWayland privado, 2560×1440/180 Hz) em 32 sessões isoladas válidas: `programs_build` matching, saída limpa, zero falhas e pares Hybrid7 3× confirmados. Em 2×, Hybrid7 ficou ~0,85% acima de Stock na taxa base (68,02 vs 67,44 FPS) com a mesma estabilidade; em 3×, a varredura 174–180 encontrou 179 FPS como melhor uniformidade local (desvio KMS 0,122 ms vs 0,218 ms em 177), sem aplicar o valor automaticamente. `XEFG_VK_GENERATED_BIAS_US` mostrou-se inerte no caminho D3D12/vkd3d do FFXVI. Detalhes e ressalvas em [docs/linux/BENCHMARKS.md](docs/linux/BENCHMARKS.md).
+
 ## O que há de novo na 0.2.0-rdna2
 
 - **Hybrid7 automático na RX 6950 XT** (`1002:73a5`), preservando Auto, INI, menu e fallback Stock.

@@ -76,12 +76,25 @@ classe; a diferença de ~2 ms entre real e gerado é a explicação quantitativa
 mais forte, não uma causa exclusiva de XWayland, KWin ou do pacer.
 
 Em 3×, o padrão é de três posições e não se reduz à mesma alternância de dois
-intervalos. O limite de saída de 177 FPS (≈59 FPS base) foi o melhor candidato
-histórico para 180 Hz: desvio KMS de 0,215/0,218 ms e P99 de
-6,463/6,523 ms, contra 0,335/0,334 ms e 6,757/6,844 ms a 174 FPS. O candidato
-fica em `[Framerate] FramerateLimit=177` com
+intervalos. No histórico, o limite de saída de 177 FPS (≈59 FPS base) foi o
+melhor candidato então medido para 180 Hz: desvio KMS de 0,215/0,218 ms e P99
+de 6,463/6,523 ms, contra 0,335/0,334 ms e 6,757/6,844 ms a 174 FPS. O
+candidato fica em `[Framerate] FramerateLimit=177` com
 `[DLSSG] OverrideInterpolationCount=2` somente em cópia de teste; não é
 aplicado automaticamente.
+
+A varredura real do build `fe4f1b4cc999` em 27/12/2026 repetiu 174
+(desvio 0,334 ms) e 177 (0,217–0,219 ms, três sessões) e estendeu para 178,
+179 e 180 FPS. **179 FPS** foi o melhor candidato local desta cena: desvio
+KMS 0,122 ms (0,116–0,133), P99 6,150 ms, P99.9 7,057 ms e máximo 7,304 ms
+em três sessões. Em 180 FPS o P99 cai para ~5,71 ms, mas surgem eventos raros
+de 8,4–9,2 ms no P99.9 e o KMS médio fica em 179,44 Hz contra saída de
+179,98 Hz; em 179 o KMS acompanha a saída (178,98 Hz) sem esses episódios.
+O controle Stock no mesmo limite mostrou a mesma tendência, indicando que o
+efeito vem do limitador/apresentação e não do perfil de shaders. O valor 179
+continua experimental: não é aplicado a perfis nem recomendado como política
+permanente sem validação em outras cenas, cargas e taxas de atualização.
+Detalhes e tabela completa em [BENCHMARKS.md](BENCHMARKS.md).
 
 ## 3. Alternativas já avaliadas
 
@@ -93,7 +106,9 @@ aplicado automaticamente.
 | `VKD3D_FRAME_RATE=128` | Reduziu a espera antes do LocalPresent para ~1,99 ms, mas P99 KMS ficou ~10,11 ms e lag1 ≈ −0,995 | Não promover |
 | Aquisição antecipada em vkd3d-proton 3.2 | Funcionou, mas a alternância persistiu | Manter apenas laboratório |
 | XWayland / Wayland nativo / Gamescope | Alternância presente nas três rotas | Não atribuir a uma rota isolada |
-| VRR desligado em janela | KMS fixo em 5,56 ms; X Present repetido, P99 12–16 ms | Não resolve |
+| VRR desligado em janela | KMS fixo em 5,56 ms; WSI mantém desvio ~0,16 ms e X11 alterna (`lag1` ≈ −0,50) | Não resolve |
+| Build `fe4f1b4cc999`, 2× Hybrid7 vs Stock | Hybrid7 +0,85% de taxa base; mesmos desvio KMS ~1,8 ms, P99 ~9,5 ms e `lag1` ≈ −0,995 | Manter perfis; Stock intacto |
+| `XEFG_RDNA2_FENCE_CACHE=1` | 3 acertos em ~3.765 leituras da fence privada; sem mudança de cadência | Manter desligado |
 
 O experimento de aquisição antecipada e seus detalhes estão no laboratório
 externo (`vkd3d-3.2-early.patch`), fora do runtime público.
@@ -117,9 +132,16 @@ inalterado).
 Motivo: se a conclusão real é ~2 ms mais longa que a gerada, atrasar apenas
 as geradas por ~2 ms alinha as conclusões a `G + Dg + bias = R + Dr` sem
 alterar a ordem lógica dos quadros. A hipótese foi testada em política com
-ASan/UBSan; **não houve build PE novo nem ensaio físico** nesta rodada. O
-valor seguro depende da cena, resolução e driver e não deve ser promovido sem
-ABBA no jogo.
+ASan/UBSan e, no build real `fe4f1b4cc999`, executada em jogo com
+`XEFG_VK_GENERATED_BIAS_US` em 0, 1000, 2000 e 3000 µs. No FFXVI o resultado
+foi **negativo/inerte**: não houve linha de `Vulkan present pacer generated
+bias` nem de `host_pacing`, e as métricas ficaram indistinguíveis do controle
+(base 67,84–68,45 FPS, desvio KMS 1,737–1,793 ms, P99 9,35–9,49 ms). O
+caminho do FFXVI é D3D12/vkd3d DP4a/Hybrid7; o `PresentPacer` do
+`VulkanHost` não recebe presents dessa translation layer. O valor seguro
+depende da cena, resolução e driver e não deve ser promovido sem um título
+com host Vulkan nativo que exercite o pacer; no FFXVI a opção permanece
+desligada.
 
 ## 5. Ferramentas de análise
 

@@ -20,7 +20,9 @@ quando a identidade ou qualquer requisito falha.
 
 - **RX 6950 XT:** Hybrid7 automático com WMMA quando os requisitos passam;
   validado em FFXVI no Linux/Proton e no Windows 11 nativo (build público
-  `fa83858f7f87`).
+  `fa83858f7f87`). No build Linux `fe4f1b4cc999`, o FFXVI em 2× entregou
+  68,02 FPS base contra 67,44 do Stock (+0,85%) e o 3× confirmou o par
+  `0x0001C238`/`0x00000238`; ver [BENCHMARKS.md](BENCHMARKS.md).
 - **Outras RX 6000 listadas** (`73af`, `73bf`, `73df`, `73e0`, `73ef`, `73ff`,
   `7424`, `743f`): Hybrid7 experimental automático no Linux/Wine/Proton, com
   fallback Stock e `fallback_reason`; no Windows nativo permanecem Stock.
@@ -35,6 +37,10 @@ quando a identidade ou qualquer requisito falha.
   Hybrid7 e Stock e evidência de qualidade visual.
 - `XEFG_RDNA2_SELECTIVE_PSO=1` é uma opção experimental de criação seletiva
   de PSOs fora das sete camadas; requer perfil explícito, não se aplica a A/B e
-  pode omitir contadores de despachos Stock.
+  pode omitir contadores de despachos Stock. A pré-filtragem usa tamanho de
+  bytecode e depois o digest do shader para não capturar camadas vizinhas. Em
+  FFXVI, `fe4f1b4cc999` reduziu a criação inicial de 28 para 12 PSOs e o
+  tempo correspondente (~60–70% menor) sem alterar a cadência em regime nem
+  os sete despachos oficiais; segue experimental e desligado.
 - `docs/rdna2/COMPATIBILITY.md` contém a matriz completa de compatibilidade e
   as condições de identidade.

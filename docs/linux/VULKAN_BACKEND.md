@@ -2,9 +2,13 @@
 
 ## Estado atual
 
-O backend existente em `src/vulkan/` já opera dentro do processo PE e usa o
-dispositivo Vulkan criado pelo vkd3d-proton. A auditoria desta rodada foi de
-código e testes Linux; não houve novo build PE nem medição física.
+O backend existente em `src/vulkan/` opera dentro do processo PE e usa o
+dispositivo Vulkan criado pelo vkd3d-proton. O build real `fe4f1b4cc999`
+desta árvore foi executado em FFXVI na RX 6950 XT; nesse jogo o caminho é
+D3D12/vkd3d DP4a/Hybrid7 e o log registra que o `VulkanHost` pula a
+instância/dispositivo DXVK/VKD3D da translation layer. Portanto os resultados
+de jogo abaixo validam o runtime PE e o caminho D3D12/WMMA, não o
+`PresentPacer` Vulkan nem um host Vulkan nativo.
 
 ### Reutilização do dispositivo e filas
 
@@ -30,19 +34,23 @@ código e testes Linux; não houve novo build PE nem medição física.
   dívida.
 - A opção `XEFG_VK_GENERATED_BIAS_US` adiciona, apenas quando escolhida, um
   deslocamento de 0–4000 µs nos slots gerados, com clamp em metade do passo.
-  Ver [FRAME_PACING.md](FRAME_PACING.md) para a hipótese e os testes de
-  política.
+  No FFXVI o caminho D3D12/vkd3d não chama esse pacer: o teste real com 0,
+  1000, 2000 e 3000 µs não gerou log do pacer nem mudou métricas (resultado
+  negativo/inerte). Ver [FRAME_PACING.md](FRAME_PACING.md) para a hipótese,
+  os testes de política e esse limite.
 - Extensões de apresentação (`VK_KHR_present_id/wait`, metering, anti-lag)
   são opcionais, verificadas por capacidade e não forçam configurações do
   compositor.
 
 ## O que ainda não foi comprovado
 
-- Não há benchmark PE novo desta árvore na RX 6950 XT.
+- O build real `fe4f1b4cc999` foi medido em FFXVI, mas pelo caminho
+  D3D12/vkd3d; não houve benchmark em jogo com host Vulkan nativo, onde o
+  `PresentPacer` e os hooks de fila/swapchain Vulkan seriam exercitados.
 - A tradução de cada chamada D3D12 ainda depende do vkd3d-proton instalado;
   não foi criado backend ELF separado porque não há evidência de ganho.
-- Não foram medidos custos de tradução adicionais com a opção experimental
-  ativada. A promoção exige ABBA em cópia isolada, verificação de imagem,
+- `XEFG_VK_GENERATED_BIAS_US` permanece desligado; a promoção exige um título
+  com host Vulkan que exercite o pacer, além de ABBA, verificação de imagem,
   sincronização e fallback Stock.
 
 ## Verificações Linux

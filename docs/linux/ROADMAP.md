@@ -19,52 +19,66 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
 | Fase | Escopo | Estado | Evidência / pendência |
 | --- | --- | --- | --- |
 | 0 | Reconciliação do histórico, roadmap e ferramentas de laboratório | **Validado em laboratório** | `tools/present/` integrado; replay do pacote da fase 1 aprovado; história de builds separada em [BENCHMARKS.md](BENCHMARKS.md). |
-| 1 | Pacing Linux, espera do Streamline e assimetria real/gerado | **Em investigação / experimental** | Espera identificada em `sl.dlss_g.dll` (`presentFrame`, `pacer.cpp`); hipótese de assimetria de conclusão GPU reproduz a cadência KMS. Controlador experimental `XEFG_VK_GENERATED_BIAS_US` implementado e testado só em política; sem build PE novo e sem teste em jogo. |
-| 2 | Backend Vulkan e interoperação | **Implementado; auditoria parcial** | `VulkanHost`, `Vkd3dInterop`, `D3D12VulkanWmma` e `VulkanRuntime` já reutilizam dispositivo/filas; mapa em [VULKAN_BACKEND.md](VULKAN_BACKEND.md). Sem novo benchmark PE neste ciclo. |
-| 3 | Especialização RDNA 2 | **Implementado; preservado** | Hybrid7 oficial `0x1C238` e Stock intactos. Sete camadas Wave32/DP4a; dez Stock. Sem alteração de máscara. |
-| 4 | Memória e sincronização | **Investigado; sem alteração de ordem** | Evidências de heap, imagens, semáforos e fences consolidadas em [MEMORY.md](MEMORY.md) e [SYNCHRONIZATION.md](SYNCHRONIZATION.md). Nenhuma reordenação de blit/barreira foi feita. |
-| 5 | Proton, Wine, RADV, KDE/Wayland | **Implementado; cobertura adicional necessária** | Detecção de Wine/Proton e identidade PCI; políticas e rotas documentadas em [PROTON.md](PROTON.md), [RADV.md](RADV.md) e [KWIN_WAYLAND.md](KWIN_WAYLAND.md). |
+| 1 | Pacing Linux, espera do Streamline e assimetria real/gerado | **Medido em jogo; experimental** | Build real `fe4f1b4cc999` em FFXVI: 2× Hybrid7/Stock reproduzem alternância KMS (~1,8 ms de desvio, `lag1` ≈ −0,995); 3× varredura 174–180 identificou **179 FPS** como melhor candidato local (desvio KMS 0,122 ms vs 0,218 ms em 177), não aplicado automaticamente; `XEFG_VK_GENERATED_BIAS_US` testado em 0–3000 µs e inerte no caminho D3D12/vkd3d. A espera anterior ao LocalPresent continua no `sl.dlss_g.dll` externo. |
+| 2 | Backend Vulkan e interoperação | **Implementado; rota D3D12/vkd3d validada em jogo** | `VulkanHost` ignora instâncias/dispositivos DXVK/VKD3D; FFXVI executa D3D12 DP4a/Hybrid7 com WMMA via vkd3d-proton (`wmma_adapter_probe source=vkd3d_physical_device`, `1002:73A5`, `dxgi_spoofed=true`). Sem benchmark em título com host Vulkan nativo nem transferência de swapchain Vulkan neste ciclo. |
+| 3 | Especialização RDNA 2 | **Validado em jogo** | Hybrid7 oficial `0x1C238` e Stock preservados; 2× Hybrid7 +0,85% de taxa base contra Stock; 3× confirma o par `0x0001C238`/`0x00000238` com `hybrid7_pair_observed=true`; `XEFG_RDNA2_SELECTIVE_PSO=1` reduz PSOs 28→12 e tempo de criação ~60–70%, mantém os sete despachos e segue experimental/desligado. |
+| 4 | Memória e sincronização | **Investigado; opt-in sem ganho** | Cache de progresso da fence privada (`XEFG_RDNA2_FENCE_CACHE=1`) testado em jogo 2×: 3 acertos em ~3.765 leituras, sem mudança mensurável; testes ASan/UBSan passam. Nenhuma alteração de ordem, blit ou barreira; não promover. |
+| 5 | Proton, Wine, RADV, KDE/Wayland | **Validado em jogo em XWayland; cobertura adicional necessária** | CachyOS kernel `7.4.0-6-cachyos`, Mesa RADV `26.3.3`, GE-Proton11-19, KWin Wayland; XWayland em tela cheia (VRR ligado) e janela (VRR desligado) medidos no build novo. Wayland nativo e Gamescope permanecem com evidência histórica; a tentativa de automação nativa no build novo não teve foco confiável. |
 | 6 | Instalador e doctor | **Implementado; validado em laboratório** | `install.sh`, `tools/install.py`, `tools/verify_install.py`; transações, lock, rollback, relatório sanitizado, `--doctor/--status/--list-games/--list-profiles/--json`. |
 | 7 | Interface gráfica KDE | **MVP implementado; compilado e testado headless** | `gui/` em Qt 6/QML/Kirigami reutiliza `tools/install.py --json`, detecta jogos Steam/Faugus, mostra ambiente/perfis/pacing e ações confirmadas; falta revisão visual em sessão KDE e acessibilidade. Desktop/ícone e wrappers já são gerados pelo pacote local. |
-| 8 | Build e distribuição | **Parcialmente bloqueado** | `tools/package-linux.py` gera fonte reproduzível, PKGBUILD e pacote `.pkg.tar.zst` local validado com `makepkg`; desktop/ícone/wrappers instalados. Cross-build PE Windows continua bloqueado pela ausência de toolchain MSVC/xwin; nenhuma publicação automática. |
+| 8 | Build e distribuição | **Cross-build PE validado; empacotamento local validado** | DLL/ASI PE32+ x64 reais `fe4f1b4cc999` (25/25 exports da DLL e 2/2 do ASI via `CheckExports.py`), executados em FFXVI em cópias isoladas; `tools/package-linux.py` + `makepkg` locais validados. Binários, dados MFG e capturas ficam fora do Git e não são publicados. |
 
-## Evidências da fase 1 (27/12/2026)
+## Evidências do build real (27/12/2026)
 
-1. O replay do pacote da fase 1 (`14` janelas, `40.759` apresentações,
-   `18.035` grupos completos, FFXVI/Três Juncos/RX 6950 XT) foi reproduzido
-   pelo `check.py` em extração descartável.
-2. A espera anterior ao `LocalPresent` real em 2× foi localizada no loop de
-   prazo de `sl.dlss_g.dll` (`presentFrame`, origem `dlfgPresent.cpp`):
-   `QueryPerformanceCounter` + `timeBeginPeriod(1)` + `Sleep(1)` enquanto o
-   restante é `>= 2 ms`, seguido de spin com QPC. O `do_select` observado no
-   kernel é compatível com a tradução de `Sleep(1)` pelo Wine; a fração sem
-   `wchan` (~16–30%) corresponde ao spin final de até 2 ms.
-3. Em 2×, a entrada de `vkQueuePresentKHR` é regular (~7,5 ms, `lag1` próximo
-   de zero), mas a conclusão GPU calibrada alterna cerca de 5,5/9,5 ms
-   (`lag1` ≈ −0,99), reproduzindo os intervalos KMS quase exatamente. A
-   diferença de duração GPU entre real e gerado (~2 ms) explica a alternância
-   melhor que uma causa exclusiva do XWayland/KWin.
-4. Em 3×, o candidato de 177 FPS de saída reduziu o desvio dos intervalos KMS
-   de ~0,335 ms para ~0,215 ms no conjunto histórico; continua experimental e
-   não é aplicado automaticamente.
-5. Opções já testadas sem ganho consistente (limitador simples, Reflex
-   desligado, fila única, `VKD3D_FRAME_RATE=128`, aquisição antecipada) foram
-   mantidas fora do padrão.
+1. **Build e validação PE:** cross-build Linux→PE x64 do commit `fe4f1b4`
+   gerou `dlssg_to_xefg_intel_is_better.dll`
+   (`1f146441…`, 3.470.848 bytes) e `dlssg_to_xefg_loader.asi`
+   (`7a5c986d…`, 536.576 bytes), PE32+ x86-64, imports esperados, 25/25 e
+   2/2 exports conferidos. A DLL/ASI foram injetadas em cópias reflink
+   isoladas do FFXVI e do prefixo; originais intactos.
+2. **Matriz em jogo:** 32 sessões válidas no build `fe4f1b4cc999` em FFXVI
+   (Três Juncos, RX 6950 XT, RADV, KWin Wayland, XWayland privado,
+   2560×1440/180 Hz, GE-Proton11-19), com `programs_build` matching, saída
+   limpa, zero erros/falhas e `hybrid7_pair_observed=true` no 3×. Os números
+   completos, medianas, P99/P99.9, VRAM, potência e limitações estão em
+   [BENCHMARKS.md](BENCHMARKS.md).
+3. **2×:** Hybrid7 68,02 FPS base (136,03 saída) vs Stock 67,44 (134,88);
+   ambos mantêm a alternância KMS conhecida (~5,56/9,4 ms, desvio ~1,8 ms,
+   `lag1` ≈ −0,995), sem regressão de estabilidade. VRR desligado em janela
+   trava o KMS em 180 Hz, mas o WSI mantém desvio ~0,16 ms e X11 alterna.
+4. **3×:** 174 e 177 reproduzem o histórico (desvio 0,334 e 0,218 ms). A
+   varredura nova 178/179/180 mostra 179 como melhor uniformidade local
+   (desvio 0,122 ms, P99 6,150 ms, máximo 7,304 ms) e 180 com eventos raros
+   de ~9 ms; o efeito se repete em Stock. O candidato de 179 FPS não é
+   aplicado automaticamente.
+5. **Experimentos negativos/opt-in:** `XEFG_RDNA2_SELECTIVE_PSO=1` reduz a
+   criação inicial de PSOs 28→12 (~60–70% menos tempo) sem alterar o regime;
+   `XEFG_RDNA2_FENCE_CACHE=1` teve 3 acertos em ~3.765 leituras, sem ganho;
+   `XEFG_VK_GENERATED_BIAS_US=0/1000/2000/3000` não gerou log de pacer nem
+   mudou métricas, confirmando que é inerte no caminho D3D12/vkd3d do FFXVI.
+   As três opções permanecem experimentais/desligadas.
+6. **Histórico da fase 1:** o replay do pacote anterior (`14` janelas,
+   `40.759` apresentações, `18.035` grupos completos) foi reproduzido pelo
+   `check.py` em extração descartável; a espera antes do LocalPresent foi
+   localizada no `sl.dlss_g.dll` (`presentFrame`, QPC + `Sleep(1)` + spin de
+   até 2 ms); a conclusão GPU calibrada reproduziu a alternância KMS. Ver
+   [FRAME_PACING.md](FRAME_PACING.md).
 
 ## Próximos passos técnicos
 
-1. Compilar PE x64 do controlador experimental `XEFG_VK_GENERATED_BIAS_US`
-   quando a toolchain MSVC/xwin estiver disponível e rodar ABBA em cópia
-   privada do FFXVI, com Stock, Hybrid7 e variante, medindo KMS/VRR, GPU e
-   estabilidade. Não promover sem evidência.
-2. Se a compensação estática não for robusta, substituir por observação de
-   classe e estimativa de diferença com limites, mantendo desligado por
-   padrão e fallback Stock intacto.
-3. Continuar as fases 2–6 em paralelo: melhorar cobertura de identidade PCI,
-   testes de instalação/doctor e documentação de memória/sincronização.
-4. Revisar a GUI KDE (`gui/`) em sessão Plasma real e validar acessibilidade,
-   DPI fracionária e integração com o pacote local; manter o mesmo contrato
-   JSON/CLI e nunca editar perfis silenciosamente.
+1. Validar `FramerateLimit=179` (3×, 180 Hz) em outras cenas, cargas,
+   resoluções e taxas de atualização; manter 177 como valor histórico e não
+   aplicar 179 automaticamente sem nova evidência. Medir qualidade visual e
+   latência física, que KMS não cobre.
+2. Exercitar `XEFG_VK_GENERATED_BIAS_US` em um título com host Vulkan nativo
+   que use o `PresentPacer`; no FFXVI D3D12 o resultado é inerte. Sem ganho
+   comprovado, manter desligado e documentar o limite.
+3. Reavaliar `XEFG_RDNA2_SELECTIVE_PSO=1` em mais cenas e considerar
+   promoção somente após ABBA e verificação de qualidade; `FENCE_CACHE`
+   permanece desligado por falta de ganho mensurável.
+4. Continuar as fases 2–7: cobertura de identidade PCI em outras RX 6000,
+   testes de instalação/doctor, revisão visual da GUI em Plasma real
+   (DPI fracionária, acessibilidade) e refinamento do pacote local.
 
 ## Artefatos e limites
 

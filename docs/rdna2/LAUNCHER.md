@@ -171,6 +171,8 @@ Na árvore de desenvolvimento, o launcher atribui um identificador aleatório ao
 - `XEFG_RDNA2_SELECTIVE_PSO=1` é experimental. Requer perfil Hybrid7 explícito e ausência de configuração A/B. Evita criar substituições fora das sete camadas. Os despachos Stock sem substituição podem ficar fora dos contadores do hook. O padrão continua preparando os PSOs como antes.
 - `XEFG_HOST_VSYNC=1` informa ao host D3D12 que deve usar pacing nativo XeFG. O valor `0` informa VSync desligado. Sem override, o estado fica desconhecido e a estratégia anterior permanece. A variável não altera o KWin nem força o monitor.
 - `XEFG_HOST_SPIN_US=100` ou `250` reduz experimentalmente a janela final do HostPresentWait sob Wine. O padrão continua em 400 µs. Compare `host_wait` e os intervalos P50/P95/P99 de `host_pacing`. Eles medem o lado do processo.
+- `XEFG_HOST_SPIN_US=auto` ativa, somente sob Wine/Proton, a margem adaptativa do timer de espera do HostPresentWait (começa em ~250 µs e acompanha o atraso do `SetWaitableTimer`). O agendamento não muda; o padrão continua fixo em 400 µs e a opção não foi validada em jogo porque o FFXVI usa o caminho D3D12/WMMA.
+- `XEFG_RDNA2_FENCE_CACHE=1` ativa experimentalmente o cache de progresso da fence privada da fila D3D12 do runtime, apenas com `XEFG_RDNA2_PROFILE=hybrid7` sob Wine/Proton. O log de encerramento mostra `private_fence_cache hits=... reads=...`. O padrão é desligado.
 - `estimated_output_fps` substitui `output_fps`. O desconto em `wait_avg_ms` considera a espera explícita de pacing da ponte Vulkan. O trabalho inteiro de interpolação deixou de ser tratado como bloqueio.
 
 ### Ensaio físico pendente

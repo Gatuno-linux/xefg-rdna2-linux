@@ -24,8 +24,10 @@ python3 tools/rdna2.py hybrid7 "/caminho/OptiScaler" -- wine jogo.exe
   arquivos não gerenciados, symlinks ou backups divergentes. Faça backup e
   use `--dry-run` antes de qualquer mutação.
 - **Frame pacing:** 2× automático ainda apresenta assimetria; não use opções
-  experimentais como `XEFG_VK_GENERATED_BIAS_US` em produção. Em 3×, o
-  candidato de 177 FPS é apenas uma hipótese de laboratório.
+  experimentais como `XEFG_VK_GENERATED_BIAS_US` em produção (no FFXVI
+  D3D12 ele é inerte). Em 3×, 177 FPS é o candidato histórico e 179 FPS foi
+  o melhor resultado local do build `fe4f1b4cc999` em 180 Hz; ambos são
+  hipóteses de laboratório e não são aplicados automaticamente.
 
 ## Privacidade ao pedir ajuda
 

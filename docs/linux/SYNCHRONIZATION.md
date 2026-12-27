@@ -15,6 +15,13 @@
 - Em 3×, a segunda avaliação é associada à primeira pelo mesmo backbuffer
   quando `OutputReal` é nulo; a sequência completa do grupo é validada antes
   de qualquer conclusão de pacing.
+- O cache experimental `XEFG_RDNA2_FENCE_CACHE=1` guarda somente o maior valor
+  concluído da fence privada e monotônica de cada fila do runtime; não
+  transfere marcas entre fences nem substitui a consulta ao driver após
+  avanço. É opt-in, exige `hybrid7` sob Wine/Proton e foi validado por teste
+  ASan/UBSan; não altera fences do jogo. No FFXVI 2× (`fe4f1b4cc999`) houve
+  apenas 3 acertos em ~3.765 consultas (~0,08%), sem ganho de cadência; não
+  promover.
 - O `PresentPacer` e o host de apresentação usam semáforos/fences existentes
   e nunca reciclam imagens ou semáforos antes da conclusão; em erro ou
   timeout, drenam e retornam ao caminho seguro.

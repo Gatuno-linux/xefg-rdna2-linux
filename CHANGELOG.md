@@ -1,5 +1,31 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — build PE real e matriz em FFXVI (Linux/Proton)
+
+- Recuperados do laboratório e consolidados em `fe4f1b4`: rastreamento
+  Triplet/pair do Hybrid7 3× com log reduzido, pré-filtragem de PSOs seletivos
+  por tamanho/digest, cache opt-in de progresso da fence privada
+  (`XEFG_RDNA2_FENCE_CACHE=1`), margem adaptativa do timer de espera do host
+  (`XEFG_HOST_SPIN_US=auto`) e testes ASan/UBSan de triplet/seleção de PSO.
+- Cross-build PE x64 real do commit `fe4f1b4` gerado fora do Git e validado
+  com `CheckExports.py` (25/25 exports da DLL, 2/2 do ASI), PE32+ x86-64,
+  imports esperados e hashes registrados no HANDOFF.
+- Execução física em FFXVI (Três Juncos, RX 6950 XT, RADV, KWin Wayland,
+  XWayland privado, 180 Hz, GE-Proton11-19) em 32 sessões válidas com cópias
+  reflink isoladas: Hybrid7 2× 68,02 FPS base vs Stock 67,44 (+0,85%), mesma
+  alternância KMS; 3× confirmou o par `0x1C238`/`0x238` e a varredura
+  174–180 identificou 179 FPS como melhor candidato local (desvio KMS
+  0,122 ms, P99 6,150 ms, máximo 7,304 ms) sem aplicação automática.
+- Experimentos: `XEFG_RDNA2_SELECTIVE_PSO=1` reduziu PSOs 28→12 e o tempo de
+  criação ~60–70% mantendo os sete despachos; `XEFG_RDNA2_FENCE_CACHE=1`
+  teve 3 acertos em ~3.765 leituras, sem ganho; `XEFG_VK_GENERATED_BIAS_US`
+  em 0–3000 µs foi inerte no caminho D3D12/vkd3d do FFXVI. As três opções
+  permanecem experimentais/desligadas.
+- Documentação atualizada em `docs/linux/` (benchmarks, frame pacing, roadmap,
+  runtime, RDNA 2, Vulkan, sincronização, KWin/Wayland, compatibilidade e
+  troubleshooting) e README; binários, payload MFG e capturas permanecem fora
+  do Git e não foram publicados.
+
 ## Unreleased · 2026-12-27 — descoberta de jogos e pacote local Linux
 
 - Adicionado `--list-games` ao instalador/doctor (somente leitura): descobre
