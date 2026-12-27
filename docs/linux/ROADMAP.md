@@ -99,12 +99,40 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
    Present à conclusão GPU do blit vs ~3,81 ms sem overlap; latência física
    input-to-photon continua não medida.
 
+9. **Rodada 3 (27/12/2026):** reconstrução D3D12→vkd3d→Vulkan com trace
+   externo mostrou fila de render (`DIRECT`, família 0, prioridade 0) e fila
+   de apresentação (`DIRECT`, família 0, prioridade 100) compartilhando a
+   mesma `vkd3d_queue`/`VkQueue`; o vkd3d ativa stagger na fila de render
+   (chunks de até 5 ms, espera de GPU entre eles) e o blit/Present pode ser
+   inserido entre chunks. A alternância é um regime bistável: o mesmo binário
+   GE ficou 10 de 11 sessões em ~143–145 Hz/base ~72 FPS/KMS std 0,6–1,4 ms e
+   uma vez em 151,76 Hz/base 75,8 FPS/KMS std 0,28 ms; builds do mesmo fonte
+   (GCC/Clang/llvm-mingw/flags GE) ficaram suaves (149,8–152,6 Hz/base
+   74,4–76,2 FPS), sem mudança de comandos GPU/quadro (44 `VkCommandBuffer`s
+   na família 0). A diferença de taxa base decorre do regime (contenção de
+   `cmd5` com o compute), não dos shaders. Perturbação opt-in de 500 µs por
+   chunk + skip-last reproduziu o alternado (143,95 Hz/base 71,7/KMS std
+   1,387 ms). Gate 2 (blit espera próximo chunk do render por variável de
+   condição) restaurou KMS suave em 144,46 Hz/base 71,9/KMS std 0,115 ms/P99
+   7,19 ms, mas custou +~0,9 ms medianos no `Present`→submit do blit (p95
+   1,80 ms), esperas de até 2,2 ms e intervalos de `vkQueuePresentKHR`
+   alternados; não foi promovido. Gate 1, `SKIP_LAST_WAIT` isolado, atrasos de
+   `Present` 50–800 µs e variações de compilador/flags não corrigiram de forma
+   estável. O próximo passo é refinar o agendamento para ordenar em GPU sem
+   bloquear a apresentação, mantendo os sete despachos `0x1C238` e sem trocar
+   Proton/driver do usuário; o patch/DLL de trace fica no laboratório externo
+   `~/xefg-cross/round3/`. Detalhes em [FRAME_PACING.md](FRAME_PACING.md) §9 e
+   [BENCHMARKS.md](BENCHMARKS.md).
+
 ## Próximos passos técnicos
 
-1. Encontrar agendamento/apresentação que estabilize o Hybrid7 pleno (sete
-   despachos `0x1C238`) em 2× sem sacrifício de throughput/latência; a variante
-   só-Flow é apenas experimental. Investigar a corrida de ~0,1 ms na fila
-   gráfica única com um layer/interface segura e medir latência física.
+1. Refinar o agendamento para tornar absorvente o regime suave do vkd3d
+   (Hybrid7 pleno, sete despachos `0x1C238`) em 2× sem bloquear a apresentação
+   nem adicionar latência: ordenar em GPU ou proteger a submissão do blit sem
+   segurar `vkQueuePresentKHR`; o gate 2 externo provou que o KMS estabiliza
+   (std 0,115 ms) mas custou ~0,9 ms no caminho de apresentação. Validar em
+   Stock, 3× e cenas dinâmicas, e medir latência física input-to-photon. A
+   variante só-Flow é apenas experimental.
 2. Validar `Overlap=aftercapture` em 2× em cenas dinâmicas (câmera lenta/rápida,
    combate, cutscenes, menus, partículas) com ABBA controlado e análise quadro
    a quadro de artefatos; medir latência física e testar Wayland nativo/Gamescope.
@@ -119,7 +147,6 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
 6. Exercitar `XEFG_VK_GENERATED_BIAS_US` apenas em host Vulkan nativo;
    continuar integração/instalação/GUI (revisão visual em Plasma real,
    acessibilidade) e cobertura de outras RX 6000.
-
 ## Artefatos e limites
 
 - O laboratório privado anterior contém capturas, logs e clones; nada disso

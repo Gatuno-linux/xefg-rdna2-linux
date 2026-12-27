@@ -1,5 +1,41 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — rodada 3: topologia D3D12/vkd3d, bistabilidade e protótipo de gate
+
+- Investigação externa (laboratório, sem alterar o runtime público) com trace
+  no `vkd3d-proton` v3.2 e layer com TID Linux reconstruiu a submissão do
+  FFXVI: fila de render (`DIRECT`, família 0, prioridade 0, ~5
+  `ExecuteCommandLists`/quadro real, 44 `VkCommandBuffer`s na família 0 por
+  quadro), fila de apresentação/swapchain (`DIRECT`, família 0, prioridade
+  100, 1 EXEC curto + Present) e fila compute do XeFG (família 1,
+  prioridade 100). O vkd3d ativa stagger na fila de render (25.390 submissões,
+  chunks 5/1/1/1/2 em um `ExecuteCommandLists` de 11 command buffers, com
+  espera de GPU entre chunks) porque as duas filas `DIRECT` compartilham a
+  única `VkQueue` gráfica (`queueCount=1`).
+- Regime alternado documentado com o binário GE do prefixo: ~143,4–144,9 Hz,
+  base ~71,5–72,1 FPS, KMS std 0,62–1,39 ms, intervalos GPU do blit
+  ~4,4/9,5 ms; o mesmo binário entrou espontaneamente uma vez no regime suave
+  (151,76 Hz, base 75,8 FPS, KMS std 0,28 ms) e builds do fonte v3.2
+  (GCC/Clang/llvm-mingw, ndebug, flags GE) ficaram suaves em 149,8–152,6 Hz
+  (base 74,4–76,2 FPS), com a mesma contagem de comandos GPU por quadro. A
+  diferença de ~4,5% na taxa base é consequência do regime de escalonamento
+  (contenção de `cmd5` com o compute), não dos shaders Hybrid7; a atribuição
+  anterior de causa exclusiva ao Hybrid7 foi refinada para seleção de fase.
+- Controles/protótipo: perturbação opt-in de 500 µs por chunk na fila de
+  render + `SKIP_LAST_WAIT=1` reproduziu o alternado (143,95 Hz, base 71,7 FPS,
+  KMS std 1,387 ms, lag1 −0,994); `SKIP_LAST_WAIT` isolado ficou suave
+  (152,23 Hz/base 75,8 FPS, std 0,424 ms); atrasos de Present 50–800 µs e
+  variações de compilador/flags não corrigiram de forma estável. Gate 1 não
+  corrigiu; gate 2 (blit espera próximo chunk do render por variável de
+  condição) restaurou KMS suave em 144,46 Hz/base 71,9 FPS/KMS std 0,115 ms/
+  P99 7,188 ms, mas adicionou ~0,9 ms mediano (p95 ~1,8 ms) entre Present e
+  submit do blit e intervalos de `vkQueuePresentKHR` alternados (WSI std
+  1,56 ms); não é promovido e não altera INI/perfis/Proton.
+- Documentação: `docs/linux/FRAME_PACING.md` (§9), `BENCHMARKS.md`,
+  `ROADMAP.md`, `HANDOFF.md` e este changelog. Artefatos/patch/DLL de trace
+  ficam no laboratório externo (`~/xefg-cross/round3/`), fora do Git; nenhuma
+  mudança de runtime público foi feita nesta rodada.
+
 ## Unreleased · 2026-12-27 — rodada 2: alternância residual Hybrid7, topologia de filas e política de apresentação
 
 - Investigação da alternância residual do Hybrid7 2× com `Overlap=aftercapture`:

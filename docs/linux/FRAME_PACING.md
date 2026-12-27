@@ -460,3 +460,136 @@ apresentação permanece diagnóstica/recomendatória; controles opt-in continua
 no `pacing_lab.py` (INI isolado) e não alteram perfis. Cenas dinâmicas
 (combate, cutscenes, menus, partículas), análise quadro a quadro de artefatos
 e latência física input-to-photon continuam pendentes.
+
+## 9. Rodada 3 — topologia D3D12/vkd3d, bistabilidade e protótipo de gate
+
+### 9.1 Reconstrução da submissão D3D12 → vkd3d → Vulkan
+
+Instrumentação apenas de laboratório em `vkd3d-proton` v3.2 (build externo
+com trace opt-in de `ExecuteCommandLists`, estado das filas, aquisição/submit
+do blit e callback de Present; QPC por thread) e layer Vulkan com TID Linux
+mostrou que o FFXVI mantém **três** filas D3D12 relevantes:
+
+- **fila de render do jogo**: família gráfica 0, `DIRECT`, prioridade 0,
+  worker próprio; ~5 `ExecuteCommandLists` por quadro real, totalizando 44
+  `VkCommandBuffer`s na família 0 por quadro real (70,95 somando família 1);
+- **fila de apresentação/swapchain**: família gráfica 0, `DIRECT`, prioridade
+  100, worker próprio; recebe 1 `ExecuteCommandLists` curto (cópia/UI, ~0,03
+  ms) e 1 `Present` por apresentação a partir da thread do pacer; é a fila
+  dona do swapchain e do blit final de 2560×1440;
+- **fila compute do XeFG**: família 1, compute, prioridade 100; recebe ~2
+  `ExecuteCommandLists` por quadro real (um lote de ~3 ms e um curto).
+
+Não há fila gráfica livre: a família 0 do RADV tem `queueCount=1` e as duas
+filas `DIRECT` compartilham a mesma `vkd3d_queue`/`VkQueue` física. O critério
+`d3d12_command_queue_needs_staggered_submissions` do vkd3d-proton ativa
+**stagger** na fila de render (prioridade 0) enquanto a fila de apresentação
+(prioridade 100) está ativa: no trace, 25.390 `ExecuteCommandLists` da fila de
+render usaram `stagger=1` contra 11 iniciais com `stagger=0`; a fila de
+apresentação usa `stagger=0`. Um `ExecuteCommandLists` de 11 command buffers
+foi dividido em chunks 5/1/1/1/2, com `vkWaitSemaphores` na timeline entre
+chunks. Assim, o worker de render mantém no máximo um chunk em voo e cada
+bloco fica separado por um ponto de espera de GPU; os pacotes da fila de
+apresentação (EXEC curto + blit) podem ser inseridos entre esses chunks.
+
+### 9.2 Dois regimes estáveis e a corrida de submissão
+
+A mesma cena/roteiro no laboratório produziu dois regimes estáveis, com a
+**mesma** contagem de comandos GPU por quadro real (44 `VkCommandBuffer`s na
+família 0, 70,95 no total; nenhuma alteração de shader ou máscara):
+
+| Regime | Origem observada | Saída Hz | Base FPS | KMS std ms | KMS P99 ms | KMS lag1 | Intervalos GPU entre blits | Atraso submit→GPU |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Suave | builds do fonte vkd3d v3.2 (GCC/Clang, llvm-mingw, ndebug, flags GE) e 1 sessão do binário GE | 149,8–152,6 | 74,4–76,2 | 0,23–0,39 | 7,03–7,18 | −0,80 a −0,93 | ~6,4–6,9 ms | ~2,8 ms uniforme |
+| Alternado | binário GE do prefixo (padrão; 10 de 11 sessões) | 143,4–144,9 | 71,5–72,1 | 0,62–1,39 | 8,54–9,01 | −0,75 a −0,997 | ~4,4/9,5 ms | ~3,4/1,0 ms |
+
+No regime alternado típico, o blit de apresentação é submetido ~0,09 ms
+**antes** do worker de render conseguir submeter o chunk seguinte (por
+exemplo, SUB 13,80 ms contra 13,89 ms); o blit é inserido antes do bloco
+gráfico de ~2,5 ms, que fica para o intervalo seguinte e produz a divisão
+~4,4/9,5 ms. No regime suave, o chunk de ~2,5 ms é submetido ~0,33 ms antes
+do blit e a divisão fica ~6,4/6,8 ms. O trabalho por quadro é o mesmo: a
+diferença de ~4,5% na taxa base é consequência do regime (por exemplo,
+`cmd5` dura ~2,7–2,9 ms no suave contra ~3,0–3,1 ms no alternado, pela
+contenção/sobreposição com o compute do XeFG), não de uma mudança de shaders.
+
+O binário GE (SHA-256 `999b482a…`) alternou em praticamente todas as sessões,
+mas **uma** sessão espontaneamente entrou no regime suave (151,76 Hz, base
+75,8 FPS, KMS std 0,28 ms); repetir o mesmo comando com `VKD3D_DEBUG=info`
+voltou ao alternado (144,93 Hz, base 72,1 FPS, KMS std 1,177 ms). Logo, a
+diferença entre o binário GE e os builds do fonte não é uma correção
+estrutural: é seleção de fase/bacia do escalonador de stagger. A atribuição
+anterior (“o Hybrid7 encurta o compute e expõe a corrida”) descreve como o
+Hybrid7 desloca a fase, mas o mecanismo raiz é essa bistabilidade do vkd3d
+com duas filas D3D12 na mesma `VkQueue`.
+
+### 9.3 Perturbação reproduzível e protótipos de ordenação
+
+Para testar correções no fonte do vkd3d sem depender da fase do binário GE,
+foi adicionada uma perturbação opt-in de laboratório: atraso de CPU de
+500 µs antes de cada `vkQueueSubmit2` da fila de render, combinado com
+`XEFG_VKD3D_SKIP_LAST_WAIT=1` para não fazer o worker esperar o último chunk
+de cada `ExecuteCommandLists`. Isso reproduziu o regime alternado do GE:
+
+- `Q500SL` (atraso 500 µs + `SKIP_LAST_WAIT=1`): 143,95 Hz, base 71,7 FPS,
+  KMS std 1,387 ms, P99 8,628 ms, medianas 5,56/8,32 ms, lag1 −0,994;
+- controles: atraso 500 µs sem `SKIP_LAST_WAIT` = 139,45 Hz/base 69,7 FPS
+  (std 1,513); `SKIP_LAST_WAIT` sozinho = 152,23 Hz/base 75,8 FPS (std
+  0,424); atraso apenas no `Present` de 50–800 µs no build suave permaneceu
+  suave (150,6–152,6 Hz, base 75,3–76,3 FPS), sem reproduzir alternância.
+
+Foram testados dois gates de ordenação no `submit_blit` do vkd3d (código
+experimental externo, desligado por padrão):
+
+- **gate 1** (espera apenas quando o worker de render está ativo e a espera
+  de timeline já foi satisfeita): mal alterou o caso alternado (140,2 Hz/base
+  69,8 FPS, KMS std 1,487 ms; esperas p95 ~474 µs), pois o blit ainda entra
+  enquanto o chunk atual está em GPU.
+- **gate 2** (condição de variável de evento: o blit espera até o worker de
+  render ativo submeter o próximo chunk ou terminar): no caso `Q500SL`
+  restaurou KMS suave em **144,46 Hz, base 71,9 FPS, KMS std 0,115 ms, P99
+  7,188 ms, lag1 −0,392 ms, medianas ~6,91/6,92 ms**, X11 std 0,104 ms. O
+  custo medido é latência/bloqueio da thread de apresentação: as esperas do
+  gate ficaram em p50 0,53 ms, p95 1,72 ms, p99 1,89 ms; o intervalo
+  `PRESENT_API` → `BLIT_QSUB` subiu de p50 0,123 ms (P95 0,374; P99 0,523)
+  para p50 0,996 ms (P95 1,799; P99 1,966); e os intervalos de chamada
+  `vkQueuePresentKHR` ficaram alternados (WSI std 0,16→1,56 ms), embora o
+  KMS e o X11 tenham ficado suaves. No build suave sem perturbação o gate 2
+  manteve 151,77 Hz/base 75,5 FPS, mas o KMS P99 subiu para ~7,9 ms e o WSI
+  ficou com std 2,37 ms. Portanto o gate 2 é apenas um protótipo
+  experimental: elimina a alternância de vblank sob a perturbação, mas troca
+  por bloqueio da fila de apresentação e latência adicional; não deve ser
+  promovido nem aplicado a perfis/Proton do usuário.
+
+Controles negativos desta rodada: `SKIP_LAST_WAIT` isolado, atrasos de
+`Present` (50–800 µs), gate 1, e as variações de compilador/otimização
+(GCC `-O2/-O3`, Clang/libstdc++, llvm-mingw/libc++, `-Db_ndebug=true`,
+`-Denable_extended_emulation=true`, flags do build GE) não produziram uma
+correção estável; apenas mudaram a fase escolhida. O `VKD3D_DEBUG=info` não
+tem efeito determinístico.
+
+### 9.4 Consequência para o projeto
+
+1. O alvo continua sendo **Hybrid7 completo `0x1C238`** com os sete despachos,
+   mas a correção não deve depender de ajustar a duração dos shaders U-Net
+   para “vencer a corrida”: qualquer mudança de fase volta a expor o outro
+   regime em outra cena/carga.
+2. Um agendamento robusto precisa tornar o regime suave absorvente sem
+   bloquear a thread de apresentação por milissegundos; o gate 2 mostra que
+   a ordenação é possível, mas o custo de latência/WSI medido impede promoção.
+3. Próximos ensaios: refinar o gate para ordenar em GPU (sem segurar
+   `vkQueuePresentKHR`) ou testar um patch opcional no vkd3d-proton apenas em
+   laboratório, avaliar Stock/3×/cenas dinâmicas e medir latência física. O
+   laboratório externo guarda o patch/experimentos em `~/xefg-cross/round3/`
+   (`summary.tsv`, patch do vkd3d, DLL de trace); nada disso entra no Git nem
+   substitui o Proton principal.
+
+### 9.5 Limites desta rodada
+
+A instrumentação de trace e o gate rodaram apenas em builds externos de
+laboratório, não no pacote público; o binário GE não é substituído. A
+perturbação `Q500SL` reproduz as métricas do GE, mas não é idêntica à causa
+exata da fase do binário original. A latência medida é proxy de software
+(`Present` → submit do blit); input-to-photon físico e análise quadro a quadro
+em cenas dinâmicas continuam pendentes. O gate 2 tem bloqueio de apresentação
+conhecido e não deve ser recomendado ao usuário.

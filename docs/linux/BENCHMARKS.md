@@ -396,7 +396,12 @@ com evidência histórica.
 - Encontrar uma política de agendamento/apresentação que elimine a alternância
   residual do **Hybrid7 pleno** em 2× preservando os sete despachos oficiais
   `0x1C238`; a variante só-Flow (`XEFG_WMMA_LAYER_OFF=unet`) fica em
-  ~0,22–0,34 ms mas reduz a máscara executada e não é promoção.
+  ~0,22–0,34 ms mas reduz a máscara executada e não é promoção. A rodada 3
+  mostrou que a causa raiz é a bistabilidade do stagger do vkd3d entre duas
+  filas D3D12 na mesma `VkQueue`, não os shaders: o protótipo de gate 2
+  estabilizou o KMS (std 0,115 ms) sob perturbação, mas bloqueou a thread de
+  apresentação (+~0,9 ms mediano no `Present`→submit) e alocou WSI; precisa
+  de ordenação em GPU/sem bloqueio antes de qualquer promoção.
 - Medir a duração individual confiável dos 44 despachos (12 Hybrid7 distribuídos
   em 7 programas) com profiler de baixo nível RADV/ACO; os timestamps D3D12
   atuais via vkd3d são bimodais/ruidosos por despacho e só o total do lote é
@@ -419,3 +424,36 @@ com evidência histórica.
   onde o `PresentPacer` receba presents; no FFXVI D3D12 ele é inerte.
 - Levar o Hybrid7 oficial a outras RX 6000 elegíveis fisicamente (o restante
   continua coberto apenas por política/simulação).
+
+## Rodada 3 — topologia D3D12/vkd3d e bistabilidade do stagger
+
+A instrumentação de laboratório em `vkd3d-proton` v3.2 (trace de
+`ExecuteCommandLists`/filas/blit/Present) e a layer com TID Linux confirmaram:
+fila de render do jogo (`DIRECT`, família 0, prioridade 0, ~5
+`ExecuteCommandLists`/quadro real, 44 `VkCommandBuffer`s na família 0 por
+quadro), fila de apresentação/swapchain (`DIRECT`, família 0, prioridade 100,
+1 EXEC curto + 1 Present por apresentação) e fila compute do XeFG (família 1,
+prioridade 100, ~2 execuções/quadro real). O vkd3d ativa `stagger=1` na fila
+de render (25.390 submissões) porque a fila de apresentação de prioridade
+maior compartilha a mesma `vkd3d_queue`/`VkQueue` (stagger=0 nela); chunks de
+um `ExecuteCommandLists` de 11 command buffers foram divididos em 5/1/1/1/2,
+com espera de GPU na timeline entre chunks.
+
+| Caso | Saída Hz | Base FPS | KMS std ms | KMS P99 ms | KMS lag1 | Intervalos GPU do blit / observação |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Binário GE do prefixo (11 sessões, 10 alternadas) | 143,4–144,9 | 71,5–72,1 | 0,62–1,39 | 8,54–9,01 | −0,75 a −0,997 | ~4,4/9,5 ms; atraso submit→GPU ~3,4/1,0 ms |
+| 1 sessão espontânea do mesmo binário GE | 151,76 | 75,8 | 0,28 | 7,03 | −0,888 | regime suave: ~6,4–6,9 ms, espera ~2,8 ms uniforme |
+| Fonte vkd3d v3.2 (GCC/Clang/llvm-mingw, ndebug, flags GE) | 149,8–152,6 | 74,4–76,2 | 0,23–0,39 | 7,03–7,18 | −0,80 a −0,93 | mesmo trabalho/quadro; regime suave |
+| Perturbação `Q500SL` (atraso 500 µs/chunk + skip-last) | 143,95 | 71,7 | 1,387 | 8,628 | −0,994 | reproduz o alternado do GE |
+| `Q500SL` + gate 2 (blit espera próximo chunk do render) | 144,46 | 71,9 | 0,115 | 7,188 | −0,392 | KMS/X11 suaves, mas WSI alterna (std 1,56 ms) e `Present`→submit p50 0,12→1,00 ms |
+| Build suave + gate 2 | 151,77 | 75,5 | 0,333 | 7,906 | −0,805 | sem alternância, mas WSI std 2,37 ms e P99 pior que o controle |
+
+Controles negativos: atraso no `Present` (50–800 µs) no build suave não
+reproduziu alternância; `SKIP_LAST_WAIT` isolado ficou suave (152,23 Hz/base
+75,8 FPS, std 0,424 ms); gate 1 não corrigiu o caso alternado (140,2 Hz/base
+69,8 FPS, std 1,487 ms). A conclusão é que a diferença de ~4,5% na taxa base
+é consequência do regime de escalonamento (contenção/sobreposição de `cmd5`
+com o compute XeFG), não de shaders ou do Hybrid7 em si; nenhum gate foi
+incorporado ao runtime/produção. Detalhes em [FRAME_PACING.md](FRAME_PACING.md)
+seção 9; artefatos e patch experimental ficam no laboratório externo, fora do
+Git.
