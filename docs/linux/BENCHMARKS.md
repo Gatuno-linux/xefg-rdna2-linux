@@ -204,6 +204,88 @@ adicionais. Células: mediana (mín–máx); `Out` é a taxa KMS.
   é escrita em `OptiScaler.ini` pelo instalador e o `--doctor` apenas informa o
   valor lido (`[FrameGen] Overlap=...`).
 
+### Rodada 2 — alternância residual do Hybrid7 em 2× (27/12/2026)
+
+Continuação do build `fe4f1b4cc999` no mesmo ambiente, com o `Overlap=aftercapture`.
+Cada sessão usou cópias reflink; nenhum perfil original foi editado.
+
+**Subconjuntos Hybrid7 e tempo de geração.** `XEFG_WMMA_LAYER_OFF` desliga
+camadas selecionadas; o log `executed_hybrid_w32_mask` confirma a máscara
+executada. `WmmaGpuBench` mede o lote completo de `XeFG::Execute` (44
+despachos medidos pelo dump: 28 mapeados + 16 Stock internos).
+
+| Configuração | Máscara executada | `batch_avg_ms` | Base FPS | KMS desvio ms | KMS P99 ms | Observação |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Stock | `0` | ~2,9–3,0 | 72,3–72,5 | 0,306 (n=3) | ~7,4 | referência |
+| Hybrid7 pleno | `0x1C238` | 2,606 | 72,0–72,7 | 0,94–1,13 (muitas) | ~8,5 | alternância residual |
+| Só Flow (`--layer-off unet`) | `0x1C000` | 2,810 | 72,2–72,7 | 0,221–0,341 (n=4) | 7,36–8,26 | suave, mas remove 4 camadas U-Net Hybrid7 |
+| Só U-Net (`--layer-off flow`) | `0x000238` | 2,739 | 71,8–72,4 | 0,50–0,64 | ~8,5 | intermediário |
+| `--layer-off suspect` (= só U-Net) | `0x000238` | — | 72,55 | 0,644 | 8,40 | reproduz o só U-Net |
+| U-Net camada 4 off (`efbe3788`) | 6 camadas | 2,712 | 72,1–72,5 | 0,389–0,926 | 8,40–8,53 | não reprodutível |
+| U-Net camada 5 off (`50f0c205`) | 6 camadas | 2,654 | 72,3–72,4 | 0,505–0,986 | 8,40–8,56 | não reprodutível |
+| U-Net camada 6 off (`a3c3caa1`) | 6 camadas | 2,620 | 72,33 | 0,782 | 8,58 | não reprodutível |
+| U-Net camada 10 off (`748b0baf`) | 6 camadas | 2,652 | 72,2–72,5 | 0,607–1,131 | 8,47–8,59 | não reprodutível |
+
+A captura multi-fila explicou a diferença: em blocos alternados do Hybrid7
+pleno, os intervalos GPU entre blits de apresentação eram ~4,5/9,5 ms (KMS
+~5,56/8,2–8,5 ms), enquanto no Stock e no só-Flow ficavam ~6,4–7,0 ms. O
+`CMD5` gráfico concorrente durou ~2,81 ms no Stock, ~3,03 ms no só-Flow e
+~3,07 ms no Hybrid7 pleno; o compute do XeFG durou ~3,32 ms, ~3,16 ms e
+~2,90 ms, respectivamente. O Hybrid7 pleno encurta o compute abaixo do lote
+gráfico concorrente, colocando o blit final atrás de uma disputa de ordem de
+~0,1 ms entre a thread do pacer e a thread do jogo na fila gráfica única.
+
+**Controles de apresentação, fila e atraso** (todos com Hybrid7 pleno em 2×,
+overlap aftercapture; valores de KMS desvio em ms):
+
+| Experimento | Base FPS | KMS desvio ms | Decisão |
+| --- | ---: | ---: | --- |
+| `VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE` (modo 0) | 72,59 | 0,992 | não resolve |
+| `...=MAILBOX` (modo 1) | 72,44 | 1,060 | não resolve |
+| `...=FIFO_RELAXED` (modo 3) | 72,91 | 0,765 / 0,983 | oscilação; não resolve |
+| `VKD3D_SWAPCHAIN_LATENCY_FRAMES=1` (FIFO) | 72,35 | 1,212 | pior |
+| `VKD3D_SWAPCHAIN_LATENCY_FRAMES=2` (FIFO) | 72,09 | 1,246 | pior |
+| `VKD3D_SWAPCHAIN_IMAGES=4` | 72,50 | 0,986 | sem ganho |
+| `VKD3D_CONFIG=no_staggered_submit` | 72,32 | 1,355 | pior |
+| Layer: atraso de 200/400 µs no submit compute do XeFG | 71,93/71,39 | 1,326/1,346 | pior |
+| Layer: atraso no submit do blit de apresentação 150–800 µs | 72,0–75,9 (outlier) | 0,37–1,29 | não reprodutível; outlier 800 µs repetiu 0,98/1,14 |
+| Layer: atraso de 2,5 ms em Present/paridade | 137,8–141,5 saída | 1,22–1,25 | queda de taxa |
+| `FramerateLimit` 142/140/138 (rodada anterior) | 71/70/69 | 1,38/1,55/1,67 | pior que auto |
+
+**Latência de software proxy** (stamps calibrados; não é latência física):
+
+| Caso | `present_call`→GPU blit P50 | P95 | Submit→Present call P50 |
+| --- | ---: | ---: | ---: |
+| Hybrid7 aftercapture (alternado) | 3,32 ms | 3,57 ms | 0,05 ms |
+| Hybrid7 aftercapture (captura suave) | 3,24–3,29 ms | 3,43–3,46 ms | 0,04–0,05 ms |
+| Hybrid7 só-Flow aftercapture | 3,15 ms | 3,34 ms | 0,05 ms |
+| Stock aftercapture | 2,94 ms | 3,16 ms | 0,04 ms |
+| Hybrid7 sem overlap (`P1_multi`) | 3,81 ms | 4,99 ms | 0,04 ms |
+
+Em `aftercapture` o blit chega à GPU em mediana mais cedo que sem overlap,
+mas o jogo pode ficar até um quadro à frente; isso não valida latência física
+input-to-photon. A latência física, o tempo de input e a análise quadro a
+quadro de artefatos continuam pendentes.
+
+**PSO seletivo — confirmação da rodada 2 (`XEFG_RDNA2_SELECTIVE_PSO=1`):**
+
+| Caso | Base/Out FPS | KMS desvio ms | KMS P99 ms | PSO attempts | PSO create µs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Hybrid7 2× aftercapture | 72,65 / 145,26 | 1,004 | 8,42 | 12 | 140.671 |
+| Hybrid7 3× 179 | 59,66 / 178,98 | 0,118 | 6,145 | 12 | 128.512 |
+
+Os valores confirmam a redução 28→12 e ~60–70% no tempo de criação, sem
+alterar o regime de apresentação; inicialização fria/quente, recriação de
+swapchain, troca de resolução e reset de dispositivo continuam pendentes.
+
+**Reconfiguração em runtime:** o fonte do OptiScaler b1efe62b carrega
+`Config` na inicialização (`Config::LoadFromPath`/`Reload` só no carregamento)
+e não observa alterações do `OptiScaler.ini` em disco. Editar o arquivo com o
+jogo aberto não altera o estado; é preciso reiniciar ou usar o menu. O
+`pacing_lab.py` agora gera variantes isoladas com `--overlap`
+(`auto|off|aftercapture`, com aftercapture rejeitado em 3×) e limites 3×
+174–180; o `--doctor` lê as chaves e emite recomendações sem escrever no INI.
+
 ### PSO seletivo — `XEFG_RDNA2_SELECTIVE_PSO=1`
 
 | Caso | PSO attempts | PSO create µs | Máscara anexada | Máscara executada | KMS desvio ms | Base/Out FPS |
@@ -311,20 +393,29 @@ com evidência histórica.
 
 ## O que falta medir
 
-- Validar `Overlap=aftercapture` em outras cenas com movimento de câmera,
-  combate/cutscenes/menus, resoluções e taxas de atualização, com ABBA de cena
-  controlada e análise quadro a quadro de artefatos; medir latência física de
-  entrada/present e comparar Stock versus Hybrid7 com a opção.
-- Explicar por que Hybrid7 com aftercapture mantém a cadência VRR 5,56/8,2 ms
-  enquanto Stock converge para ~7,1 ms; verificar se existe ajuste de fase ou
-  de fila que estabilize Hybrid7 sem perder o ganho de taxa.
-- Validar `FramerateLimit=179` em outras cenas (exploração, combate, menus,
-  cutscenes), cargas e resoluções, além de resize/foco em cópia privada.
-  Manter 177 como valor histórico e não aplicar 179 automaticamente; não usar
-  `Overlap=aftercapture` em 3× a 179 nem em 3× automático.
-- Confirmar qualidade visual e latência de apresentação de forma física;
-  KMS não mede pixels nem latência de entrada.
-- Testar `XEFG_VK_GENERATED_BIAS_US` em um título com host Vulkan nativo,
+- Encontrar uma política de agendamento/apresentação que elimine a alternância
+  residual do **Hybrid7 pleno** em 2× preservando os sete despachos oficiais
+  `0x1C238`; a variante só-Flow (`XEFG_WMMA_LAYER_OFF=unet`) fica em
+  ~0,22–0,34 ms mas reduz a máscara executada e não é promoção.
+- Medir a duração individual confiável dos 44 despachos (12 Hybrid7 distribuídos
+  em 7 programas) com profiler de baixo nível RADV/ACO; os timestamps D3D12
+  atuais via vkd3d são bimodais/ruidosos por despacho e só o total do lote é
+  estável. Mapear pressão de VGPR/SGPR/LDS/cache dos shaders Hybrid7.
+- Validar `Overlap=aftercapture` em 2× em outras cenas com movimento de câmera,
+  combate, cutscenes, menus e partículas, com ABBA de cena controlada, análise
+  quadro a quadro de ghosting/HUD/artefatos e medida física de latência
+  input-to-photon; a cena atual é majoritariamente estática e os testes de
+  movimento são smoke direcional (posição final difere).
+- Testar controles opt-in de apresentação em janela/VRR e outros backends
+  (Wayland nativo, Gamescope) sem alterar perfis originais; validar o novo
+  `--overlap` do `pacing_lab.py` e a política do `--doctor` em mais INIs reais.
+- Consolidar o PSO seletivo em inicialização fria/quente, recriação de
+  swapchain, mudança de resolução, alternância 2×↔3×, reinicialização do
+  dispositivo e shaders desconhecidos; manter o fence cache desligado até
+  haver ganho mensurável.
+- Confirmar 179 FPS (3×, 180 Hz, sem overlap) em outras cenas/cargas e nunca
+  combiná-lo com `Overlap=aftercapture`; 177 continua o valor histórico.
+- Testar `XEFG_VK_GENERATED_BIAS_US` apenas em um título com host Vulkan nativo,
   onde o `PresentPacer` receba presents; no FFXVI D3D12 ele é inerte.
 - Levar o Hybrid7 oficial a outras RX 6000 elegíveis fisicamente (o restante
   continua coberto apenas por política/simulação).

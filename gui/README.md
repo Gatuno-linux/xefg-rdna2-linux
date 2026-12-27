@@ -64,9 +64,10 @@ bash gui/smoke-test.sh
 - A aba **Diagnóstico** lista jogos detectados em Steam/Faugus; escolher um
   jogo com OptiScaler apenas preenche a raiz selecionada.
 - A aba **Perfis e pacing** é somente leitura: mostra comandos copiáveis para
-  o launcher e para `pacing_lab.py`, sem tocar no perfil instalado. O modo
-  2× automático e o candidato 3× de 177 FPS são recomendações históricas, não
-  políticas aplicadas silenciosamente.
+  o launcher e para `pacing_lab.py`, sem tocar no perfil instalado. O comando
+  2× de laboratório gera `Overlap=aftercapture` (candidato experimental) e o
+  3× gera 179 FPS sem overlap; são recomendações experimentais, não políticas
+  aplicadas silenciosamente.
 - O empacotamento local Arch/CachyOS (wrapper, `.desktop` e ícone) é gerado
   por `tools/package-linux.py`; consulte [RELEASE.md](../docs/linux/RELEASE.md).
 - O relatório exportado contém o diagnóstico/status já sanitizados e nunca

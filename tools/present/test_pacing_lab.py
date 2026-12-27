@@ -31,6 +31,28 @@ class Lab(unittest.TestCase):
         with self.assertRaises(ValueError):
             render(BASE,3,'177',disable_reflex=True)
 
+    def test_overlap_2x_aftercapture(self):
+        with_overlap = BASE.replace(b'FGNvngxReplacement = XeMFG XMX',
+                                    b'FGNvngxReplacement = XeMFG XMX\r\nOverlap = auto')
+        out = render(with_overlap, 2, overlap='aftercapture')
+        self.assertIn(b'Overlap = aftercapture', out)
+        self.assertIn(b'Count = 1', out)
+        with self.assertRaises(ValueError):
+            render(BASE, 2, overlap='aftercapture')
+        with self.assertRaises(ValueError):
+            render(with_overlap, 3, overlap='aftercapture')
+
+    def test_three_179_and_limits(self):
+        self.assertIn(b'Limit = 179', render(BASE, 3, '179'))
+        self.assertIn(b'Count = 2', render(BASE, 3, '179'))
+        for bad in ('181', '173', 'auto '):
+            with self.assertRaises(ValueError):
+                render(BASE, 3, bad)
+        with self.assertRaises(ValueError):
+            render(BASE, 3, '179', overlap='aftercapture')
+        with self.assertRaises(ValueError):
+            render(BASE, 2, overlap='bogus')
+
     def test_invalid(self):
         for data in (BASE+BASE,BASE.replace(b'NvngxFG',b'FSR'),BASE[:130]):
             with self.assertRaises(ValueError):

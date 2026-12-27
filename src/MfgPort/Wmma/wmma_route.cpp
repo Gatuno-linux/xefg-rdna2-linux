@@ -960,11 +960,18 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                     ((w32Mask & layerBit) != 0u && !hasW32Pso);
                 if (requestedUnavailable)
                     ++recording->rdna2FallbackDispatches;
+                const uint32_t dumpIdx = dumpCap
+                    ? gDispatchDump.BeforeDispatch(list, recording->layer, xefg_dispatch_dump::DispatchMode::Stock,
+                        layer.info.program, recording->stock.Get(), x, y, z,
+                        recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                    : UINT32_MAX;
                 gLists.entries[I].original.bind(list, recording->stock.Get());
                 {
                     ScopedAbPass pass(recording, list, layerPassName);
                     gLists.entries[I].original.dispatch(list, x, y, z);
                 }
+                if (dumpCap)
+                    gDispatchDump.AfterDispatch(list, dumpIdx);
                 recording->dispatched = true;
                 return;
             }
@@ -983,11 +990,18 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             if (effectiveRoute == VulkanPolicy::EffectiveD3D12ExecRoute::Stock)
             {
                 ++recording->rdna2StockDispatches;
+                const uint32_t dumpIdx = dumpCap
+                    ? gDispatchDump.BeforeDispatch(list, recording->layer, xefg_dispatch_dump::DispatchMode::Stock,
+                        layer.info.program, recording->stock.Get(), x, y, z,
+                        recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                    : UINT32_MAX;
                 gLists.entries[I].original.bind(list, recording->stock.Get());
                 {
                     ScopedAbPass pass(recording, list, layerPassName);
                     gLists.entries[I].original.dispatch(list, x, y, z);
                 }
+                if (dumpCap)
+                    gDispatchDump.AfterDispatch(list, dumpIdx);
                 recording->dispatched = true;
                 return;
             }
@@ -1000,11 +1014,18 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             recording->unetCap.Reset();
             ++recording->rdna2StockDispatches;
             ++recording->rdna2MaskedStock;
+            const uint32_t dumpIdx = dumpCap
+                ? gDispatchDump.BeforeDispatch(list, recording->layer, xefg_dispatch_dump::DispatchMode::Stock,
+                    layer.info.program, recording->stock.Get(), x, y, z,
+                    recording->hostRootState, recording->param0TablePtr, recording->param1TablePtr)
+                : UINT32_MAX;
             gLists.entries[I].original.bind(list, recording->stock.Get());
             {
                 ScopedAbPass pass(recording, list, layerPassName);
                 gLists.entries[I].original.dispatch(list, x, y, z);
             }
+            if (dumpCap)
+                gDispatchDump.AfterDispatch(list, dumpIdx);
             recording->dispatched = true;
             gMaskedStock.fetch_add(1, std::memory_order_relaxed);
             return;

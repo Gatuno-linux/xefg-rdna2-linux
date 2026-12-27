@@ -314,3 +314,149 @@ prefixos ou perfis pessoais.
   alternância VRR residual. A opção é experimental, fica no
   `OptiScaler.ini` do usuário e não é gravada automaticamente pelo instalador;
   o `--doctor` apenas a exibe (somente leitura).
+
+## 8. Rodada 2 — alternância residual do Hybrid7 em 2×
+
+### 8.1 Linha temporal completa e identidade dos quadros
+
+A instrumentação de apresentação (`XEFG_STAMP_ALL=1`) e os marcadores de
+`OptiScaler.log` (LogLevel 1) confirmaram que os Present calls são regulares
+(~6,95–7,00 ms), mas a execução GPU do blit final de apresentação (submit com
+blit 2560×1440 para a imagem da swapchain, que espera o semáforo de aquisição)
+alterna. Em blocos alternados do Hybrid7 pleno, os intervalos entre conclusões
+GPU dos presents ficam ~4,5 e ~9,5 ms (média ~7,0 ms); o KMS os quantiza em
+~5,56 ms (período de 180 Hz) e ~8,2–8,5 ms, sem lacunas de sequência ou perda
+média: a taxa de saída continua sendo base×2. Em blocos suaves (Stock, ou
+Hybrid7 com a camada de apresentação levemente perturbada), os intervalos GPU
+ficam ~6,4–7,0 ms e o KMS ~6,7–7,2 ms. Portanto os 5,56 ms são o teto físico
+de 180 Hz; os intervalos maiores são compensação VRR/composição, não quadros
+perdidos.
+
+A causa imediata é uma corrida de ordem na fila gráfica única: o submit do
+blit de apresentação é enfileirado pela thread do pacer em ~6,95 ms, enquanto a
+thread do jogo enfileira os lotes de render continuamente. Em um ciclo de
+14 ms, o lote de ~2,5 ms que deve ficar antes do blit de apresentação é
+submetido ora ~0,1 ms antes, ora ~0,1 ms depois do submit do blit. Quando o
+lote vence a corrida, o trabalho GPU entre presents fica ~6,4/6,9 ms
+(equilibrado); quando o blit vence, fica ~4,0/9,4 ms e o KMS alterna. A
+inspeção do grafo de semáforos mostrou que o Present final espera apenas o
+semáforo binário de aquisição da swapchain (`COLOR_ATTACHMENT_OUTPUT|BLIT`) e
+que seu blit é ordenado na mesma fila gráfica (família 0) dos lotes do jogo.
+
+### 8.2 O que difere no Hybrid7 pleno
+
+`XeFG::Execute` executa **44 despachos D3D12 por quadro gerado**: 28 despachos
+mapeados em camadas (16 Stock + 12 Hybrid7, contando passagens repetidas) e 16
+kernels Stock internos não mapeados. O Hybrid7 oficial usa a máscara
+`0x1C238` nas camadas 4 `efbe3788`, 5 `50f0c205`, 6 `a3c3caa1`, 10 `748b0baf`
+(U-Net) e 15 `55e5d6b9`, 16 `34517926`, 17 `3453044` (Flow); a instrumentação
+de despachos (`XEFG_DISPATCH_DUMP=1`, com `XEFG_DISPATCH_DUMP_RESOURCES=0`)
+agora captura os 44 despachos também nas rotas Stock.
+
+Tempo total do lote `XeFG::Execute` (`XEFG_WMMA_GPU_BENCH=1`, 300 lotes):
+
+| Configuração | `batch_avg_ms` | KMS desvio (sessões) | KMS P99 |
+| --- | ---: | ---: | ---: |
+| Stock | 2,9–3,0 | 0,306 ms (n=3) | ~7,4 ms |
+| Hybrid7 pleno (`0x1C238`) | 2,61 | 0,94–1,13 ms (muitas) | ~8,5 ms |
+| Hybrid7 só Flow (`XEFG_WMMA_LAYER_OFF=unet`, máscara executada `0x1C000`) | 2,81 | 0,22–0,34 ms (4 sessões) | ~7,4 ms |
+| Hybrid7 só U-Net (`XEFG_WMMA_LAYER_OFF=flow`, máscara `0x238`) | 2,74 | 0,50–0,64 ms | ~8,5 ms |
+
+A troca de camadas U-Net por Stock (mantendo só Flow Hybrid7) é a única
+variante que estabilizou de forma reprodutível o KMS perto de Stock — mas ela
+**remove quatro dos sete despachos Hybrid7** e por isso é apenas uma variante
+experimental de investigação, não uma promoção do perfil oficial. Desligar uma
+única camada U-Net não foi reprodutível (0,39–1,13 ms). A explicação coerente
+com as capturas é a troca de caminho crítico: no Stock o `XeFG::Execute`
+(~3,3 ms) termina depois do lote gráfico concorrente `cmd5` (~2,8 ms); no
+Hybrid7 pleno o compute termina em ~2,9 ms enquanto o `cmd5` concorrente leva
+~3,07 ms (o Hybrid7 ocupa CUs de forma diferente e reduz a duração do compute
+em ~0,7 ms). Com o compute terminando antes, o blit de apresentação passa a
+depender da posição do lote gráfico na fila, expondo a corrida de ~0,1 ms.
+
+Consequência: não há evidência de que o problema sejam os shaders Flow; são as
+camadas U-Net Hybrid7 que encurtam o caminho crítico e deslocam a fase de
+submissão. Os 12 despachos Hybrid7 individuais não puderam ser medidos com
+confiança absoluta pelos timestamps D3D12/vkd3d atuais: no RADV eles medem
+progresso do command processor (valores bimodais 0,3–0,5 µs vs 30–150 µs mesmo
+com grid e constantes idênticos; `barrier=1` não mudou o padrão), embora a soma
+dos 44 despachos acompanhe o total do lote. A distribuição fina por despacho
+continua pendente de um profiler de baixo nível (RADV/ACO ou contadores).
+
+### 8.3 Contenção e filas (Fase 2)
+
+- A topologia observada é família gráfica 0 com **uma fila** (`queueCount=1`) e
+  família 1 com quatro filas compute/transfer (com suporte a present, sem fila
+  gráfica). O `XeFG::Execute` roda em uma fila compute da família 1; captura e
+  cópias usam outra fila da mesma família; o jogo renderiza na fila gráfica 0.
+- Há concorrência física real: o `cmd5` gráfico do jogo (~3,0 ms) e o compute
+  do XeFG (~2,9 ms) executam simultaneamente em famílias distintas, com GPU
+  ~99% ocupada e potência ~302–303 W.
+- A contenção é assimétrica: o `cmd5` gráfico leva ~2,81 ms no Stock contra
+  ~3,02–3,07 ms com Hybrid7/U-Net habilitado; o compute Hybrid7 é mais curto,
+  mas não necessariamente mais barato para o trabalho gráfico concorrente.
+- Estratégias testadas sem ganho: atrasar o início do compute do XEFG via
+  timeline semaphore no layer (200/400 µs baixou a base para 71,9/71,4 FPS e
+  piorou o KMS); `VKD3D_CONFIG=no_staggered_submit` (KMS 1,36 ms, pior);
+  `VKD3D_SWAPCHAIN_IMAGES=4` (0,99 ms); `AllowedFrameAhead=2` (1,29 ms);
+  limites de taxa 138–144 (1,19–1,67 ms). Não há fila gráfica livre para
+  mover o blit, e reordenar/remover barreiras não é seguro sem prova de
+  dependências.
+
+### 8.4 Modos de apresentação e controles Linux testados
+
+- `VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE/MAILBOX/FIFO_RELAXED` realmente
+  alterou o modo Vulkan (0/1/3), mas não eliminou a alternância do Hybrid7:
+  KMS desvio 0,992/1,060/0,765–0,983 ms; repetição do FIFO_RELAXED deu 0,983,
+  então o 0,765 foi oscilação de fase. `FIFO` (auto) permaneceu o melhor
+  estável para Stock.
+- `VKD3D_SWAPCHAIN_LATENCY_FRAMES=1/2` (1,21/1,25 ms em FIFO; 0,98/1,12 ms em
+  FIFO_RELAXED) e `VKD3D_SWAPCHAIN_IMAGES=4` não ajudaram.
+- Atraso no `vkQueuePresentKHR` por paridade (layer de laboratório) ou no
+  submit do blit final: 150–800 µs não estabilizaram de forma reprodutível e
+  atrasos grandes derrubaram a taxa; o único resultado com base 75,9 FPS/KMS
+  0,368 ms não se repetiu em duas réplicas (72,7/0,978 e 72,4/1,139 ms).
+  Atraso de 2,5 ms por paridade quebrou a taxa para 137–141 Hz.
+- Editar `OptiScaler.ini` em disco durante a execução **não** reconfigura o
+  estado: `Config::Reload` é chamado apenas na inicialização/`LoadFromPath`,
+  não há watcher; é necessário reiniciar o jogo ou usar o menu. O controle
+  seguro é gerar um INI isolado com `tools/present/pacing_lab.py` (agora com
+  `--overlap` e limites 174–180 para 3×; rejeita `aftercapture` em 3×) e
+  iniciar uma sessão separada. Nenhum perfil original é editado.
+- O diagnóstico `--doctor` agora lê, somente leitura, `[FrameGen] Overlap`,
+  o multiplicador derivado das chaves conhecidas do OptiScaler, o
+  `VulkanPresentMode` e o backend de apresentação (xwayland/wayland/x11/
+  gamescope), e emite recomendações estruturadas (`presentation_policy`) sem
+  aplicar limites automáticos. Multiplicador desconhecido tem fallback seguro
+  e explícito; `aftercapture` em 3× é marcado como incompatível.
+
+### 8.5 Latência, 3× e PSO seletivo nesta rodada
+
+- Latência de software (não física): com `aftercapture`, o blit final chega à
+  GPU em mediana ~3,32 ms após o `vkQueuePresentKHR` no Hybrid7 (P95 3,57 ms),
+  contra ~3,81 ms (P95 4,99 ms) sem overlap na captura multi-fila; Stock com
+  aftercapture ~2,94 ms (P95 3,16 ms). O submit precede o Present call em
+  ~0,04–0,05 ms. Esse proxy não mede input-to-photon nem inclui o tempo de
+  captura de entrada; a estratégia de overlap mantém o jogo até um quadro à
+  frente da GPU, então latência física continua **não validada**.
+- 3×: controles 179 FPS sem overlap com KMS desvio 0,116–0,126 ms (Hybrid7 e
+  Stock, n=2 cada), P99 ~6,1–6,2 ms; com `aftercapture` piorou para
+  0,135–0,197 ms. `aftercapture` em 3× automático quebrou a relação (saída
+  144–168 Hz). 179 segue candidato local de 180 Hz VRR, não padrão universal.
+- PSO seletivo (`XEFG_RDNA2_SELECTIVE_PSO=1`): 2× Hybrid7 com aftercapture
+  manteve `pso_attempts=12` e `pso_create_us=140.671` (contra 28/381–417k),
+  base 72,65 FPS e KMS desvio 1,004 ms; 3× 179 com KMS desvio 0,118 ms e
+  `pso_create_us=128.512`. Inicialização fria/quente, recriação de swapchain,
+  mudança de resolução e reset de dispositivo ainda precisam de ensaio
+  dedicado.
+
+### 8.6 Limites desta rodada
+
+A eliminação completa da alternância com os **sete** despachos Hybrid7
+originais em 2× não foi obtida sem intervenção destrutiva; o resultado
+reprodutível é que a variante só-Flow (quatro camadas U-Net em Stock) fica em
+~0,22–0,34 ms, mas não preserva a máscara executada oficial. A política de
+apresentação permanece diagnóstica/recomendatória; controles opt-in continuam
+no `pacing_lab.py` (INI isolado) e não alteram perfis. Cenas dinâmicas
+(combate, cutscenes, menus, partículas), análise quadro a quadro de artefatos
+e latência física input-to-photon continuam pendentes.

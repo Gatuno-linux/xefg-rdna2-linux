@@ -209,11 +209,17 @@ O laboratório usa uma cópia do OptiScaler com FGInput NvngxFG e substituição
 XeMFG XMX. pacing_lab.py lê o INI e envia a variante para stdout. Mantenha o
 original separado. Exemplo para uma cópia descartável em monitor de 180 Hz:
 
-    python3 -B pacing_lab.py base.ini --multiplier 3 --limit 177 > lab.ini
+    python3 -B pacing_lab.py base.ini --multiplier 3 --limit 179 > lab.ini
+    python3 -B pacing_lab.py base.ini --multiplier 2 --overlap aftercapture > lab-2x.ini
 
-A opção --output 7 em 2× serve apenas para comparar o limitador simples com
-a seleção automática. A ferramenta não ativa FG no jogo, não modifica o
-runtime, não altera a máscara e não procura instalações.
+A opção `--output 7` em 2× serve apenas para comparar o limitador simples com
+a seleção automática. `--overlap` aceita `auto`, `off` e `aftercapture`
+(apenas em 2×; combinar `aftercapture` com 3× é rejeitado). Em 3×, `--limit`
+aceita 174–180; 179 FPS foi o melhor candidato local em 180 Hz VRR, mas não é
+um limite universal e 177 continua o histórico. A ferramenta exige que as
+chaves alteradas existam no INI e nunca edita o arquivo original; ela não
+ativa FG no jogo, não modifica o runtime, não altera a máscara e não procura
+instalações.
 
 Na camada Linux use XEFG_COPY_WORKER=1 junto de XEFG_CHAIN=1, XEFG_STAMP=1
 e XEFG_UPSTREAM=1. O evento recorder registra o comando, TID no namespace,

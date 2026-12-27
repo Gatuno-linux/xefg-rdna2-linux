@@ -307,14 +307,55 @@ class InstallerTest(unittest.TestCase):
         env = json.loads(result.stdout)["environment"]
         explicit = next(c for c in env["optiscaler_candidates"] if c["origin"] == "explicit")
         self.assertEqual(explicit["framegen_overlap"], "auto")
+        self.assertIsNone(explicit["framegen_multiplier"])
+        policy = json.loads(result.stdout)["presentation_policy"]
+        self.assertFalse(policy["applied"])
+        self.assertFalse(policy["limits_auto_applied"])
+        self.assertEqual(policy["optiscaler"][0]["status"], "unknown")
         self.assertEqual(snapshot_tree(target), before)
-        ini.write_text("[FrameGen]\nOverlap = aftercapture ; experimental\n", encoding="utf-8")
+        ini.write_text(
+            "[FrameGen]\nOverlap = aftercapture ; experimental\n"
+            "[DLSSG]\nOverrideInterpolationCount = 1\n"
+            "[V-Sync]\nVulkanPresentMode = 2\n", encoding="utf-8")
+        before = snapshot_tree(target)
         text = run_cli("--doctor", "--optiscaler-dir", target, "--payload-dir", payload,
-                       home=self.home)
+                       "--json", home=self.home)
         self.assert_rc(text, 0)
-        self.assertIn("[FrameGen] Overlap=aftercapture", text.stdout)
-        self.assertIn("docs/linux/FRAME_PACING.md", text.stdout)
-        self.assertEqual(install.read_framegen_overlap(ini), "aftercapture")
+        payload_json = json.loads(text.stdout)
+        explicit = next(c for c in payload_json["environment"]["optiscaler_candidates"]
+                        if c["origin"] == "explicit")
+        self.assertEqual(explicit["framegen_overlap"], "aftercapture")
+        self.assertEqual(explicit["framegen_multiplier"], 2)
+        self.assertEqual(explicit["vulkan_present_mode"], "fifo")
+        entry = payload_json["presentation_policy"]["optiscaler"][0]
+        self.assertEqual(entry["status"], "experimental-candidate")
+        self.assertTrue(any("Stock +7,4%" in r for r in entry["recommendations"]))
+        plain = run_cli("--doctor", "--optiscaler-dir", target, "--payload-dir", payload,
+                        home=self.home)
+        self.assert_rc(plain, 0)
+        self.assertIn("Overlap=aftercapture", plain.stdout)
+        self.assertIn("FG≈2×", plain.stdout)
+        self.assertIn("candidato experimental", plain.stdout)
+        self.assertEqual(snapshot_tree(target), before)
+        ini.write_text("[FrameGen]\nOverlap = aftercapture\n[DLSSG]\nOverrideInterpolationCount = 2\n",
+                       encoding="utf-8")
+        result = run_cli("--doctor", "--optiscaler-dir", target, "--payload-dir", payload,
+                         "--json", home=self.home)
+        self.assert_rc(result, 0)
+        entry = json.loads(result.stdout)["presentation_policy"]["optiscaler"][0]
+        self.assertEqual(entry["multiplier"], 3)
+        self.assertEqual(entry["status"], "incompatible")
+        ini.write_text("[FrameGen]\nOverlap = off\n[DLSSG]\nOverrideInterpolationCount = 2\n",
+                       encoding="utf-8")
+        result = run_cli("--doctor", "--optiscaler-dir", target, "--payload-dir", payload,
+                         "--json", home=self.home)
+        self.assert_rc(result, 0)
+        entry = json.loads(result.stdout)["presentation_policy"]["optiscaler"][0]
+        self.assertEqual(entry["status"], "info")
+        self.assertTrue(any("179 FPS" in r for r in entry["recommendations"]))
+        self.assertEqual(install.read_framegen_overlap(ini), "off")
+        self.assertEqual(install.derive_fg_multiplier({"xefg.interpolationcount": "2"}), (3, "xefg.interpolationcount"))
+        self.assertEqual(install.derive_fg_multiplier({"dlssg.overrideinterpolationcount": "auto"}), (None, None))
         ini.write_text("[Outro]\nOverlap = aftercapture\n", encoding="utf-8")
         self.assertIsNone(install.read_framegen_overlap(ini))
 

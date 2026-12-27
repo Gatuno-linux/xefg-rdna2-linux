@@ -122,29 +122,148 @@ def sanitize_text(text: str) -> str:
     return text
 
 
-def read_framegen_overlap(ini: Path) -> str | None:
-    """Lê somente [FrameGen] Overlap de OptiScaler.ini, sem escrever nada."""
+_INI_SETTINGS_SECTIONS = {
+    "framegen": {"overlap", "ftinput"},
+    "dlssg": {"overrideinterpolationcount", "interpolationcount"},
+    "xefg": {"interpolationcount"},
+    "v-sync": {"vulkanpresentmode", "vsyncthroughvulkan"},
+    "nvngxfg": {"upgradeswapchain"},
+    "framerate": {"frameratelimit"},
+}
+
+
+def read_optiscaler_settings(ini: Path) -> dict[str, str]:
+    """Lê somente chaves conhecidas de OptiScaler.ini; nunca escreve no arquivo."""
     try:
         if ini.is_symlink() or not ini.is_file():
-            return None
+            return {}
         with ini.open("r", encoding="utf-8", errors="replace") as handle:
             data = handle.read(512 * 1024)
     except OSError:
-        return None
+        return {}
     section = ""
+    values: dict[str, str] = {}
     for raw in data.splitlines():
         line = raw.strip()
         header = re.fullmatch(r"\[([^\]]+)\]", line)
         if header:
             section = header.group(1).strip().lower()
             continue
-        if section != "framegen" or line.startswith((";", "#")) or "=" not in line:
+        if line.startswith((";", "#")) or "=" not in line:
+            continue
+        wanted = _INI_SETTINGS_SECTIONS.get(section)
+        if not wanted:
             continue
         key, _, value = line.partition("=")
-        if key.strip().lower() == "overlap":
-            value = value.split(";", 1)[0].strip()
-            return sanitize_text(value)[:32] if value else None
-    return None
+        key = key.strip().lower()
+        if key not in wanted or f"{section}.{key}" in values:
+            continue
+        value = value.split(";", 1)[0].split("#", 1)[0].strip()
+        if value:
+            values[f"{section}.{key}"] = sanitize_text(value)[:64]
+    return values
+
+
+def read_framegen_overlap(ini: Path) -> str | None:
+    """Lê somente [FrameGen] Overlap de OptiScaler.ini, sem escrever nada."""
+    return read_optiscaler_settings(ini).get("framegen.overlap")
+
+
+def _ini_int(value: object) -> int | None:
+    if not isinstance(value, str) or not re.fullmatch(r"\d+", value.strip()):
+        return None
+    return int(value.strip(), 10)
+
+
+def derive_fg_multiplier(settings: dict[str, str]) -> tuple[int | None, str | None]:
+    """Deriva o multiplicador (2×, 3×...) das chaves conhecidas do OptiScaler."""
+    for key, maximum in (("dlssg.overrideinterpolationcount", 5),
+                         ("dlssg.interpolationcount", 5),
+                         ("xefg.interpolationcount", 3)):
+        value = _ini_int(settings.get(key))
+        if value is not None and 1 <= value <= maximum:
+            return value + 1, key
+    return None, None
+
+
+def detect_presentation_backend() -> str:
+    if os.environ.get("GAMESCOPE_WAYLAND_DISPLAY"):
+        return "gamescope"
+    wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
+    display = bool(os.environ.get("DISPLAY"))
+    if wayland and display:
+        return "xwayland"
+    if wayland:
+        return "wayland"
+    if display:
+        return "x11"
+    return "unknown"
+
+
+def build_presentation_policy(backend: str, candidates: list[dict]) -> dict:
+    """Recomendações somente leitura; não grava INI e não aplica limites universais."""
+    entries = []
+    for item in candidates:
+        if not item.get("has_ini"):
+            continue
+        multiplier = item.get("framegen_multiplier")
+        overlap = (item.get("framegen_overlap") or "").strip().lower()
+        present_mode = item.get("vulkan_present_mode")
+        recommendations: list[str] = []
+        status = "info"
+        if overlap == "aftercapture" and multiplier == 2:
+            status = "experimental-candidate"
+            recommendations.append(
+                "2× + Overlap=aftercapture: candidato experimental; ganho medido no FFXVI "
+                "(Stock +7,4% base e KMS std −83%; Hybrid7 +5,5% base e KMS std −35%, com "
+                "alternância residual). Validar em outras cenas; não editar o perfil original.")
+        elif overlap == "aftercapture" and multiplier is not None and multiplier >= 3:
+            status = "incompatible"
+            recommendations.append(
+                "Overlap=aftercapture não deve ser usado em 3×+: em 179 FPS piora o pacing "
+                "(0,116→0,140 ms Hybrid7; 0,121→0,166 ms Stock) e em 3× automático quebra a "
+                "relação 3× (saída cai para 144–168 Hz). Usar Overlap=auto/off.")
+        elif multiplier == 3:
+            recommendations.append(
+                "3×: 179 FPS foi o melhor candidato local em 180 Hz VRR (KMS std ~0,12 ms, "
+                "P99 ~6,1 ms), sem overlap; 177 é o valor histórico. Não é limite universal: "
+                "validar cena/refresh e nunca combinar 179 com aftercapture.")
+        elif multiplier == 2:
+            recommendations.append(
+                "2×: Overlap=auto/off é o padrão; Overlap=aftercapture é candidato experimental "
+                "quando a GPU é o limitador (ver docs/linux/FRAME_PACING.md).")
+        elif overlap == "aftercapture":
+            status = "unknown"
+            recommendations.append(
+                "Overlap=aftercapture está definido, mas o multiplicador de FG não foi "
+                "identificado no INI; tratar como configuração desconhecida, validar "
+                "manualmente e não aplicar limite automático.")
+        else:
+            status = "unknown"
+            recommendations.append(
+                "Multiplicador de FG não identificado no INI; manter padrões e medir em "
+                "execução. Nenhum limite automático será aplicado.")
+        if present_mode and present_mode not in ("fifo", "fifo_relaxed"):
+            recommendations.append(
+                f"Modo de apresentação forçado ({present_mode}): validar VRR/KMS e tearing; "
+                "em FFXVI os modos IMMEDIATE/MAILBOX/FIFO_RELAXED não eliminaram a alternância "
+                "do Hybrid7.")
+        entries.append({
+            "path": item.get("path"),
+            "multiplier": multiplier,
+            "overlap": item.get("framegen_overlap"),
+            "present_mode": present_mode,
+            "status": status,
+            "recommendations": recommendations,
+        })
+    return {
+        "backend": backend,
+        "applied": False,
+        "limits_auto_applied": False,
+        "note": ("Somente diagnóstico; o instalador e a GUI não editam OptiScaler.ini nem "
+                 "aplicam limites universais com base no monitor de 180 Hz."),
+        "optiscaler": entries,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -755,7 +874,21 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
                 "path_obj": root, "exists": root.is_dir()}
         ini = root / "OptiScaler.ini"
         item["has_ini"] = ini.is_file() and not ini.is_symlink()
-        item["framegen_overlap"] = read_framegen_overlap(ini) if item["has_ini"] else None
+        settings = read_optiscaler_settings(ini) if item["has_ini"] else {}
+        item["framegen_overlap"] = settings.get("framegen.overlap")
+        multiplier, multiplier_source = derive_fg_multiplier(settings)
+        item["framegen_multiplier"] = multiplier
+        item["framegen_multiplier_source"] = multiplier_source
+        present_raw = settings.get("v-sync.vulkanpresentmode")
+        present_num = _ini_int(present_raw)
+        item["vulkan_present_mode"] = ({
+            0: "immediate", 1: "mailbox", 2: "fifo", 3: "fifo_relaxed",
+            1000361000: "fifo_latest_ready",
+        }.get(present_num) if present_num is not None else None)
+        item["framegen_ftinput"] = settings.get("framegen.ftinput")
+        item["vsync_through_vulkan"] = settings.get("v-sync.vsyncthroughvulkan")
+        item["upgrade_swapchain"] = settings.get("nvngxfg.upgradeswapchain")
+        item["framerate_limit"] = settings.get("framerate.frameratelimit")
         lib = root / "libxess_fg.dll"
         if not lib.is_file():
             lib = root / "OptiScaler" / "libxess_fg.dll"
@@ -775,16 +908,22 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
     for name, folder in (("faugus", "faugus-launcher"), ("heroic", "heroic"), ("lutris", "lutris")):
         launchers[name].extend(base / folder for base in (config, data) if (base / folder).is_dir())
     launchers["faugus"].extend(_known_dirs(home, (".var/app/io.github.Faugus.faugus-launcher",)))
+    session = {"type": os.environ.get("XDG_SESSION_TYPE", "desconhecido"),
+               "kde": "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":"),
+               "gamescope_hint": bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")),
+               "wayland_display_set": bool(os.environ.get("WAYLAND_DISPLAY")),
+               "display_set": bool(os.environ.get("DISPLAY")),
+               "presentation_backend": detect_presentation_backend()}
     return {
         "search_truncated": truncated,
         "packages": _arch_versions(),
         "overrides": _graphics_overrides(),
         "platform": {"system": os.uname().sysname, "machine": os.uname().machine,
                      "kernel": os.uname().release, "distro": read_distro()},
-        "session": {"type": os.environ.get("XDG_SESSION_TYPE", "desconhecido"),
-                    "kde": "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":"),
-                    "gamescope_hint": bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")),
-                    "wayland_display_set": bool(os.environ.get("WAYLAND_DISPLAY"))},
+        "session": session,
+        "presentation_policy": build_presentation_policy(
+            session["presentation_backend"],
+            [{key: value for key, value in item.items() if key != "path_obj"} for item in candidates]),
         "gpu": gpu,
         "vulkan": detect_vulkan(),
         "steam": {"native": bool(steam_native), "flatpak": bool(steam_flatpak),
@@ -1802,12 +1941,32 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
         for item in candidates:
             status = "com OptiScaler.ini" if item["has_ini"] else "sem OptiScaler.ini"
             lines.append(f"  - {item['path']} ({item['origin']}, {status})")
-            if item.get("framegen_overlap"):
-                lines.append(
-                    f"    [FrameGen] Overlap={item['framegen_overlap']} "
-                    "(opção experimental do OptiScaler; ganho medido em 2×, ver docs/linux/FRAME_PACING.md)")
+            if item["has_ini"]:
+                details = []
+                if item.get("framegen_overlap"):
+                    details.append(f"Overlap={item['framegen_overlap']}")
+                if item.get("framegen_multiplier"):
+                    details.append(f"FG≈{item['framegen_multiplier']}×")
+                if item.get("vulkan_present_mode"):
+                    details.append(f"VulkanPresentMode={item['vulkan_present_mode']}")
+                if details:
+                    lines.append("    " + ", ".join(details))
     else:
         lines.append("OptiScaler: não encontrado nos caminhos conhecidos (nenhuma pasta com OptiScaler.ini); use --optiscaler-dir PATH")
+    policy = env["presentation_policy"]
+    lines.append(f"Apresentação: backend={policy['backend']}; política somente leitura, "
+                 "limites automáticos=não; recomendações:")
+    if policy["optiscaler"]:
+        for entry in policy["optiscaler"]:
+            mult_text = f"{entry['multiplier']}×" if entry["multiplier"] else "desconhecido"
+            lines.append(f"  - {entry['path']}: status={entry['status']}, "
+                         f"FG={mult_text}, "
+                         f"Overlap={entry['overlap'] or 'não definido'}, "
+                         f"PresentMode={entry['present_mode'] or 'auto'}")
+            for recommendation in entry["recommendations"]:
+                lines.append(f"    * {recommendation}")
+    else:
+        lines.append("  - nenhum OptiScaler.ini com chaves de FrameGen/pacing analisado")
     tools = env["tools"]
     missing = [name for name in ("git", "wine", "vulkaninfo", "dxc", "glslangValidator")
                if not tools.get(name)]
@@ -1829,7 +1988,8 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
     if len(cards) and not env["gpu"]["reference_found"]:
         lines.append("[INFO] Instalação não modifica OptiScaler.ini nem fixa perfis; o runtime decide pela GPU ativa.")
     text = "\n".join(lines)
-    return rc, {"environment": env, "payload_available": payload_available, "text": text}, text
+    return rc, {"environment": env, "presentation_policy": env["presentation_policy"],
+                "payload_available": payload_available, "text": text}, text
 
 
 def _write_report(path: Path, text: str) -> None:
@@ -2433,6 +2593,7 @@ def _main(argv=None) -> int:
             rendered = _json_payload({
                 "tool": TOOL_NAME, "version": VERSION, "exit_code": rc,
                 "payload_available": data["payload_available"],
+                "presentation_policy": data["presentation_policy"],
                 "environment": env, "text": text,
             })
             print(rendered)

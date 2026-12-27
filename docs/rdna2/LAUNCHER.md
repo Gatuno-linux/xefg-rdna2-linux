@@ -44,6 +44,15 @@ não é modificado. Para forçar `stock` explicitamente, use o modo `stock`
 (`XEFG_RDNA2_PROFILE=stock`); remover o launcher devolve o controle ao
 `OptiScaler.ini` / padrão do dispositivo.
 
+Diagnóstico opcional de despachos (fora do fluxo normal): `XEFG_DISPATCH_DUMP=1`
+com `XEFG_DISPATCH_DUMP_AT`/`COUNT` grava `dispatch_graph_*.tsv` com os 44
+despachos por `XeFG::Execute` (incluindo rotas Stock desde a rodada 2);
+`XEFG_DISPATCH_DUMP_RESOURCES=0` desliga os hooks de descritores que causavam
+queda de FPS no laboratório e `XEFG_DISPATCH_DUMP_BARRIER=1` insere uma
+barreira UAV antes do timestamp final. No RADV/vkd3d os timestamps individuais
+por despacho são ruidosos (medem progresso do command processor); use apenas
+os totais de grupo e o `wmma_gpu_bench` para comparar rotas.
+
 ## Arquivos manuais e concorrência
 
 - Se `dlssg_to_xefg_ab.txt` já existir (regular ou symlink, inclusive quebrado),

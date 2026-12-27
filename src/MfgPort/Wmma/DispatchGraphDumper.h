@@ -96,10 +96,13 @@ public:
             dumpAt_ = 1u;
         dumpCount_ = std::clamp(ReadEnvU32(L"XEFG_DISPATCH_DUMP_COUNT", 1u), 1u, kMaxDumpCount);
 
-        InstallDeviceDescriptorHooks(device);
+        resources_ = ReadEnvDefaultOn(L"XEFG_DISPATCH_DUMP_RESOURCES");
+        barrierBeforeEnd_ = ReadEnvU32(L"XEFG_DISPATCH_DUMP_BARRIER", 0u) != 0u;
+        if (resources_)
+            InstallDeviceDescriptorHooks(device);
         enabled_.store(true, std::memory_order_release);
         if (logFn_)
-            logFn_("dispatch_dump", "\"state\":\"armed\",\"dump_at\":" + std::to_string(dumpAt_) + ",\"dump_count\":" + std::to_string(dumpCount_));
+            logFn_("dispatch_dump", "\"state\":\"armed\",\"dump_at\":" + std::to_string(dumpAt_) + ",\"dump_count\":" + std::to_string(dumpCount_) + ",\"resources\":" + (resources_ ? "true" : "false") + ",\"barrier\":" + (barrierBeforeEnd_ ? "true" : "false"));
     }
 
     void TagProviderPso(ID3D12PipelineState* pso, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc) noexcept
@@ -273,10 +276,13 @@ public:
         }
 
         // Resolve descriptor table slots for param 0 and param 1.
-        const uint32_t p0Slots = (layer1Based > 0u) ? 3u : 4u;
-        const uint32_t p1Slots = (layer1Based > 0u) ? 3u : 4u;
-        AppendTableResourcesUnlocked(0u, param0TablePtr, p0Slots, rec.resources);
-        AppendTableResourcesUnlocked(1u, param1TablePtr, p1Slots, rec.resources);
+        if (resources_)
+        {
+            const uint32_t p0Slots = (layer1Based > 0u) ? 3u : 4u;
+            const uint32_t p1Slots = (layer1Based > 0u) ? 3u : 4u;
+            AppendTableResourcesUnlocked(0u, param0TablePtr, p0Slots, rec.resources);
+            AppendTableResourcesUnlocked(1u, param1TablePtr, p1Slots, rec.resources);
+        }
 
         cur.records.push_back(std::move(rec));
 
@@ -290,6 +296,12 @@ public:
         if (!IsCapturing() || !list || idx == UINT32_MAX || idx >= kMaxDumpDispatches)
             return;
         std::lock_guard lock(mutex_);
+        if (barrierBeforeEnd_)
+        {
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            list->ResourceBarrier(1u, &b);
+        }
         if (!captures_.empty() && queryHeap_)
             list->EndQuery(queryHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, captures_.back().queryBase + idx * 2u + 1u);
     }
@@ -336,6 +348,15 @@ private:
         const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
         return len > 0 && len < std::size(buf) &&
                (buf[0] == L'1' || _wcsicmp(buf, L"on") == 0 || _wcsicmp(buf, L"true") == 0);
+    }
+
+    static bool ReadEnvDefaultOn(const wchar_t* name) noexcept
+    {
+        wchar_t buf[16]{};
+        const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+        if (len == 0 || len >= std::size(buf))
+            return true;
+        return !(buf[0] == L'0' || _wcsicmp(buf, L"false") == 0 || _wcsicmp(buf, L"off") == 0);
     }
 
     static uint32_t ReadEnvU32(const wchar_t* name, uint32_t fallback) noexcept
@@ -730,6 +751,8 @@ private:
     UINT descInc_{0};
     uint32_t dumpAt_{kDefaultDumpAt};
     uint32_t dumpCount_{1};
+    bool resources_{true};
+    bool barrierBeforeEnd_{false};
     uint32_t execCount_{0};
     uint32_t barriersSinceLast_{0};
     uint64_t boundHeapGpuStart_{0};

@@ -38,10 +38,17 @@ ainda existe e associa o OptiScaler encontrado dentro do jogo. Caminhos são
 exibidos com `~`; saves, prefixos e credenciais não são lidos nem exibidos.
 
 `--doctor` também é somente leitura: quando encontra um `OptiScaler.ini`, ele
-exibe o valor atual de `[FrameGen] Overlap` (campo `framegen_overlap` no
-`--json`) e aponta para [FRAME_PACING.md](FRAME_PACING.md). O instalador não
-grava essa opção; `Overlap=aftercapture` é experimental, tem ganho medido em
-2× com Stock e Hybrid7 e não deve ser usado em 3×.
+exibe `[FrameGen] Overlap`, o multiplicador de FG derivado das chaves
+conhecidas (`OverrideInterpolationCount`/`InterpolationCount`), o
+`VulkanPresentMode` e o backend de apresentação (xwayland/wayland/x11/
+gamescope). O JSON inclui `presentation_policy` com recomendações e fallback
+seguro para multiplicador desconhecido; o instalador não grava essas opções
+nem aplica limites automáticos. `Overlap=aftercapture` é experimental, tem
+ganho medido em 2× com Stock e Hybrid7, não deve ser usado em 3× e nunca é
+combinado com 179 FPS pelo diagnóstico. Para gerar um INI isolado de teste,
+`python3 -B tools/present/pacing_lab.py base.ini --multiplier 2 --overlap
+aftercapture` (ou `--multiplier 3 --limit 179`, sem aftercapture) escreve a
+variante em stdout; o perfil original permanece intacto.
 
 ## Garantias
 

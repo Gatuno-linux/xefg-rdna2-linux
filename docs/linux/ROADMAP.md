@@ -19,13 +19,13 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
 | Fase | Escopo | Estado | Evidência / pendência |
 | --- | --- | --- | --- |
 | 0 | Reconciliação do histórico, roadmap e ferramentas de laboratório | **Validado em laboratório** | `tools/present/` integrado; replay do pacote da fase 1 aprovado; história de builds separada em [BENCHMARKS.md](BENCHMARKS.md). |
-| 1 | Pacing Linux, espera do Streamline e assimetria real/gerado | **Medido em jogo; experimental** | Build real `fe4f1b4cc999` em FFXVI: 2× Hybrid7/Stock reproduzem alternância KMS (~1,8 ms de desvio, `lag1` ≈ −0,995); causa imediata localizada na fila gráfica única (família 0: render + blits) com `XeFG::Execute` na compute 1. `Overlap=aftercapture` do OptiScaler em 2×: Stock +7,4% base e desvio KMS −83% (0,306 ms), Hybrid7 +5,5% base e desvio −35% (1,128 ms, alternância residual); 3× 179 fica levemente pior com overlap e 3× auto não deve usar overlap. `XEFG_VK_GENERATED_BIAS_US` continua inerte no D3D12/vkd3d. |
-| 2 | Backend Vulkan e interoperação | **Implementado; rota D3D12/vkd3d validada em jogo** | `VulkanHost` ignora instâncias/dispositivos DXVK/VKD3D; FFXVI executa D3D12 DP4a/Hybrid7 com WMMA via vkd3d-proton (`wmma_adapter_probe source=vkd3d_physical_device`, `1002:73A5`, `dxgi_spoofed=true`). Sem benchmark em título com host Vulkan nativo nem transferência de swapchain Vulkan neste ciclo. |
-| 3 | Especialização RDNA 2 | **Validado em jogo** | Hybrid7 oficial `0x1C238` e Stock preservados; 2× Hybrid7 +0,85% de taxa base contra Stock; 3× confirma o par `0x0001C238`/`0x00000238` com `hybrid7_pair_observed=true`; `XEFG_RDNA2_SELECTIVE_PSO=1` reduz PSOs 28→12 e tempo de criação ~60–70%, mantém os sete despachos e segue experimental/desligado. |
-| 4 | Memória e sincronização | **Investigado; opt-in sem ganho** | Cache de progresso da fence privada (`XEFG_RDNA2_FENCE_CACHE=1`) testado em jogo 2×: 3 acertos em ~3.765 leituras, sem mudança mensurável; testes ASan/UBSan passam. Nenhuma alteração de ordem, blit ou barreira; não promover. |
-| 5 | Proton, Wine, RADV, KDE/Wayland | **Validado em jogo em XWayland; cobertura adicional necessária** | CachyOS kernel `7.4.0-6-cachyos`, Mesa RADV `26.3.3`, GE-Proton11-19, KWin Wayland; XWayland em tela cheia (VRR ligado) e janela (VRR desligado) medidos no build novo. Wayland nativo e Gamescope permanecem com evidência histórica; a tentativa de automação nativa no build novo não teve foco confiável. |
-| 6 | Instalador e doctor | **Implementado; validado em laboratório** | `install.sh`, `tools/install.py`, `tools/verify_install.py`; transações, lock, rollback, relatório sanitizado, `--doctor/--status/--list-games/--list-profiles/--json`. O `--doctor` lê e informa `[FrameGen] Overlap` do `OptiScaler.ini` sem escrever no arquivo. |
-| 7 | Interface gráfica KDE | **MVP implementado; compilado e testado headless** | `gui/` em Qt 6/QML/Kirigami reutiliza `tools/install.py --json`, detecta jogos Steam/Faugus, mostra ambiente/perfis/pacing e ações confirmadas; falta revisão visual em sessão KDE e acessibilidade. Desktop/ícone e wrappers já são gerados pelo pacote local. |
+| 1 | Pacing Linux, espera do Streamline e assimetria real/gerado | **Medido em jogo; residual do Hybrid7 aberto** | Build real `fe4f1b4cc999`: `Overlap=aftercapture` em 2× continua sendo o único ganho robusto (Stock +7,4% base/KMS std −83% para 0,306 ms; Hybrid7 +5,5%/−35% para 1,128 ms). Rodada 2: a alternância residual do Hybrid7 pleno vem de o compute terminar (~2,9 ms) antes do lote gráfico concorrente (~3,07 ms), expondo uma corrida de ordem de ~0,1 ms entre o blit de apresentação e o lote do jogo na fila gráfica única; a variante só-Flow (`XEFG_WMMA_LAYER_OFF=unet`) fica em 0,22–0,34 ms mas não preserva os sete despachos. 3× 179 sem overlap segue em 0,116–0,126 ms; aftercapture piora 3× e quebra 3× auto. `XEFG_VK_GENERATED_BIAS_US` continua inerte no D3D12/vkd3d. |
+| 2 | Backend Vulkan e interoperação | **Implementado; rota D3D12/vkd3d validada em jogo** | `VulkanHost` ignora DXVK/VKD3D; FFXVI usa D3D12 DP4a/Hybrid7 via vkd3d-proton (`1002:73A5`). Rodada 2 mapeou a topologia: família 0 com 1 fila gráfica e família 1 com 4 filas compute/transfer; há concorrência real (XeFG ~2,9–3,3 ms sobreposto ao lote gráfico ~2,8–3,1 ms, GPU 99%). Modos de apresentação forçados, `VKD3D_SWAPCHAIN_LATENCY_FRAMES/IMAGES`, `no_staggered_submit` e atraso de início do compute não melhoraram; sem título com host Vulkan nativo. |
+| 3 | Especialização RDNA 2 | **Validado em jogo; instrumentação parcial** | Hybrid7 oficial `0x1C238` e Stock preservados; 3× confirma `0x0001C238`/`0x00000238`. Rodada 2: 44 despachos por `XeFG::Execute` (28 mapeados + 16 Stock internos); os sete programas oficiais continuam executando. `XEFG_RDNA2_SELECTIVE_PSO=1` confirmou 12 tentativas e ~140 ms/129 ms de criação (2×/3×). A duração individual confiável por despacho e o mapeamento VGPR/SGPR/LDS ainda dependem de profiler RADV/ACO; timestamps D3D12 atuais são ruidosos por despacho. |
+| 4 | Memória e sincronização | **Investigado; opt-in sem ganho** | Cache de progresso da fence privada (`XEFG_RDNA2_FENCE_CACHE=1`) testado em jogo 2×: 3 acertos em ~3.765 leituras, sem mudança mensurável; testes ASan/UBSan passam. Nenhuma alteração de ordem, blit ou barreira; não promover. A corrida de ordem do blit de apresentação foi identificada, mas reordenar/remover barreiras sem prova de dependências não foi feito. |
+| 5 | Proton, Wine, RADV, KDE/Wayland | **Validado em jogo em XWayland; cobertura dinâmica pendente** | CachyOS kernel `7.4.0-6-cachyos`, Mesa RADV `26.3.3`, GE-Proton11-19, KWin Wayland; XWayland em tela cheia (VRR) e janela. Rodada 2 testou `VKD3D_SWAPCHAIN_PRESENT_MODE` (0/1/3 reais), latência/imagens, `no_staggered_submit`, delays em layer e marcadores de apresentação; nenhum eliminou a alternância do Hybrid7. Cenas dinâmicas (combate, cutscenes, menus, partículas), Wayland nativo e Gamescope permanecem pendentes. |
+| 6 | Instalador e doctor | **Implementado; validado em laboratório** | `install.sh`, `tools/install.py`, `tools/verify_install.py`; transações, lock, rollback, relatório sanitizado, `--doctor/--status/--list-games/--list-profiles/--json`. Rodada 2: `--doctor` lê somente leitura `Overlap`, multiplicador derivado, `VulkanPresentMode` e backend de apresentação, e emite `presentation_policy` com recomendações/fallback seguro, sem escrever no INI nem aplicar limites automáticos. `pacing_lab.py` aceita `--overlap` e limites 3× 174–180, rejeita `aftercapture` em 3×. |
+| 7 | Interface gráfica KDE | **MVP implementado; testado headless** | `gui/` em Qt 6/QML/Kirigami reutiliza `tools/install.py --json`, detecta jogos Steam/Faugus, mostra ambiente/perfis/pacing e ações confirmadas. Rodada 2 atualizou textos e comandos de pacing (2× aftercapture experimental; 3× 179 sem overlap; limitações do bias e modos forçados). Falta revisão visual em sessão KDE real e acessibilidade; smoke headless permanece pendente de reexecução nesta rodada. |
 | 8 | Build e distribuição | **Cross-build PE validado; empacotamento local validado** | DLL/ASI PE32+ x64 reais `fe4f1b4cc999` (25/25 exports da DLL e 2/2 do ASI via `CheckExports.py`), executados em FFXVI em cópias isoladas; `tools/package-linux.py` + `makepkg` locais validados. Binários, dados MFG e capturas ficam fora do Git e não são publicados. |
 
 ## Evidências do build real (27/12/2026)
@@ -81,26 +81,44 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
    física de latência. Detalhes completos e limites em
    [BENCHMARKS.md](BENCHMARKS.md) e [FRAME_PACING.md](FRAME_PACING.md).
 
+8. **Rodada 2 (27/12/2026):** causa residual do Hybrid7 2× localizada na
+   disputa de ordem do blit de apresentação (~0,1 ms) na fila gráfica única,
+   exposta quando o compute Hybrid7 (~2,9 ms) termina antes do lote gráfico
+   concorrente (~3,07 ms); Stock/só-Flow ficam suaves (KMS std 0,22–0,34 ms)
+   mas só-Flow não preserva os sete despachos. `XeFG::Execute` tem 44
+   despachos (28 mapeados + 16 Stock internos); timestamps por despacho via
+   vkd3d/RADV são ruidosos e exigem profiler de baixo nível. Modos de
+   apresentação forçados (0/1/3), `VKD3D_SWAPCHAIN_LATENCY_FRAMES/IMAGES`,
+   `no_staggered_submit`, atrasos de compute/blit em layer e paridade não
+   eliminaram a alternância; um outlier 75,9 FPS/0,368 ms não se reproduziu.
+   O `--doctor` ganhou `presentation_policy` somente leitura (multiplicador,
+   overlap, modo Vulkan, backend, fallback seguro) e o `pacing_lab.py`
+   passou a gerar variantes isoladas com `--overlap` e 3× 174–180 (rejeita
+   aftercapture em 3×). PSO seletivo revalidado (12 tentativas, ~140/129 ms).
+   Latência de software proxy: aftercapture Hybrid7 ~3,32 ms mediano do
+   Present à conclusão GPU do blit vs ~3,81 ms sem overlap; latência física
+   input-to-photon continua não medida.
+
 ## Próximos passos técnicos
 
-1. Validar `Overlap=aftercapture` em 2× em outras cenas com movimento de
-   câmera, combate, menus e cutscenes, com ABBA de cena controlada e análise
-   quadro a quadro de artefatos; medir latência física de entrada/present e
-   explicar/estabilizar a alternância VRR residual de Hybrid7. A opção segue
-   experimental e fora de perfis originais; o `--doctor` apenas exibe o valor.
-2. Validar `FramerateLimit=179` (3×, 180 Hz) em outras cenas, cargas,
-   resoluções e taxas de atualização; manter 177 como valor histórico e não
-   aplicar 179 automaticamente sem nova evidência. Não combinar 179 ou 3×
-   automático com `Overlap=aftercapture`.
-3. Exercitar `XEFG_VK_GENERATED_BIAS_US` em um título com host Vulkan nativo
-   que use o `PresentPacer`; no FFXVI D3D12 o resultado é inerte. Sem ganho
-   comprovado, manter desligado e documentar o limite.
-4. Reavaliar `XEFG_RDNA2_SELECTIVE_PSO=1` em mais cenas e considerar
-   promoção somente após ABBA e verificação de qualidade; `FENCE_CACHE`
-   permanece desligado por falta de ganho mensurável.
-5. Continuar as fases 2–7: cobertura de identidade PCI em outras RX 6000,
-   testes de instalação/doctor, revisão visual da GUI em Plasma real
-   (DPI fracionária, acessibilidade) e refinamento do pacote local.
+1. Encontrar agendamento/apresentação que estabilize o Hybrid7 pleno (sete
+   despachos `0x1C238`) em 2× sem sacrifício de throughput/latência; a variante
+   só-Flow é apenas experimental. Investigar a corrida de ~0,1 ms na fila
+   gráfica única com um layer/interface segura e medir latência física.
+2. Validar `Overlap=aftercapture` em 2× em cenas dinâmicas (câmera lenta/rápida,
+   combate, cutscenes, menus, partículas) com ABBA controlado e análise quadro
+   a quadro de artefatos; medir latência física e testar Wayland nativo/Gamescope.
+3. Obter profiling RADV/ACO de baixo nível por despacho Hybrid7 (VGPR/SGPR/LDS,
+   cache/banda, ocupação de waves) e estudar variantes internas dos shaders sem
+   alterar silenciosamente a máscara oficial; manter referência original.
+4. Validar `FramerateLimit=179` (3×, 180 Hz, sem overlap) em outras cenas,
+   cargas, resoluções e taxas de atualização; manter 177 como valor histórico e
+   não aplicar 179 automaticamente nem combinar com aftercapture.
+5. Consolidar PSO seletivo (frio/quente, resize, troca 2×↔3×, reset de
+   dispositivo, shaders desconhecidos); manter `FENCE_CACHE` desligado.
+6. Exercitar `XEFG_VK_GENERATED_BIAS_US` apenas em host Vulkan nativo;
+   continuar integração/instalação/GUI (revisão visual em Plasma real,
+   acessibilidade) e cobertura de outras RX 6000.
 
 ## Artefatos e limites
 

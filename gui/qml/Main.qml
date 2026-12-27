@@ -80,11 +80,11 @@ Controls.ApplicationWindow {
             mode: "Modo",
             mode2: "2× (automático)",
             mode3: "3× (experimental)",
-            pacing2: "2×: manter automático. A alternância curta/longa persiste e acompanha a assimetria de conclusão GPU (~2 ms entre real e gerado). Não promova limitador simples, fila única, Reflex desligado ou aquisição antecipada como correção.",
-            pacing3: "3×: em 180 Hz, o candidato histórico de 177 FPS (OverrideInterpolationCount=2 e FramerateLimit=177) reduziu o desvio KMS de ~0,335 para ~0,215 ms nesta cena. Continua experimental e não é aplicado automaticamente.",
+            pacing2: "2×: o candidato experimental é Overlap=aftercapture em cópia isolada do INI (Stock: +7,4% base e desvio KMS 1,831→0,306 ms; Hybrid7: +5,5% base e desvio 1,732→1,128 ms, com alternância residual). Não edite o perfil original nem use aftercapture em 3×; limite de taxa não melhorou o pacing.",
+            pacing3: "3×: em 180 Hz, o melhor candidato local sem overlap foi 179 FPS (OverrideInterpolationCount=2 e FramerateLimit=179; desvio KMS ~0,12 ms, P99 ~6,1 ms). 177 é o valor histórico; não é limite universal e aftercapture não deve ser combinado com 3×.",
             labCommand: "Comando de laboratório (não executado por esta janela)",
             labBase: "Copie o OptiScaler.ini para uma pasta descartável e use o comando; nunca edite o perfil original.",
-            biasNote: "XEFG_VK_GENERATED_BIAS_US (0–4000 µs) é experimental, desligado por padrão e ainda não foi testado em jogo nesta árvore.",
+            biasNote: "XEFG_VK_GENERATED_BIAS_US (0–4000 µs) é experimental, desligado por padrão e ficou inerte no caminho D3D12/vkd3d; testar somente em host Vulkan nativo. O modo de apresentação forçado (0/1/3) não removeu a alternância do Hybrid7 nos testes FFXVI.",
             limits: "Limites: KMS mede vblank; não mede pixels, latência física nem descarte individual. Valide em cópias isoladas.",
             logTitle: "Log das operações",
             busy: "Executando…",
@@ -163,11 +163,11 @@ Controls.ApplicationWindow {
             mode: "Mode",
             mode2: "2× (automatic)",
             mode3: "3× (experimental)",
-            pacing2: "2×: keep automatic. Short/long alternation persists and tracks GPU completion asymmetry (~2 ms between real and generated). Do not promote simple limiter, single queue, Reflex-off or early acquire as a fix.",
-            pacing3: "3×: at 180 Hz, the historical 177 FPS candidate (OverrideInterpolationCount=2 and FramerateLimit=177) reduced KMS deviation from ~0.335 to ~0.215 ms in this scene. It remains experimental and is not applied automatically.",
+            pacing2: "2×: the experimental candidate is Overlap=aftercapture in an isolated INI copy (Stock: +7.4% base and KMS std 1.831→0.306 ms; Hybrid7: +5.5% base and KMS std 1.732→1.128 ms, with residual alternation). Do not edit the original profile or use aftercapture at 3×; a framerate limit did not improve pacing.",
+            pacing3: "3×: at 180 Hz, the best local candidate without overlap was 179 FPS (OverrideInterpolationCount=2 and FramerateLimit=179; KMS std ~0.12 ms, P99 ~6.1 ms). 177 is the historical value; it is not a universal limit and aftercapture must not be combined with 3×.",
             labCommand: "Lab command (not executed by this window)",
             labBase: "Copy OptiScaler.ini to a disposable folder and use the command; never edit the original profile.",
-            biasNote: "XEFG_VK_GENERATED_BIAS_US (0–4000 µs) is experimental, off by default, and has not been tested in-game from this tree yet.",
+            biasNote: "XEFG_VK_GENERATED_BIAS_US (0–4000 µs) is experimental, off by default, and was inert on the D3D12/vkd3d path; test only with a native Vulkan host. Forced present modes (0/1/3) did not remove Hybrid7 alternation in the FFXVI tests.",
             limits: "Limits: KMS measures vblank; it does not measure pixels, physical latency or individual drops. Validate on isolated copies.",
             logTitle: "Operation log",
             busy: "Running…",
@@ -300,8 +300,8 @@ Controls.ApplicationWindow {
     function labCommand() {
         var root = backend.selectedRoot || "OptiScaler.ini"
         if (pacingMode === "3")
-            return "python3 -B tools/present/pacing_lab.py \"" + root + "\" --multiplier 3 --limit 177 > lab-3x.ini"
-        return "python3 -B tools/present/pacing_lab.py \"" + root + "\" --multiplier 2 > lab-2x.ini"
+            return "python3 -B tools/present/pacing_lab.py \"" + root + "\" --multiplier 3 --limit 179 > lab-3x.ini"
+        return "python3 -B tools/present/pacing_lab.py \"" + root + "\" --multiplier 2 --overlap aftercapture > lab-2x.ini"
     }
 
     function profileOverride(envValue) {

@@ -1,5 +1,37 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — rodada 2: alternância residual Hybrid7, topologia de filas e política de apresentação
+
+- Investigação da alternância residual do Hybrid7 2× com `Overlap=aftercapture`:
+  captura multi-fila e marcadores de apresentação mostraram intervalos GPU de
+  blit alternando ~4,5/9,5 ms (KMS 5,56/8,2–8,5 ms; 5,56 ms = 180 Hz) contra
+  ~6,4–7,0 ms no Stock/só-Flow; a causa é a disputa de ordem de ~0,1 ms entre
+  o blit de apresentação e o lote gráfico concorrente na fila gráfica única,
+  exposta quando o compute Hybrid7 (~2,9 ms) termina antes do lote gráfico
+  (~3,07 ms). A variante só-Flow (`XEFG_WMMA_LAYER_OFF=unet`) fica em
+  0,22–0,34 ms, mas não preserva os sete despachos `0x1C238`.
+- Instrumentação de despachos ampliada em `DispatchGraphDumper`/`wmma_route`:
+  `XEFG_DISPATCH_DUMP_RESOURCES=0` evita o custo dos hooks de descritores,
+  `XEFG_DISPATCH_DUMP_BARRIER=1` adiciona barreira antes do timestamp final e
+  as rotas Stock agora também registram os 44 despachos por `XeFG::Execute`
+  (28 mapeados + 16 Stock internos). Os timestamps individuais via
+  vkd3d/RADV mostraram-se ruidosos; o total do lote continua estável.
+- Controles negativos registrados: modos Vulkan 0/1/3, latência/imagens da
+  swapchain, `no_staggered_submit`, atraso de compute/blit em layer, limites
+  de taxa e atraso por paridade não eliminaram a alternância; um outlier de
+  75,9 FPS/0,368 ms não se reproduziu. Latência de software proxy medida
+  (aftercapture Hybrid7 ~3,32 ms vs ~3,81 ms sem overlap), sem validar
+  latência física.
+- `tools/install.py --doctor`: política somente leitura `presentation_policy`
+  com backend, multiplicador de FG derivado, overlap e modo Vulkan, regras
+  para 2×/3×, aviso de incompatibilidade de aftercapture em 3× e fallback
+  seguro; testes de distribuição ampliados.
+- `tools/present/pacing_lab.py`: `--overlap auto|off|aftercapture` (rejeita
+  aftercapture em 3×) e limites 3× 174–180; testes atualizados. GUI QML e
+  `gui/README.md` atualizados para 2× aftercapture experimental e 3× 179 sem
+  overlap; `docs/linux/` (FRAME_PACING, BENCHMARKS, ROADMAP, INSTALLATION) e
+  HANDOFF atualizados.
+
 ## Unreleased · 2026-12-27 — fila gráfica única e `Overlap=aftercapture` em 2×
 
 - Causa imediata da alternância 2× refinada com captura multi-fila: a família
