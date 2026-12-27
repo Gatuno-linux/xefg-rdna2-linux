@@ -26,6 +26,23 @@ constexpr int64_t HostSpinNs(bool wine, std::wstring_view value) noexcept
 	return 400000;
 }
 
+constexpr bool AdaptiveHostSpin(bool wine, std::wstring_view value) noexcept
+{
+	return wine && value == L"auto";
+}
+
+// Track timer wake jitter, not the period of a rendered frame. Grow promptly,
+// decay slowly and never move the presentation deadline.
+struct WakeMargin
+{
+	int64_t ns = 250000;
+	void Observe(int64_t lateNs) noexcept
+	{
+		const auto goal = std::clamp<int64_t>(lateNs, 50000, 350000) + 50000;
+		ns = std::max<int64_t>(goal, ns - 2500);
+	}
+};
+
 struct HostPresentWaitLayout
 {
 	uint32_t timeDateStamp = 0u;

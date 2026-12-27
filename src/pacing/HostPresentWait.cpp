@@ -45,6 +45,8 @@
 #define TIMER_ALL_ACCESS 0x1F0003u
 #endif
 
+#include "HostDeadline.h"
+
 namespace Pacing::HostPresentWait
 {
 namespace
@@ -82,31 +84,6 @@ struct CallbackScope
 	{
 		counter.fetch_sub(1u, std::memory_order_release);
 	}
-};
-
-struct HighResWaitableTimer
-{
-	HANDLE handle = nullptr;
-	HighResWaitableTimer() noexcept
-	{
-		using CreateWaitableTimerExWFn = HANDLE (WINAPI*)(void*, LPCWSTR, DWORD, DWORD);
-		if (HMODULE k32 = GetModuleHandleW(L"kernel32.dll"))
-		{
-			if (auto fn = reinterpret_cast<CreateWaitableTimerExWFn>(GetProcAddress(k32, "CreateWaitableTimerExW")))
-			{
-				handle = fn(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-				if (!handle)
-					handle = fn(nullptr, nullptr, 0u, TIMER_ALL_ACCESS);
-			}
-		}
-	}
-	~HighResWaitableTimer()
-	{
-		if (handle)
-			CloseHandle(handle);
-	}
-	HighResWaitableTimer(const HighResWaitableTimer&) = delete;
-	HighResWaitableTimer& operator=(const HighResWaitableTimer&) = delete;
 };
 
 struct RuntimeState
@@ -180,69 +157,6 @@ RuntimeState& State() noexcept
 {
 	static RuntimeState s;
 	return s;
-}
-
-int64_t NsFromQpc(int64_t qpcDelta, int64_t freq) noexcept
-{
-	if (freq <= 0)
-		return 0;
-	return (qpcDelta / freq) * 1000000000LL + ((qpcDelta % freq) * 1000000000LL) / freq;
-}
-
-int64_t QpcFromNs(int64_t ns, int64_t freq) noexcept
-{
-	if (freq <= 0 || ns <= 0)
-		return 0;
-	return (ns / 1000000000LL) * freq + ((ns % 1000000000LL) * freq) / 1000000000LL;
-}
-
-int64_t NowQpc() noexcept
-{
-	LARGE_INTEGER now{};
-	QueryPerformanceCounter(&now);
-	return now.QuadPart;
-}
-
-void WaitUntilQpc(RuntimeState& s, int64_t targetQpc, int64_t freq) noexcept
-{
-	int64_t now = NowQpc();
-	if (now >= targetQpc)
-		return;
-
-	const int64_t spinMarginQpc = QpcFromNs(s.spinNs.load(std::memory_order_relaxed), freq);
-	if ((targetQpc - now) > spinMarginQpc)
-	{
-		thread_local HighResWaitableTimer timer;
-		if (timer.handle != nullptr)
-		{
-			const int64_t sleep100ns = NsFromQpc((targetQpc - now) - spinMarginQpc, freq) / 100;
-			if (sleep100ns > 0)
-			{
-				LARGE_INTEGER due{};
-				due.QuadPart = -sleep100ns;
-				if (SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
-				{
-					WaitForSingleObject(timer.handle, INFINITE);
-					now = NowQpc();
-				}
-			}
-		}
-	}
-
-	while ((targetQpc - now) > spinMarginQpc)
-	{
-		Sleep(0);
-		now = NowQpc();
-	}
-	const int64_t spinStart = now;
-	while (now < targetQpc)
-	{
-		YieldProcessor();
-		now = NowQpc();
-	}
-	s.spinTotalNs.fetch_add(NsFromQpc(now - spinStart, freq), std::memory_order_relaxed);
-	s.overshootNs.fetch_add(NsFromQpc(now - targetQpc, freq), std::memory_order_relaxed);
-	s.waitCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 int CallNvSetFlipConfigSafe(NvApiSetFlipConfigFn fn, IUnknown* queue, NvFlipConfigV2* cfg) noexcept
@@ -743,9 +657,10 @@ bool Attach(
 	const auto sync = ParseHostSync(n < 8 ? syncBuf : L"");
 	s.vsync = sync == HostSync::On;
 	const auto spin = HostSpinNs(WineCompat::IsWineOrProton(), m < 8 ? spinBuf : L"");
-	s.spinNs.store(spin, std::memory_order_relaxed);
-	Log::Info("host_pacing \"vsync_policy\":\"{}\",\"spin_us\":{}",
-		sync == HostSync::Unknown ? "unknown" : (s.vsync ? "override_on" : "override_off"), spin / 1000);
+	const bool adaptive = AdaptiveHostSpin(WineCompat::IsWineOrProton(), m < 8 ? spinBuf : L"");
+	s.spinNs.store(adaptive ? 0 : spin, std::memory_order_relaxed);
+	Log::Info("host_pacing \"vsync_policy\":\"{}\",\"spin_us\":{},\"adaptive\":{}",
+		sync == HostSync::Unknown ? "unknown" : (s.vsync ? "override_on" : "override_off"), adaptive ? 250 : spin / 1000, adaptive);
 
 	if (s.poisoned)
 	{

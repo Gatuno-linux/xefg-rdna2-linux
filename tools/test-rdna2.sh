@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../tests/vulkan_runtime"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-flags=(-std=c++20 "-fsanitize=address,undefined" -fno-sanitize-recover=all -I stubs -I ../../src)
-for test in rdna2_plan ab_policy policy plugin_diagnostics fallback_flow_scale xefg_loader_policy eval_diagnostics early_loader; do
+flags=(-std=c++20 -pthread "-fsanitize=address,undefined" -fno-sanitize-recover=all -I stubs -I ../../src)
+for test in rdna2_plan ab_policy triplet selective_sync policy plugin_diagnostics fallback_flow_scale xefg_loader_policy eval_diagnostics early_loader; do
     g++ "${flags[@]}" "${test}_test.cpp" -o "$tmp/$test"
     "$tmp/$test"
 done

@@ -1,3 +1,5 @@
+#include "Timing/DispatchTrace.h"
+#include "Timing/SelectivePso.h"
 #include "wmma_route.h"
 #include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
@@ -2129,7 +2131,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
         {
             // Only an explicitly locked official profile may opt out of unused PSOs.
             std::error_code ec;
-            const bool selective = rdna2Decision.officialHybrid7 && rdna2ProfileEnvRes.present &&
+            const bool selective = rdna2ProfileEnvRes.present &&
+                xefg_ab::SelectiveProfile(rdna2Decision.officialHybrid7, rdna2ProfileEnv) &&
                 IsEnvOn(L"XEFG_RDNA2_SELECTIVE_PSO") &&
                 !std::filesystem::exists(ThisModulePath().parent_path() / L"dlssg_to_xefg_ab.txt", ec) && !ec;
             gSelectivePsos.store(selective, std::memory_order_release);
@@ -2726,7 +2729,9 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
     ShutdownAdmission::Guard psoGuard(gPsoHookAdmission);
     if (!psoGuard || !Enabled() || !UsesD3D12Dot4Override() || !device || !desc || !stockPsoObj || !origCreate)
         return;
-    if (!desc->CS.pShaderBytecode || !MatchesKnownLayerSize(desc->CS.BytecodeLength))
+    const bool selective = gSelectivePsos.load(std::memory_order_acquire);
+    if (!desc->CS.pShaderBytecode ||
+        !xefg_ab::CandidateSize(xefg_cuda::kLayers, desc->CS.BytecodeLength, selective))
         return;
     try
     {
@@ -2738,7 +2743,7 @@ void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPE
             return;
         const auto curArch = gArch.load(std::memory_order_acquire);
         const auto layerBit = 1u << (layerIdx - 1u);
-        if (curArch == Arch::Rdna2 && gSelectivePsos.load(std::memory_order_acquire) &&
+        if (curArch == Arch::Rdna2 && selective &&
             !(layerBit & xefg_ab::kRdna2OfficialHybrid7W32Mask))
             return;
         const auto policyArch =
@@ -3521,7 +3526,18 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
         static thread_local bool lastIncomplete = false;
         const bool incomplete = rdna2Route && !st.recording.abOverrideActive &&
             rs.officialHybrid7 && !gLastExecRdna2OfficialHybrid7;
-        const bool changed = lastIncomplete != incomplete;
+        static thread_local xefg_ab::TripletTrace trace{};
+        const auto& rec = st.recording;
+        const bool track = rdna2Route && !rec.abOverrideActive && rs.hybridActive && rs.officialHybrid7 &&
+            rec.frameCount == 2u;
+        xefg_ab::TripletTrace::Decision pair{};
+        if (track)
+            pair = trace.Observe(reinterpret_cast<uintptr_t>(rec.context), rec.frameIndex,
+                {rec.rdna2ExecutedW32Mask, rec.rdna2FallbackDispatches, rec.rdna2ShapeRejects,
+                 rec.rdna2MissingTargets, result == XEFGD_RESULT_SUCCESS}, rec.rdna2TransitionLog);
+        else if (trace.context)
+            trace = {};
+        const bool changed = track ? pair.emit : lastIncomplete != incomplete;
         lastIncomplete = incomplete;
         if (st.recording.rdna2TransitionLog || changed)
         {
@@ -3538,6 +3554,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
                 ",\"w32_mask\":\"" + adapter_identity::Hex32(rs.w32Mask) +
                 "\",\"w64_mask\":\"" + adapter_identity::Hex32(rs.w64Mask) + "\"" +
                 ",\"official_hybrid7_executed\":" + (gLastExecRdna2OfficialHybrid7 ? "true" : "false") +
+                (track ? std::string(",\"hybrid7_pair_observed\":") + (pair.observed ? "true" : "false") : "") +
                 ",\"ab_active\":" + (st.recording.abOverrideActive ? "true" : "false") +
                 ",\"pso_attempts\":" + std::to_string(gPsoAttempts.load(std::memory_order_relaxed)) +
                 ",\"pso_create_us\":" + std::to_string(gPsoCreateUs.load(std::memory_order_relaxed)) +

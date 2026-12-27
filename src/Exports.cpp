@@ -239,6 +239,9 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Shutdown()
 	AsyncFrameTimer::Shutdown();
 	HangWatchdog::Shutdown();
 	D3D12QueueFence::WaitAllPending(1000);
+	if (D3D12QueueFence::detail::CachePrivateProgress())
+		Log::Info("private_fence_cache hits={} reads={}", D3D12QueueFence::cachedPolls.load(),
+			D3D12QueueFence::driverPolls.load());
 	{
 		std::scoped_lock lock(gEvalReapMutex);
 		gVkd3dInitFailedDevice = nullptr;

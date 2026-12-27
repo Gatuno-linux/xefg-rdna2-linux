@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Util.h"
+#include "WineCompat.h"
+#include "Timing/PrivateFenceProgress.h"
+#include <cwchar>
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -30,6 +33,7 @@
 // - Chain-safe with D3D12VulkanWmma's vtable hook regardless of installation order.
 namespace D3D12QueueFence
 {
+	inline std::atomic<uint64_t> cachedPolls{0}, driverPolls{0};
 	namespace detail
 	{
 		constexpr size_t kExecuteCommandListsSlot = 10;
@@ -47,6 +51,18 @@ namespace D3D12QueueFence
 			ExecuteCommandListsFn original = nullptr;
 		};
 
+		inline bool CachePrivateProgress() noexcept
+		{
+			static const bool enabled = [] {
+				wchar_t flag[2]{}, profile[8]{};
+				return WineCompat::IsWineOrProton() &&
+					GetEnvironmentVariableW(L"XEFG_RDNA2_FENCE_CACHE", flag, 2) == 1 && flag[0] == L'1' &&
+					GetEnvironmentVariableW(L"XEFG_RDNA2_PROFILE", profile, 8) == 7 &&
+					std::wcscmp(profile, L"hybrid7") == 0;
+			}();
+			return enabled;
+		}
+
 		struct PerQueueFence
 		{
 			std::shared_ptr<std::mutex> submitMutex;
@@ -55,6 +71,7 @@ namespace D3D12QueueFence
 			uint64_t queueToken = 0;
 			bool hasPrivateToken = false;
 			uint64_t lastSignaledValue = 0;
+			std::shared_ptr<PrivateFenceProgress> progress;
 		};
 
 		struct State
@@ -141,6 +158,7 @@ namespace D3D12QueueFence
 					s.retiredFences.emplace_back(slot.fence, slot.lastSignaledValue);
 			}
 			slot.fence.Reset();
+			slot.progress.reset();
 			slot.ownerDevice = nullptr;
 			slot.queueToken = 0;
 			slot.hasPrivateToken = false;
@@ -159,7 +177,8 @@ namespace D3D12QueueFence
 		}
 
 		inline bool SignalQueuePrivateFence(ID3D12CommandQueue* queue,
-			Microsoft::WRL::ComPtr<ID3D12Fence>& outFence, uint64_t& outValue) noexcept
+			Microsoft::WRL::ComPtr<ID3D12Fence>& outFence, uint64_t& outValue,
+			std::shared_ptr<PrivateFenceProgress>* progress = nullptr) noexcept
 		{
 			if (!queue)
 				return false;
@@ -216,6 +235,15 @@ namespace D3D12QueueFence
 				slot.lastSignaledValue = val;
 				outFence = slot.fence;
 				outValue = val;
+				if (progress && CachePrivateProgress())
+				{
+					if (!slot.progress)
+					{
+						try { slot.progress = std::make_shared<PrivateFenceProgress>(); }
+						catch (...) { /* Uncached polling remains valid. */ }
+					}
+					*progress = slot.progress;
+				}
 				return true;
 			}
 
@@ -281,12 +309,24 @@ namespace D3D12QueueFence
 				const uint64_t submitSeq = DeferredDestroy::NextQueueSubmitSeq();
 				Microsoft::WRL::ComPtr<ID3D12Fence> fence;
 				uint64_t value = 0;
-				if (SignalQueuePrivateFence(self, fence, value))
+				std::shared_ptr<PrivateFenceProgress> progress;
+				if (SignalQueuePrivateFence(self, fence, value, &progress))
 				{
-					auto pred = [fence = std::move(fence), value]() noexcept -> bool {
-						const uint64_t done = fence->GetCompletedValue();
-						return done == UINT64_MAX || done >= value;
-					};
+					std::function<bool()> pred;
+					if (progress)
+						pred = [fence = std::move(fence), value, progress = std::move(progress)]() noexcept {
+							bool queried = false;
+							const bool reached = progress->Reached(value, [&] {
+								queried = true;
+								return fence->GetCompletedValue();
+							});
+							(queried ? driverPolls : cachedPolls).fetch_add(1, std::memory_order_relaxed);
+							return reached;
+						};
+					else
+						pred = [fence = std::move(fence), value]() noexcept {
+							return fence->GetCompletedValue() >= value;
+						};
 					// Complete and detach retry queue reference under the same per-queue submitMutex so
 					// RetainRetryQueue and DetachRetryQueueIfEmpty can never race on the same queue.
 					DeferredDestroy::CompleteClaimedSubmits(std::move(claimed), std::move(pred), self, submitSeq);
