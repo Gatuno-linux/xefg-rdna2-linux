@@ -25,6 +25,8 @@ Controls.ApplicationWindow {
             distro: "Sistema",
             kernel: "Kernel",
             session: "Sessão",
+            presentation: "Backend de apresentação",
+            presentationNone: "—",
             gpu: "GPU",
             gpuNone: "nenhuma GPU AMD/PCI detectada nos caminhos conhecidos",
             vulkan: "Vulkan",
@@ -108,6 +110,8 @@ Controls.ApplicationWindow {
             distro: "System",
             kernel: "Kernel",
             session: "Session",
+            presentation: "Presentation backend",
+            presentationNone: "—",
             gpu: "GPU",
             gpuNone: "no AMD/PCI GPU found in known paths",
             vulkan: "Vulkan",
@@ -266,6 +270,29 @@ Controls.ApplicationWindow {
         return parts.join(" · ")
     }
 
+    function presentationSummary() {
+        var detail = (backend.doctor && backend.doctor.presentation_backend_detail)
+                     ? backend.doctor.presentation_backend_detail
+                     : ((backend.doctor && backend.doctor.environment && backend.doctor.environment.session)
+                        ? backend.doctor.environment.session.presentation_backend_detail : null)
+        if (!detail)
+            return loc("presentationNone")
+        var det = detail.detected_environment || {}
+        var req = detail.requested_backend || {}
+        var obs = detail.observed_backend || {}
+        var lines = []
+        lines.push((lang === "pt" ? "Ambiente detectado: " : "Detected environment: ")
+                   + (det.session_type || "unknown") + " / " + (det.compositor || "unknown"))
+        lines.push((lang === "pt" ? "Backend solicitado: " : "Requested backend: ")
+                   + (req.backend || "unknown")
+                   + (req.evidence && req.evidence.length ? " (" + req.evidence.join("; ") + ")" : ""))
+        lines.push((lang === "pt" ? "Backend observado: " : "Observed backend: ")
+                   + (obs.backend || "unknown")
+                   + " [" + (obs.state || "unknown") + "]"
+                   + (obs.evidence && obs.evidence.length ? " (" + obs.evidence.join("; ") + ")" : ""))
+        return lines.join("\n")
+    }
+
     function mapSummary(map) {
         if (!map)
             return loc("none")
@@ -377,11 +404,17 @@ Controls.ApplicationWindow {
                 }
                 Controls.Button {
                     text: loc("language")
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: lang === "pt" ? "Alternar idioma para inglês" : "Switch language to Portuguese"
                     onClicked: root.lang = root.lang === "pt" ? "en" : "pt"
                 }
                 Controls.Button {
                     text: loc("refresh")
                     enabled: !backend.busy
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: loc("refresh")
                     onClicked: backend.refresh()
                 }
             }
@@ -401,9 +434,9 @@ Controls.ApplicationWindow {
                 Layout.fillWidth: true
                 currentIndex: root.tabIndex
                 onCurrentIndexChanged: root.tabIndex = currentIndex
-                Controls.TabButton { text: loc("tabDiag") }
-                Controls.TabButton { text: loc("tabInstall") }
-                Controls.TabButton { text: loc("tabProfiles") }
+                Controls.TabButton { text: loc("tabDiag"); Accessible.name: loc("tabDiag") }
+                Controls.TabButton { text: loc("tabInstall"); Accessible.name: loc("tabInstall") }
+                Controls.TabButton { text: loc("tabProfiles"); Accessible.name: loc("tabProfiles") }
             }
 
             StackLayout {
@@ -436,6 +469,14 @@ Controls.ApplicationWindow {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             text: loc("session") + ": " + root.sessionSummary()
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: loc("presentation") + ":\n" + root.presentationSummary()
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: loc("presentation")
+                            Accessible.description: root.presentationSummary()
                         }
                         Controls.Label {
                             Layout.fillWidth: true
@@ -856,7 +897,14 @@ Controls.ApplicationWindow {
         Controls.Label {
             width: parent.width
             wrapMode: Text.Wrap
-            text: loc("confirmText") + "\n\n" + confirmDialog.pendingAction + " → " + backend.selectedRoot
+            text: loc("confirmText")
+                  + "\n\n" + (lang === "pt" ? "Ação: " : "Action: ") + confirmDialog.pendingAction
+                  + "\n" + (lang === "pt" ? "Raiz: " : "Root: ") + backend.selectedRoot
+                  + "\n" + (lang === "pt" ? "Modo: " : "Mode: ")
+                  + (confirmDialog.pendingDryRun ? "dry-run" : (lang === "pt" ? "aplicar alterações" : "apply changes"))
+                  + (offlineCheck.checked ? " · offline" : "")
+                  + (adoptCheck.checked ? " · adopt" : "")
+                  + "\n" + (lang === "pt" ? "OptiScaler.ini e perfis originais não são editados." : "OptiScaler.ini and original profiles are not edited.")
         }
         footer: Controls.DialogButtonBox {
             Controls.Button {

@@ -433,6 +433,102 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn("XEFG_RDNA2_PROFILE=stock", result.stdout)
         self.assertEqual(snapshot_tree(self.home), {})
 
+    def test_doctor_presentation_backend_detail_and_observed_classification(self):
+        # 1. Separacao estatica: sessao Wayland com PROTON_ENABLE_WAYLAND=1 nao prova backend observado
+        env_wl = {
+            "XDG_SESSION_TYPE": "wayland",
+            "XDG_CURRENT_DESKTOP": "KDE",
+            "WAYLAND_DISPLAY": "wayland-1",
+            "DISPLAY": ":0",
+            "PROTON_ENABLE_WAYLAND": "1",
+        }
+        result = run_cli("--doctor", "--json", home=self.home, extra_env=env_wl)
+        self.assert_rc(result, 0)
+        payload = json.loads(result.stdout)
+        detail = payload["presentation_backend_detail"]
+        self.assertEqual(detail["detected_environment"]["session_type"], "wayland")
+        self.assertEqual(detail["detected_environment"]["compositor"], "kwin_wayland")
+        self.assertEqual(detail["requested_backend"]["backend"], "wayland_native")
+        self.assertEqual(detail["requested_backend"]["proton_enable_wayland"], "1")
+        self.assertEqual(detail["observed_backend"]["backend"], "unknown")
+        self.assertEqual(detail["observed_backend"]["state"], "unknown")
+        self.assertEqual(payload["presentation_policy"]["presentation_backend_detail"], detail)
+        self.assertIn("Backend solicitado: wayland_native", payload["text"])
+        self.assertIn("Backend observado: unknown", payload["text"])
+
+        # 2. Classificacao pura de backend observado: verificado, fallback, gamescope e desconhecido
+        ok_wl = install.classify_observed_backend(
+            "wayland_native",
+            modules=["/tmp/wine/winewayland.so"],
+            vulkan_surfaces=["vkCreateWaylandSurfaceKHR"],
+        )
+        self.assertEqual(ok_wl["backend"], "wayland_native")
+        self.assertEqual(ok_wl["state"], "verified")
+
+        fb = install.classify_observed_backend(
+            "wayland_native",
+            modules=["/tmp/wine/winex11.so"],
+            vulkan_surfaces=["vkCreateXcbSurfaceKHR"],
+        )
+        self.assertEqual(fb["backend"], "xwayland")
+        self.assertEqual(fb["state"], "fallback")
+
+        gs = install.classify_observed_backend(
+            "gamescope",
+            modules=["/tmp/wine/winex11.so"],
+            vulkan_surfaces=["vkCreateXlibSurfaceKHR"],
+            gamescope_active=True,
+        )
+        self.assertEqual(gs["backend"], "gamescope")
+        self.assertEqual(gs["state"], "verified")
+
+        unk = install.classify_observed_backend("wayland_native")
+        self.assertEqual(unk["backend"], "unknown")
+        self.assertEqual(unk["state"], "unknown")
+
+    def test_doctor_igpu_dgpu_flatpak_faugus_and_no_secrets_read(self):
+        sysfs = self.root / "dual-drm"
+        for name, dev in (("card0", "0x164e"), ("card1", "0x73a5")):
+            d = sysfs / name / "device"
+            (d / "driver").mkdir(parents=True)
+            (d / "vendor").write_text("0x1002\n", encoding="ascii")
+            (d / "device").write_text(dev + "\n", encoding="ascii")
+        (self.home / ".var/app/com.valvesoftware.Steam/.local/share/Steam").mkdir(parents=True)
+        (self.home / ".var/app/io.github.Faugus.faugus-launcher").mkdir(parents=True)
+        custom_data = self.home / "xdg-data"
+        steam_native = custom_data / "Steam"
+        steam_native.mkdir(parents=True)
+        game = self.root / "game-ro"
+        opti = game / "OptiScaler"
+        opti.mkdir(parents=True)
+        (opti / "OptiScaler.ini").write_text("[FrameGen]\nOverlap = auto\n", encoding="utf-8")
+        secret_file = self.home / ".env"
+        secret_file.write_text("SUPER_SECRET_TOKEN=must-not-appear\n", encoding="utf-8")
+        before_opti = snapshot_tree(game)
+        before_home = snapshot_tree(self.home)
+        result = run_cli(
+            "--doctor", "--json", "--optiscaler-dir", opti,
+            home=self.home,
+            extra_env={
+                "XEFG_INSTALL_SYSFS_DRM": str(sysfs),
+                "XDG_DATA_HOME": str(custom_data),
+                "SECRET_API_KEY": "must-not-appear",
+                "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0",
+            },
+        )
+        self.assert_rc(result, 0)
+        payload = json.loads(result.stdout)
+        self.assertEqual(len(payload["environment"]["gpu"]["cards"]), 2)
+        self.assertTrue(payload["environment"]["gpu"]["reference_found"])
+        self.assertTrue(payload["environment"]["steam"]["native"])
+        self.assertTrue(payload["environment"]["steam"]["flatpak"])
+        self.assertTrue(payload["environment"]["launchers"]["faugus"])
+        self.assertEqual(payload["presentation_backend_detail"]["requested_backend"]["backend"], "gamescope")
+        self.assertIn("Múltiplas GPUs detectadas", payload["text"])
+        self.assertNotIn("must-not-appear", result.stdout)
+        self.assertEqual(snapshot_tree(game), before_opti)
+        self.assertEqual(snapshot_tree(self.home), before_home)
+
     def test_optiscaler_absent(self):
         payload = self.root / "payload"
         write_payload(payload)

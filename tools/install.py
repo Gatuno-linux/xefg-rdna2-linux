@@ -201,7 +201,151 @@ def detect_presentation_backend() -> str:
     return "unknown"
 
 
-def build_presentation_policy(backend: str, candidates: list[dict]) -> dict:
+def _sanitized_toggle(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    if raw in ("0", "1"):
+        return raw
+    return "definida"
+
+
+def classify_observed_backend(
+    requested_backend: str,
+    modules: list[str] | tuple[str, ...] = (),
+    vulkan_surfaces: list[str] | tuple[str, ...] = (),
+    gamescope_active: bool = False,
+) -> dict:
+    """Classifica o backend efetivamente observado a partir de evidência positiva."""
+    mods_lower = [m.lower() for m in modules]
+    surf_lower = [s.lower() for s in vulkan_surfaces]
+    evidence: list[str] = []
+    observed = "unknown"
+    has_wayland_mod = any("winewayland.so" in m for m in mods_lower)
+    has_x11_mod = any("winex11.so" in m for m in mods_lower)
+    has_wayland_surf = any("vkcreatewaylandsurfacekhr" in s for s in surf_lower)
+    has_x11_surf = any("vkcreatexcbsurfacekhr" in s or "vkcreatexlibsurfacekhr" in s for s in surf_lower)
+    if gamescope_active:
+        evidence.append("gamescope ativo confirmado")
+    if has_wayland_mod:
+        evidence.append("módulo winewayland.so carregado")
+    if has_x11_mod:
+        evidence.append("módulo winex11.so carregado")
+    if has_wayland_surf:
+        evidence.append("superfície vkCreateWaylandSurfaceKHR criada")
+    if has_x11_surf:
+        evidence.append("superfície XCB/Xlib criada")
+    if has_wayland_surf and (has_wayland_mod or not has_x11_surf):
+        observed = "gamescope" if gamescope_active else "wayland_native"
+    elif has_x11_surf:
+        observed = "gamescope" if gamescope_active else "xwayland"
+    elif gamescope_active:
+        observed = "gamescope"
+    elif has_wayland_mod and not has_x11_mod:
+        observed = "wayland_native"
+    elif has_x11_mod and not has_wayland_mod:
+        observed = "xwayland"
+    if observed == "unknown":
+        state = "unknown"
+        if not evidence:
+            evidence.append("sem evidência positiva de módulo ou superfície Vulkan")
+    elif requested_backend != "unknown" and observed != requested_backend:
+        if requested_backend == "wayland_native" and observed == "xwayland":
+            state = "fallback"
+        elif requested_backend == "gamescope" and observed != "gamescope":
+            state = "fallback"
+        else:
+            state = "verified"
+    else:
+        state = "verified"
+    return {
+        "backend": observed,
+        "state": state,
+        "evidence": evidence,
+    }
+
+
+def detect_presentation_details(
+    packages: dict | None = None,
+    proton_versions: list[str] | None = None,
+) -> dict:
+    """Separa ambiente detectado, backend solicitado e backend observado (somente leitura)."""
+    session_type = os.environ.get("XDG_SESSION_TYPE", "unknown") or "unknown"
+    kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    wayland_set = bool(os.environ.get("WAYLAND_DISPLAY"))
+    display_set = bool(os.environ.get("DISPLAY"))
+    gamescope_hint = bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY"))
+    if gamescope_hint:
+        compositor = "gamescope"
+    elif kde and wayland_set:
+        compositor = "kwin_wayland"
+    elif wayland_set:
+        compositor = "wayland"
+    elif display_set:
+        compositor = "x11"
+    else:
+        compositor = "unknown"
+    proton_wl = _sanitized_toggle(os.environ.get("PROTON_ENABLE_WAYLAND"))
+    req_evidence: list[str] = []
+    if gamescope_hint:
+        requested = "gamescope"
+        req_evidence.append("GAMESCOPE_WAYLAND_DISPLAY definida")
+    elif proton_wl == "1" and wayland_set:
+        requested = "wayland_native"
+        req_evidence.append("PROTON_ENABLE_WAYLAND=1 com WAYLAND_DISPLAY definida")
+    elif proton_wl == "1" and not wayland_set:
+        requested = "unknown"
+        req_evidence.append("PROTON_ENABLE_WAYLAND=1 sem WAYLAND_DISPLAY")
+    elif wayland_set and display_set:
+        requested = "xwayland"
+        req_evidence.append("WAYLAND_DISPLAY e DISPLAY definidas (padrão Proton/Wine via XWayland)")
+    elif wayland_set:
+        requested = "wayland_native"
+        req_evidence.append("somente WAYLAND_DISPLAY definida")
+    elif display_set:
+        requested = "x11"
+        req_evidence.append("somente DISPLAY definida")
+    else:
+        requested = "unknown"
+        req_evidence.append("nenhuma variável de servidor gráfico definida")
+    if proton_wl == "0":
+        req_evidence.append("PROTON_ENABLE_WAYLAND=0")
+    versions: dict[str, str] = {}
+    if packages:
+        for pkg in ("mesa", "vulkan-radeon", "kwin", "gamescope"):
+            if pkg in packages:
+                versions[pkg] = packages[pkg]
+    if proton_versions:
+        versions["proton_detected"] = f"{len(proton_versions)} versão(ões)"
+    return {
+        "detected_environment": {
+            "session_type": session_type,
+            "kde": kde,
+            "wayland_display_set": wayland_set,
+            "display_set": display_set,
+            "gamescope_hint": gamescope_hint,
+            "compositor": compositor,
+        },
+        "requested_backend": {
+            "backend": requested,
+            "proton_enable_wayland": proton_wl,
+            "evidence": req_evidence,
+        },
+        "observed_backend": {
+            "backend": "unknown",
+            "state": "unknown",
+            "evidence": [
+                "diagnóstico estático não inspeciona processo nem superfície Vulkan do jogo"
+            ],
+            "version": versions,
+        },
+    }
+
+
+def build_presentation_policy(
+    backend: str,
+    candidates: list[dict],
+    backend_detail: dict | None = None,
+) -> dict:
     """Recomendações somente leitura; não grava INI e não aplica limites universais."""
     entries = []
     for item in candidates:
@@ -259,6 +403,7 @@ def build_presentation_policy(backend: str, candidates: list[dict]) -> dict:
         })
     return {
         "backend": backend,
+        "presentation_backend_detail": backend_detail,
         "applied": False,
         "limits_auto_applied": False,
         "note": ("Somente diagnóstico; o instalador e a GUI não editam OptiScaler.ini nem "
@@ -909,26 +1054,31 @@ def detect_environment(optiscaler_dir: Path | None = None, game_dir: Path | None
     for name, folder in (("faugus", "faugus-launcher"), ("heroic", "heroic"), ("lutris", "lutris")):
         launchers[name].extend(base / folder for base in (config, data) if (base / folder).is_dir())
     launchers["faugus"].extend(_known_dirs(home, (".var/app/io.github.Faugus.faugus-launcher",)))
+    packages = _arch_versions()
+    proton_versions = _proton_versions()
+    backend_detail = detect_presentation_details(packages=packages, proton_versions=proton_versions)
     session = {"type": os.environ.get("XDG_SESSION_TYPE", "desconhecido"),
                "kde": "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":"),
                "gamescope_hint": bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")),
                "wayland_display_set": bool(os.environ.get("WAYLAND_DISPLAY")),
                "display_set": bool(os.environ.get("DISPLAY")),
-               "presentation_backend": detect_presentation_backend()}
+               "presentation_backend": detect_presentation_backend(),
+               "presentation_backend_detail": backend_detail}
     return {
         "search_truncated": truncated,
-        "packages": _arch_versions(),
+        "packages": packages,
         "overrides": _graphics_overrides(),
         "platform": {"system": os.uname().sysname, "machine": os.uname().machine,
                      "kernel": os.uname().release, "distro": read_distro()},
         "session": session,
         "presentation_policy": build_presentation_policy(
             session["presentation_backend"],
-            [{key: value for key, value in item.items() if key != "path_obj"} for item in candidates]),
+            [{key: value for key, value in item.items() if key != "path_obj"} for item in candidates],
+            backend_detail=backend_detail),
         "gpu": gpu,
         "vulkan": detect_vulkan(),
         "steam": {"native": bool(steam_native), "flatpak": bool(steam_flatpak),
-                  "proton_versions": _proton_versions(),
+                  "proton_versions": proton_versions,
                   "runtimes": _steam_runtimes(),
                   "proton_prefix_count": _proton_prefix_count()},
         "launchers": {name: bool(paths) for name, paths in launchers.items()},
@@ -1955,8 +2105,22 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
     else:
         lines.append("OptiScaler: não encontrado nos caminhos conhecidos (nenhuma pasta com OptiScaler.ini); use --optiscaler-dir PATH")
     policy = env["presentation_policy"]
+    detail = session.get("presentation_backend_detail") or {}
+    det_env = detail.get("detected_environment") or {}
+    req_b = detail.get("requested_backend") or {}
+    obs_b = detail.get("observed_backend") or {}
     lines.append(f"Apresentação: backend={policy['backend']}; política somente leitura, "
                  "limites automáticos=não; recomendações:")
+    if detail:
+        lines.append(f"  Ambiente detectado: sessão={det_env.get('session_type', 'unknown')}, "
+                     f"compositor={det_env.get('compositor', 'unknown')}, "
+                     f"WAYLAND_DISPLAY={'sim' if det_env.get('wayland_display_set') else 'não'}, "
+                     f"DISPLAY={'sim' if det_env.get('display_set') else 'não'}")
+        lines.append(f"  Backend solicitado: {req_b.get('backend', 'unknown')} "
+                     f"({'; '.join(req_b.get('evidence', [])) or 'sem evidência'})")
+        lines.append(f"  Backend observado: {obs_b.get('backend', 'unknown')} "
+                     f"(estado={obs_b.get('state', 'unknown')}; "
+                     f"{'; '.join(obs_b.get('evidence', [])) or 'sem evidência'})")
     if policy["optiscaler"]:
         for entry in policy["optiscaler"]:
             mult_text = f"{entry['multiplier']}×" if entry["multiplier"] else "desconhecido"
@@ -2600,6 +2764,7 @@ def _main(argv=None) -> int:
                 "tool": TOOL_NAME, "version": VERSION, "exit_code": rc,
                 "payload_available": data["payload_available"],
                 "presentation_policy": data["presentation_policy"],
+                "presentation_backend_detail": data["environment"]["session"].get("presentation_backend_detail"),
                 "vkd3d_handoff": data["vkd3d_handoff"],
                 "environment": env, "text": text,
             })
