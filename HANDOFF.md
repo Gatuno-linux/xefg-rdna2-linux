@@ -1,4 +1,12 @@
 # HANDOFF — xefg-rdna2-linux
+## 2026-12-28 · Codex · Rodada 6 — gameplay e comparação direta
+
+- Base local ecff4e2. Experimentos em xefg-cross/round6 na pasta pessoal, fora do Git. Sem push. Runtime, Stock, Hybrid7 0x1C238 e instalações originais preservados. Escopo desta entrega no repositório limitado à documentação.
+- Começar por RELATORIO_FINAL.md, summary.csv, bins.csv, batch.log e matrix.log do laboratório. Os braços U1 a U5 comparam a revisão cf71f1c à ecff4e2. Ver docs/linux/UPSTREAM_COMPARISON.md, RELEASE_READINESS.md e KNOWN_ISSUES.md. A versão atual reduziu o desvio KMS em 13,58% na comparação de medianas em movimento. FPS praticamente empatado.
+- Não promover o handoff V2. 287 timeouts e 21 entradas em recuperação em cinco sessões. O cooldown menor elevou os timeouts. Usar ENDURANCE para estabilidade e descartar LONG para desempenho por diálogo de mapa. R1_H excluído por hash e repetido em R1b_H. CHECK_CV herdou 3× e foi excluído dos controles 2×.
+- Auditoria Linux quick e full, GUI sem tela, testes host V2 com argumento all sob ASan e TSan, cross-build de ambos os pares e jogo em hardware. A primeira tentativa de build Linux sem entradas externas falhou. A restauração verificada em clone isolado resolveu a compilação.
+- Próximos passos incluem validação temporal com inimigos, ciclo de resize e recuperação PSO, latência física e backends adicionais. Modo manual preparado em lab/manual, sem execução. Preview local, sem RC.
+
 
 ## 2026-12-27 · OpenCode · Rodada 5 — auditoria/V2, caches, validação prolongada, 3× e gameplay
 

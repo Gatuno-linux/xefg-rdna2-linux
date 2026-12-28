@@ -16,3 +16,5 @@ e Gamescope aninhado por comparação histórica. A alternância 2× aparece nas
 rotas históricas e foi reproduzida em XWayland no build novo; ver
 [FRAME_PACING.md](FRAME_PACING.md). O suporte a RADV é o alvo documentado;
 AMDVLK e outros ICDs não foram validados fisicamente.
+
+A [matriz dinâmica da rodada 6](RELEASE_READINESS.md) cobre a RX 6950 XT em XWayland privado com VRR. Não extrapolar para as demais GPUs.
