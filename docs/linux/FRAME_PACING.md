@@ -6,6 +6,18 @@ binário/documentação** e **hipótese experimental**. O ambiente de referênci
 180 Hz, GE-Proton11-19 e FFXVI em Três Juncos. Os identificadores de CRTC e
 conector são históricos; o código não os fixa.
 
+## 15. Rodada 8 — Profiling real RADV/ACO e prova causal da alternância 2×
+
+Na rodada 8, a layer local `wsi_r8.so` habilitou `VK_KHR_pipeline_executable_properties` (opt-in) e capturou estatísticas reais do compilador **RADV/ACO** (`Mesa 26.3.3`, RX 6950 XT) para os 12 PSOs do `Hybrid7` (`0x1C238`, `Wave32`), todos com 0 spills:
+
+- `efbe3788` (Pool 4→8): 192 VGPR, 25.600 B LDS, 20.740 B código, **4 waves/SIMD**.
+- `748b0baf` (UpSkip 4→4): 160 VGPR, 17.408 B LDS, 14.388 B código, **6 waves/SIMD**.
+- `a3c3caa1` (Pool 4→2): 128 VGPR, 16.384 B LDS, 11.384 B código, **8 waves/SIMD**.
+- `50f0c205` (Pool 8→4): 80 VGPR, 8.192 B LDS, 6.388 B código, **12 waves/SIMD**.
+- `55e5d6b9` / `34517926` / `3453044` (3× Flow, 8 PSOs): 128 VGPR, 15.360 B LDS, 15.876 B código, **8 waves/SIMD**.
+
+A variante `lvw32` (`[loop]` em `tap=0..8` + `single_buf`, preservando `50f0c205` original) reduziu o SPIR-V em −76%, LDS em −47% a −68% e elevou a ocupação real (`efbe3788`: 4→6 w/S; `Flow`: 8→10 w/S). Mesmo assim, nos 5 pares AB/BA de 30 s 2× `aftercapture` (`combat`), o desvio KMS caiu apenas de **1,434 → 1,417 ms** (longe de **1,101 ms** do `Stock`), com leve queda de FPS base em 4/5 pares (70,466 → 69,754 FPS). Isso confirma causalmente que a alternância 2× do `Hybrid7` **não é eliminada por ocupação/LDS de shader**, e sim pela corrida FIFO na `VkQueue` gráfica única (`queueCount=1`) entre `cmd5` e o blit final de apresentação. **Hybrid7 original (`0x1C238`) foi mantido.**
+
 ## 1. Espera antes do LocalPresent
 
 ### Observação de laboratório

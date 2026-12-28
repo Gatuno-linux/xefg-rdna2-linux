@@ -10,6 +10,26 @@ preservam o histórico de builds anteriores e não devem ser misturadas com o
 build novo. Nenhum valor é promessa universal para outras cenas, resoluções
 ou GPUs.
 
+## Rodada 8 — Wayland nativo físico, RADV/ACO e pares AB/BA (`orig` vs `lvw32`)
+
+Ambiente: RX 6950 XT (`1002:73a5`), Mesa RADV `26.3.3`, kernel `7.4.0-6-cachyos`, KWin `6.8.4`, GE-Proton11-19 (`999b482a`), payload `a49395349936`.
+
+### Apresentação física Wine Wayland (`WL_phys_probe`)
+- `PROTON_ENABLE_WAYLAND=1`, `WAYLAND_DISPLAY=wayland-1`, `DISPLAY` ausente (`winewayland.so`/`drv`, zero `winex11.so`).
+- Cadeia Vulkan: `vkCreateWaylandSurfaceKHR` (`0x7fa0e40d0b80`) → `vkCreateSwapchainKHR` (`0x7fa0f4163cf0`, `2560×1440`, `min_images=3`, `FIFO`) → **313/315 `vkQueuePresentKHR`** (**175,95 Hz**, P50 **5,562 ms**).
+- DRM físico `card1-DP-2`: `vrr_enabled: 0 → 1` (311/2.697 vblanks), **179,78 Hz**, std **0,123 ms**, P50 **5,556 ms**.
+
+### Pares balanceados AB/BA de 30 s (`combat`, XWayland privado, `vrr=True`, `gaps=0`)
+
+| Bloco | Braço | n | Base FPS | KMS Hz | Std ms | P99 ms | P99.9 ms | Lag1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2× `aftercapture` | `orig` (`0x1C238`) | 5 | 70,466 | 140,652 | 1,434 | 10,971 | 14,063 | −0,577 |
+| 2× `aftercapture` | `lvw32` (`[loop]`+`single_buf`) | 5 | 69,754 | 139,147 | 1,417 | 10,783 | 14,705 | −0,606 |
+| 3× `auto` 179 | `orig` (`0x1C238`) | 3 | 59,097 | 177,001 | 0,409 | 7,540 | 9,841 | +0,259 |
+| 3× `auto` 179 | `lvw32` (`[loop]`+`single_buf`) | 3 | 59,127 | 176,983 | 0,409 | 7,525 | 10,714 | +0,310 |
+
+- Na triagem cética 3× (`REP1..REP3`), o resultado isolado `75,67 FPS / 0,344 ms` de `v_opt_mix_w64` não se repetiu (71,82–71,91 FPS / 0,609–1,145 ms), confirmando seleção estocástica da bistabilidade do FFXVI.
+
 ## Build `fe4f1b4cc999` — medição real no FFXVI (27/12/2026)
 
 ### Ambiente e método

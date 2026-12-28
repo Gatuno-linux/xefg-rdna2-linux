@@ -1,4 +1,11 @@
-# Limitações observadas (rodadas 6 e 7)
+# Limitações observadas (rodadas 6, 7 e 8)
+
+## Rodada 8
+
+- **Wayland nativo físico (gameplay pendente):** a apresentação direta no KWin físico (2560×1440@180 Hz, `vrr_enabled: 0 → 1`, 313/315 presents na swapchain Wayland) foi **confirmada**, mas sem automação segura restrita ao processo no KWin real o gameplay com FG ativo requer execução manual pelo usuário (`run_manual_wayland_phys.sh`).
+- **Otimização de shaders Hybrid7 vs alternância 2×:** mesmo reduzindo LDS em até 68% (`efbe3788`: 25.600 → 8.192 B), SPIR-V em −76% e elevando ocupação (`efbe3788`: 4→6 w/S; `Flow`: 8→10 w/S), a alternância residual 2× `aftercapture` permaneceu (1,434 → 1,417 ms vs 1,101 ms do `Stock`) por causa da disputa FIFO na `VkQueue` gráfica única (`queueCount=1`).
+- **Gamescope `gamescope-0`:** a layer `VK_LAYER_FROG_gamescope_wsi_x86_64` procura `$XDG_RUNTIME_DIR/$GAMESCOPE_WAYLAND_DISPLAY` e é específica de *XWayland Bypass* (não necessária sob `PROTON_ENABLE_WAYLAND=1`).
+- **Sonda offline SPIR-V (resolvida):** o segfault da rodada 7 era causado por `VkPipelineLayout` vazio; os `.spv` externos são válidos (`spirv-val` `rc=0`) e exigem 2–6 descritores + push constants.
 
 ## Rodada 7
 

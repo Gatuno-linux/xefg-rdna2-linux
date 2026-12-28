@@ -28,3 +28,9 @@ A [matriz dinâmica da rodada 6](RELEASE_READINESS.md) cobre a RX 6950 XT em XWa
 | Wayland nativo (`kwin_wayland --virtual`, `PROTON_ENABLE_WAYLAND=1`, `DISPLAY` ausente) | `winewayland.so`, `winewayland.drv`, `libwayland-client.so`, `VK_KHR_wayland_surface`, sem `winex11.so`, `Hybrid7` armado | Carregamento confirmado; saída virtual ~60 Hz (sem CRTC/VRR físico 180 Hz) |
 | Gamescope headless (`--backend headless -W 2560 -H 1440 -r 180`, sem `PROTON_ENABLE_WAYLAND`) | `VK_KHR_xcb/xlib_surface`, 4.948 presents (168,73 Hz), `Hybrid7` armado | Validado em sonda curta (XWayland interno) |
 | Gamescope headless (`--expose-wayland` + `PROTON_ENABLE_WAYLAND=1`) | Falha da layer WSI ao conectar em `gamescope-0` no timeout de 45 s | Bloqueado neste ambiente isolado |
+
+## Atualização da rodada 8 (Wayland nativo físico)
+
+| Backend | Evidência positiva | Estado |
+| --- | --- | --- |
+| Wayland nativo físico (`KWin 6.8.4`, `/run/user/1000/wayland-1`, `card1-DP-2` 2560×1440@180 Hz) | `winewayland.so`/`drv` (zero `winex11.so`), `vkCreateWaylandSurfaceKHR` → `vkCreateSwapchainKHR` (`2560×1440`, FIFO) → 313/315 `vkQueuePresentKHR` (175,95 Hz), DRM `vrr_enabled: 0 → 1` (311/2.697 vblanks, 179,78 Hz), `Hybrid7` armado | **Apresentação física confirmada**; gameplay FG pendente de etapa manual |

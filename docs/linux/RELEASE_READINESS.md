@@ -1,4 +1,27 @@
-# Estado de lançamento após a rodada 7
+# Estado de lançamento após a rodada 8
+
+**Preview local (XWayland pronto para RC1 com fallback Stock; Wayland nativo físico com apresentação 180 Hz VRR confirmada, gameplay pendente de etapa manual).**
+O caminho estável mantém Proton/GE-Proton sem fork obrigatório, padrões do
+usuário e fallback Stock. Nenhum código de produção foi alterado na rodada 8:
+**Hybrid7 original (`0x1C238`)** foi mantido após o profiling real RADV/ACO e
+os testes AB/BA provarem que reduzir LDS/VGPR dos shaders não elimina a
+alternância residual 2× na `VkQueue` gráfica única.
+
+## Novidades da rodada 8
+
+- **Wayland nativo físico (`WL_phys_probe`, KWin `6.8.4`, `card1-DP-2` 2560×1440@180 Hz):** confirmada apresentação direta via `winewayland.so`/`drv` (zero `winex11.so`), `vkCreateWaylandSurfaceKHR` → `vkCreateSwapchainKHR` (`2560×1440`, FIFO) → **313/315 `vkQueuePresentKHR`** (175,95 Hz, P50 5,562 ms), transição DRM **`vrr_enabled: 0 → 1`** (311/2.697 vblanks, 179,78 Hz) e `Hybrid7` armado. Falta apenas validação manual em gameplay para completar a matriz FG ativa no Wayland físico (`~/xefg-cross/round8/run_r8/manual/run_manual_wayland_phys.sh`).
+- **Profiling real RADV/ACO (`VK_KHR_pipeline_executable_properties`):** os 12 PSOs do `Hybrid7` (`Wave32`) foram medidos em jogo real e 8 variantes foram compiladas com `dxc 1.10`. A melhor variante (`lvw32`: `[loop]` + `single_buf`) cortou SPV em −76%, LDS em −47% a −68% e subiu ocupação (`efbe3788`: 4→6 w/S; `Flow`: 8→10 w/S), mas nos 5 pares AB/BA de 30 s 2× `aftercapture` reduziu o desvio KMS em apenas ~0,03 ms (1,434 → 1,417 ms) com pequena queda de FPS base em 4/5 pares (70,466 → 69,754 FPS).
+
+## Condições para promoção (atualizadas na rodada 8)
+
+- [x] Apresentação Wine Wayland nativa física no KWin 2560×1440@180 Hz com transição `vrr_enabled: 0 → 1`.
+- [x] Profiling real RADV/ACO dos 7 programas Hybrid7 (`VGPR`, `SGPR`, `LDS`, `spills`, `waves/SIMD`).
+- [ ] Gameplay com FG ativo em Wayland nativo físico (etapa manual preparada, não executada).
+- [ ] Qualidade temporal em vídeo contínuo, combate com inimigos confirmados e latência física input-to-photon.
+
+---
+
+## Histórico — Estado após a rodada 7
 
 **Preview local (pronto para RC1 em XWayland com fallback Stock; Wayland nativo ainda em preview).**
 O caminho estável de referência mantém o Proton sem fork obrigatório,
