@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import unittest
@@ -358,6 +359,57 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(install.derive_fg_multiplier({"dlssg.overrideinterpolationcount": "auto"}), (None, None))
         ini.write_text("[Outro]\nOverlap = aftercapture\n", encoding="utf-8")
         self.assertIsNone(install.read_framegen_overlap(ini))
+
+    def test_doctor_vkd3d_handoff_diagnostics_readonly(self):
+        game = self.root / "game"
+        game.mkdir()
+        target = make_optiscaler(game / "OptiScaler")
+        make_optiscaler(target)
+        header = struct.pack("<IIIIQQ", 0x04534B56, 0x1002, 0x73A5, 0,
+                             0x91320C71A02FCD80, 0xF8DD703D87B65E9E) + b"\0" * 16
+        cache = game / "vkd3d-proton.cache"
+        cache.write_bytes(header + b"\0" * 16)
+        (game / "ffxvi_test.psol").write_bytes(b"PSOL fixture")
+        logdir = game / "OptiScaler/custom/XeMFG XMX/dlssg"
+        logdir.mkdir(parents=True, exist_ok=True)
+        (logdir / "dlssg_to_xefg_intel_is_better.log").write_text(
+            '[info] programs_build "state":"match","id":"fa83858f7f87"\n'
+            '[info] wmma_rdna2_profile "requested_profile":"hybrid7","effective_profile":"hybrid7","fallback_reason":"none"\n'
+            '[info] wmma_rdna2_dispatch "profile":"hybrid7","official_hybrid7_executed":true\n',
+            encoding="utf-8")
+        handoff_log = self.root / "handoff.csv"
+        handoff_log.write_text(
+            "t_ns,phase,near,allow,conf,rem_us,cap_us,overdue_us,interval_us,pre_us,loop_us,waited_us,overshoot_us,outcome,seq_delta,engage,exit,fault\n"
+            "1000,0,0,0,0,3000,200,0,0,0,0,0,0,0,0,0,0,0\n"
+            "2000,1,1,1,4,30,200,0,6900,0,20,20,0,1,1,1,0,0\n",
+            encoding="utf-8")
+        before = snapshot_tree(game)
+        env = {"XEFG_VKD3D_BLIT_HANDOFF_US": "200",
+               "XEFG_VKD3D_BLIT_HANDOFF_ADAPTIVE": "4",
+               "XEFG_VKD3D_HANDOFF_LOG": str(handoff_log)}
+        result = run_cli("--doctor", "--json", "--game-dir", game,
+                         "--optiscaler-dir", target, home=self.home, extra_env=env)
+        self.assert_rc(result, 0)
+        payload = json.loads(result.stdout)
+        diag = payload["vkd3d_handoff"]
+        self.assertTrue(diag["enabled"])
+        self.assertEqual(diag["env"]["mode"], "4 (v2 por swapchain, confiança/grace/fault/rearme)")
+        self.assertTrue(diag["cache_layers"]["vkd3d_global"][0]["vkd3d"]["known_ge_build"])
+        self.assertTrue(diag["cache_layers"]["psol"])
+        self.assertEqual(diag["game_log"]["effective_profile"], "hybrid7")
+        self.assertEqual(diag["env"]["log"]["tail_waits"], 1)
+        self.assertEqual(diag["env"]["log"]["last_phase"], 1)
+        self.assertNotIn(str(self.home), result.stdout)
+        self.assertEqual(snapshot_tree(game), before)
+        invalid = run_cli("--doctor", "--json", "--game-dir", game,
+                          "--optiscaler-dir", target, home=self.home,
+                          extra_env={"XEFG_VKD3D_BLIT_HANDOFF_US": "200",
+                                     "XEFG_VKD3D_BLIT_HANDOFF_ADAPTIVE": "2"})
+        self.assert_rc(invalid, 0)
+        inv = json.loads(invalid.stdout)["vkd3d_handoff"]
+        self.assertFalse(inv["enabled"])
+        self.assertFalse(inv["env"]["valid"])
+        self.assertIn("não suportado", inv["env"]["reason"])
 
     def test_doctor_outside_reference_gpu_profile(self):
         sysfs = self.root / "fake-drm"

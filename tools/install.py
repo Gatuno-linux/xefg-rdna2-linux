@@ -35,6 +35,7 @@ if str(REPO / "tools") not in sys.path:
     sys.path.insert(0, str(REPO / "tools"))
 
 import prepare_local_deps as _prep  # noqa: E402
+import handoff_diag as _handoff  # noqa: E402
 
 VERSION = "0.2.0-rdna2"
 TOOL_NAME = "XeFG RDNA 2 Linux installer"
@@ -1972,6 +1973,10 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
                if not tools.get(name)]
     lines.append(f"Ferramentas: Python {tools['python3']}; ausentes/opcionais: "
                  + (", ".join(missing) if missing else "nenhuma"))
+    handoff = _handoff.build_handoff_report(game_dir, env["optiscaler_candidates"])
+    lines.append("Handoff vkd3d (opcional/experimental, somente leitura): " + handoff["summary"])
+    for note in handoff.get("notes", [])[:4]:
+        lines.append("  - " + sanitize_text(note))
     payload_available = False
     rc = 0
     try:
@@ -1989,6 +1994,7 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
         lines.append("[INFO] Instalação não modifica OptiScaler.ini nem fixa perfis; o runtime decide pela GPU ativa.")
     text = "\n".join(lines)
     return rc, {"environment": env, "presentation_policy": env["presentation_policy"],
+                "vkd3d_handoff": handoff,
                 "payload_available": payload_available, "text": text}, text
 
 
@@ -2594,6 +2600,7 @@ def _main(argv=None) -> int:
                 "tool": TOOL_NAME, "version": VERSION, "exit_code": rc,
                 "payload_available": data["payload_available"],
                 "presentation_policy": data["presentation_policy"],
+                "vkd3d_handoff": data["vkd3d_handoff"],
                 "environment": env, "text": text,
             })
             print(rendered)

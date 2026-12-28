@@ -481,6 +481,12 @@ Controls.ApplicationWindow {
                         Controls.Label {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
+                            text: "vkd3d handoff: " + ((backend.doctor && backend.doctor.vkd3d_handoff && backend.doctor.vkd3d_handoff.summary)
+                                  ? backend.doctor.vkd3d_handoff.summary : "—")
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
                             color: Kirigami.Theme.disabledTextColor
                             text: backend.doctor && backend.doctor.text ? backend.doctor.text : loc("noDoctor")
                             visible: false

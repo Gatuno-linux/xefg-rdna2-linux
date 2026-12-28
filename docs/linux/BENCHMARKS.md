@@ -558,3 +558,103 @@ carregam o `.psol` quente.
   testado em 3×, Wayland nativo, Gamescope, Windows, outras cenas/resoluções
   ou sessões longas; Fases 7 (gameplay dinâmico/visual), 9 (profiling
   RADV/ACO) e latência física input-to-photon continuam pendentes.
+
+## Rodada 5 — auditoria, camadas de cache, V2 e validação prolongada (27/12/2026)
+
+Base `f069a2a`; laboratório externo novo em `~/xefg-cross/round5/`
+(relatórios detalhados e TSVs por fase fora do Git). Ambiente: CachyOS,
+KDE Wayland, XWayland privado `:78` 2560×1440 180 Hz VRR, RX 6950 XT RADV
+NAVI21/Mesa 26.3.3, GE-Proton11-19 (`d3d12core.dll` original `999b482a…`,
+`vkd3d_build=0x91320c71a02fcd80`), FFXVI Hybrid7 `0x1C238`, 2×
+`Overlap=aftercapture`, `SEC=6` triagem / `SEC=30` prolongado.
+
+- **Auditoria v1 (Fase 1):** estáticas de processo com corrida (TSan: 7
+  data races em `sm_ring`/`sm_state`/`sm_smooth_streak`), alvo sem proteção
+  de vida, snapshot sem seqlock, modo inválido caindo em handoff cego,
+  `rem=0` sempre `near`, limite vitalício de 32 engajamentos, log sem
+  `fclose`. Teto de 200 µs é deadline solicitado: normal p99 178 µs/máx
+  200,3 µs; sob 12 hogs máx **309,8 µs** (overshoot 109,8 µs), 4 >10 µs e
+  3 >50 µs; `SwitchToThread()` retornou `FALSE` em todas as chamadas
+  (spin quente no Wine). V2 (`ADAPTIVE=4`, DLL `cd1f0c32…`) passou
+  TSan/ASan/UBSan (inclui 300.000 submits concorrentes) e adiciona
+  seqlock, proteção `users/registered`, preditor EWMA+MAD+32 chaves,
+  confiança/grace, fault/cooldown/rearme por swapchain; também pode ter
+  overshoot por desescalonamento (1559–2315 µs em casos isolados).
+- **Camadas de cache (Fase 2):** cache global VKS4 quente (28.883 entradas,
+  8.729.656 B) é subconjunto exato e idêntico byte-a-byte do cache frio
+  (75.790 entradas, 22.102.448 B; 0 divergências). `.psol` quente (46.907
+  PSOs) + criação de 28.883 PSOs = alternado (A, GE 2/2: 145,48 Hz/std
+  1,00–1,14/P99 8,40–8,44/base 72,7; H `.psol` reconstruído 2/2 alternado
+  145,65–145,73). `.psol` frio (75.790 criados) = suave rápido (B 5/5:
+  151,7–152,4 Hz, std 0,28–0,30, P99 7,01–7,07, base 75,85–76,19; V1
+  0 esperas). Cache global quente (F) = 4/6 rápidos e 2/6 lentos; FS
+  (+`VKD3D_CONFIG=shader_cache_sync`) curto 9/10 rápidos, mas em 30 s
+  ainda 3/5 rápidos (2/5 lentos suaves) e controle FS GE alternou em
+  144,73 Hz. XeFG pso cache 57 hits/0 miss; `shadercache` do prefixo não
+  usado sem `VKD3D_SHADER_CACHE_PATH`; cache XeFG/Steam não explica.
+- **Pipelines (Fase 3):** sem evidência de shader/PSO efetivo diferente
+  (blobs idênticos, mesmo perfil/máscara, mesmas contagens 44+27 CBs);
+  ISA ACO/SPIR-V dos 7 programas não extraído (Fase 9 pendente).
+- **Linha temporal (Fase 4):** rápido vs alternado: período 13,128 vs
+  13,763 ms; chunks pesados idx0/idx2 2,89/2,20 → 3,07/2,55 ms; blit
+  interno rápido após idx2 em 450/456, alternado antes de idx2 em 180/435.
+  Stamps GPU (blit): lento V1 6,894 ms std 0,393; rápido 6,56–6,58 ms std
+  0,24–0,41; alternado 9,36/4,44 ms std 2,11. Handoff corrige ordem/KMS
+  (V1 F 0 esperas; A 459 esperas/31,4 ms), mas mantém ~6,9 ms e não
+  recupera ~6,57 ms/152 Hz.
+- **Teto V2 (Fase 5, A, SEC=4/6):** ≤100 µs alternado/misto; 125 µs
+  1/3 misto (23 timeouts); 150/175/200 com cauda P99 8,2–8,5 em parte
+  das amostras; **250 µs 3/3 suave em follow-up** (std 0,195–0,291, P99
+  7,21–7,33, base 72,37–72,90, 24–38 ms de espera/sessão; 4–17 timeouts).
+  `FRAME_DIV=48` pior (std 0,416/P99 8,31); `OVERDUE_US=50` P99 7,21 mas
+  espera 26,9 ms e overshoot 2,3 ms. V2 adota spin bounded + grace/fault;
+  não é deadline rígido.
+- **30 s (Fase 6):** A+V2 cap250 5/5 suaves (4/5 std 0,248–0,304/P99
+  7,294–7,403/base 72,31–72,52; 1/5 com fault/cooldown P99 8,451/base
+  71,90). FS+V2 5/5 suaves: 3/5 rápidos (151,29–151,36 Hz/base
+  75,67–75,69/std 0,311–0,366/P99 7,090–7,169) e 2/5 lentos suaves
+  (144,46–144,64/base 72,23–72,32). Controles 30 s: Stock FS 145,30/std
+  0,283/P99 7,317/base 72,63; Hybrid7 A GE alternado 144,46/1,207/8,568/
+  72,24; Hybrid7 FS GE alternado 144,73/1,207/8,583/72,36; V1 A suave
+  144,89/std 0,335/P99 8,239/base 72,43; Stock+V2 A suave 145,15/std
+  0,289/P99 7,351/base 72,56; frio B GE rápido 151,49/std 0,294/P99
+  7,082/base 75,76. GPU 99%, sclk ~2,58–2,61 GHz, ~303 W, 58–60 °C, CPU
+  ~16% em todos — diferença é de fase de escalonamento, não clock/energia.
+- **Controle J (`VKD3D_SHADER_CACHE_PATH=0`):** 6 s 4/4 GE + 2/2 V2
+  rápidos (151,87–152,74 Hz, std 0,268–0,333, P99 7,014–7,090, base
+  75,93–76,31); 30 s 5/5 V2 + 1 GE rápidos (151,15–151,87, std 0,306–0,343,
+  P99 7,094–7,132), mas **regrava o `.psol` para 1,85 GB** (840 MB com
+  `pipeline_library_no_serialize_spirv`) e o run seguinte com o `.psol`
+  regravado voltou ao lento/alternado (J_PERSIST 144,66/std 0,581/P99
+  7,275, 371 esperas; sem J 145,21/std 1,202/P99 8,451). Não é solução
+  persistente; não usar em prefixo real.
+- **3× (Fase 10):** 179 FPS sem overlap, 180 Hz: B GE 178,91 Hz/std 0,172/
+  P99 6,255; A+V2 250 178,97/std 0,122/P99 6,243; FS+V2 178,99/std
+  0,107/P99 6,183 — handoff não prejudicou 3×; sem benefício demonstrado,
+  permanece restrito ao cenário 2× validado.
+- **Estabilidade:** 10 min FS+V2 no ramo rápido: 151,21 Hz, std 0,366,
+  P99 7,196, WSI std 0,122, base 75,61, X11 std 0,368; 20 bins de 30 s
+  estáveis (std 0,331–0,395 ms), VRAM 10,7488–10,7490 GB, 302,4 W médios,
+  59→65 °C, CPU 16,67%, 64 esperas/5,19 ms totais, 0 faltas. 2 min A+V2:
+  144,60 Hz/std 0,268/P99 7,370/base 72,30, 6.128 esperas/469,9 ms; 2 min
+  FS+V2 no ramo lento: 144,46/std 0,266/P99 7,366/base 72,24, 5.946
+  esperas/418,5 ms e 1 overshoot de 3,2 ms. Sessão de 30 min não executada.
+- **Fase 7 — gameplay dinâmico/visual:** automação XWayland privada
+  (XTest + screenshots) cobre andar/câmera/combate/menu; amostras sem
+  artefato grosseiro/corrupção de HUD/menu (revisão de stills; ghosting em
+  vídeo não validado). Screenshots perturbam pacing (133–142 Hz/std
+  1,4–2,8/P99 13,6–20,8). Combate dinâmico sem screenshots em A+V2 cap250:
+  323 esperas/24 timeouts/2 faults/992 linhas cooldown → 140,36 Hz/std
+  1,336/P99 9,456 (alternado): V2 não aprovado para gameplay dinâmico.
+- **Fase 8 — latência de software:** A+V2 30 s: 1.575–1.784 esperas/85–171 ms
+  (≈2,2–4,5 ms/s), p99 por apresentação 159–226 µs, p99.9 203–251 µs, máx
+  251–584 µs; 1/5 (`AV2_2`) fault/cooldown com P99 8,451. FS rápido:
+  13–61 esperas/2,2–3,5 ms; 10 min rápido 64 esperas/5,19 ms. Gate 2 da
+  rodada 3 bloqueava p50 ~0,53 ms/p95 ~1,72 ms no Present→submit, ~10×
+  pior; física input-to-photon não medida.
+- **Limites:** throughput rápido + suave simultâneos ainda não são
+  determinísticos em cache quente (3/5 em FS+V2; 2/5 lentos suaves; 2 min
+  caiu no lento; 10 min ficou rápido); cold B é estável (1/5 30 s + 5/5
+  6 s). D/E com Mesa frio parciais, ISA ACO/latência física/Wayland nativo/
+  Gamescope/VRR on-off/PSO seletivo completo/30 min pendentes; registrados
+  no `HANDOFF.md`/relatórios da rodada.

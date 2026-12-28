@@ -170,6 +170,53 @@ persistente; detalhes operacionais ficam nos documentos irmãos e em
     ABBA longo (≥20 s) e Fase 10 seguem pendentes. Detalhes em
     `docs/linux/FRAME_PACING.md` §10–§13 e `BENCHMARKS.md`.
 
+12. **Rodada 5 (27/12/2026, em andamento):** auditoria do v1 (TSan 7 data
+    races; UAF potencial; teto 200 µs não é deadline observado: máx
+    309,8 µs sob 12 hogs; `SwitchToThread` FALSE no Wine; cota vitalícia de
+    32; snapshot sem seqlock) e V2 `ADAPTIVE=4` em clone externo com DLL
+    `cd1f0c32…` (seqlock, `users/registered`, EWMA+MAD+32 chaves,
+    confiança/grace, fault/cooldown/rearme), TSan/ASan/UBSan PASS. Camadas
+    de cache separadas: cache global VKS4 quente é subconjunto idêntico do
+    frio (28.883 blobs, 0 diff); A (psol/global frio) alterna 145,5 Hz;
+    B (psol frio) é rápido 151,7–152,4 Hz/base 76,0 (5/5); cache global
+    quente + `VKD3D_CONFIG=shader_cache_sync` elevou o curto para 9/10
+    rápidos, mas em 30 s o resultado ainda é 3/5 rápidos (FS+V2: base
+    75,67–75,69, KMS std 0,311–0,366, P99 7,090–7,169) e 2/5 lentos suaves
+    (144,5 Hz/base 72,2–72,3); A+V2 250/ADAPTIVE=4 ficou 5/5 suave, 4/5 com
+    P99 7,294–7,403 e base 72,3–72,5, mas 1/5 entrou em fault/cooldown
+    (P99 8,451/base 71,90). Controles I/J: `pipeline_library_ignore_spirv`
+    seguiu alternado; `VKD3D_SHADER_CACHE_PATH=0` (app-cache-only) deu
+    4/4 GE + 2/2 V2 rápidos em 6 s e 5/5 V2 + 1 GE em 30 s (151,15–151,87
+    Hz/std 0,306–0,343/P99 7,094–7,132), mas **regrava o `.psol` para
+    1,85 GB** (840 MB com `no_serialize_spirv`) e o run seguinte com o
+    `.psol` regravado voltou ao lento/alternado — evidência causal
+    transiente, não solução persistente; não usar em prefixos reais.
+    Varredura de teto: ≤100 µs alternado/misto,
+    125 µs 1/3 misto, 200 µs P99 8,2–8,3 em 2/3, 250 µs 3/3 suave
+    (std 0,195–0,291/P99 7,21–7,33; 24–38 ms de espera/sessão); DIV48/
+    OVERDUE50 sem ganho. Linha temporal/stamps: handoff elimina 9,36/4,44 ms
+    do alternado (std GPU 2,11→0,32–0,39) mas mantém ~6,89 ms vs ~6,57 ms do
+    regime rápido; corrige ordem, não a fase graphics×compute. 3× 179 sem
+    overlap: 178,91–178,99 Hz, std 0,107–0,172, P99 6,18–6,26 (V2 não
+    prejudicou; sem benefício, restrito a 2×). Fase 7: automação XWayland
+    privada com Xlib/XTest + screenshots funciona (andar/câmera/combate/
+    menu; amostras sem artefato grosseiro; sem validação de ghosting em
+    vídeo); capturas perturbam pacing; combate dinâmico sem screenshots
+    fez V2 cap250 disparar 2 faults/cooldown e reabrir alternância
+    (140,36 Hz/std 1,336/P99 9,456) — V2 não aprovado para gameplay
+    dinâmico. Estabilidade: 10 min FS+V2 no ramo rápido = 151,21 Hz/std
+    0,366/P99 7,196/WSI std 0,122/base 75,61, bins de 30 s estáveis, VRAM
+    constante, 64 esperas/5,19 ms, 0 faltas; 2 min A+V2 e 2 min FS+V2 lento
+    estáveis (72,3–72,24 FPS); 30 min não executado. Latência de software
+    A+V2: 1.575–1.784 esperas/85–171 ms por ~38 s, p99 por apresentação
+    159–226 µs (Gate 2 ~10× pior); física não medida. `tools/handoff_diag.py`
+    + doctor/GUI diagnosticam env, cache, build e log sem escrita. Limites:
+    throughput rápido + uniforme ainda não determinístico em cache quente;
+    em A não recupera 75 FPS; ISA ACO/SPIR-V, latência física, sessão
+    30 min, D/E com Mesa frio, Wayland nativo/Gamescope/PSO seletivo
+    permanecem em aberto. Detalhes em [FRAME_PACING.md](FRAME_PACING.md) §14
+    e [BENCHMARKS.md](BENCHMARKS.md).
+
 ## Próximos passos técnicos
 
 1. Refinar o agendamento para tornar absorvente o regime suave do vkd3d

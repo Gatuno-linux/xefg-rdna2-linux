@@ -975,3 +975,343 @@ limite de 32 engajamentos. Ficam pendentes para rodadas futuras: ABBA de
 sessões longas (≥20 s), cenas dinâmicas/visuais (Fase 7), 3×/Wayland/
 Gamescope/VRR (Fase 10), profiling RADV/ACO por shader (Fase 9) e a
 validação física de latência.
+
+## 14. Rodada 5 — auditoria do handoff, camadas de cache, V2 e validação prolongada
+
+Base: `main` em `f069a2a` (sem push); laboratório independente
+`~/xefg-cross/round5/` (cópia reflink de base-game/base-prefix/runner;
+artefatos de `round3/`, `round4/` e `lab/` preservados). Nenhuma alteração
+em Proton instalado, Stock, Hybrid7 oficial `0x1C238`, jogos/saves/prefixos/
+perfis, `OptiScaler.ini`, caches originais ou KDE. Ambiente: CachyOS, KDE
+Plasma Wayland, XWayland privado `:78` 2560×1440 180 Hz VRR, RX 6950 XT
+(RADV NAVI21, Mesa 26.3.3), GE-Proton11-19 base (`d3d12core.dll` original
+`999b482a…`, `vkd3d_build=0x91320c71a02fcd80`). Fontes externas e relatórios
+detalhados: `~/xefg-cross/round5/results/`.
+
+### 14.1 Fase 1 — revisão do handoff v1 e V2 `ADAPTIVE=4`
+
+Auditoria estática do patch de 447 linhas da rodada 4 encontrou problemas
+reais de concorrência/ciclo de vida: estáticas de processo (`sm_state`,
+`sm_ring`, `sm_log*`) sem lock entre swapchains; ponteiro `target` usado
+após soltar `command_queue_mutex` sem proteção de vida (UAF possível na
+destruição da fila); snapshot de `waiting/wait_start/expected` sem seqlock;
+`ADAPTIVE` desconhecido caindo em handoff cego; `rem=0` saturado sempre
+`near`; máquina engajada podendo repetir 200 µs por apresentação com
+worker parado/device lost; limite vitalício de 32 engajamentos e sem reset
+por swapchain; chave de preditor de 24 bits colidível e 16 chaves sem
+eviction; `FILE*` sem `fclose`. O TSan host confirmou 7 data races no modelo
+v1 (`sm_ring`, `sm_state`, `sm_smooth_streak`); o teste de 36 ciclos mostrou
+exatamente 32 engajamentos e depois fallback permanente; produtor parado
+mostrou 200 × 200 µs = 40 ms de espera acumulada.
+
+O teto de 200 µs do v1 é **deadline solicitado em spin-yield**, não limite
+observado. Em sessão instrumentada sem carga (`runner-v1audit`, estado A):
+433 esperas, p50 47,7 µs, p99 178,1 µs, máx 200,3 µs, overshoot máx 0,3 µs.
+Sob 12 hogs `yes` em 24 threads: 389 esperas, 7 timeouts, p99 202,9 µs,
+**máx 309,8 µs (overshoot 109,8 µs)**, 4 >10 µs e 3 >50 µs; em todas as
+chamadas `SwitchToThread()` retornou `FALSE` (spin quente, ~60–180
+iterações/espera no Wine). O v1 não segura lock durante o spin e não causa
+deadlock; o risco é UAF do alvo e degradação por desescalonamento.
+
+A variante V2 (`XEFG_VKD3D_BLIT_HANDOFF_ADAPTIVE=4`, DLL
+`d3d12core-v2.dll` sha256 `cd1f0c32…`, build ID preservado, fonte externa
+`~/xefg-cross/round5/src/src-91320-v2`) traz: estado/log/spinlock por
+swapchain; canal com seqlock e atômicos; preditor EWMA+MAD+nº amostras com
+chave exata `(cmds_total,chunk_idx,chunk_size)` e 32 chaves LRU; proteção de
+vida `registered/users` sob `command_queue_mutex`; confiança mínima (3),
+grace de atraso (200 µs), teto dinâmico opcional (`FRAME_DIV`); histerese
+8/32, saída após 256 blits sem `near`, fault 8/16 → cooldown 512 →
+rearme sem cota vitalícia; modos 0/1/3 mantidos (modo 3 reproduz o limite
+de 32) e modo 2/desconhecido desliga (sem fallback cego). Testes host
+TSan/ASan/UBSan passaram (máquina, preditor, 300.000 submits concorrentes
+de canal com 3 consumidores). O V2 mantém o mesmo spin limitado por
+deadline; seu deadline também pode ser estourado por desescalonamento:
+CAP100 registrou uma espera de 1659 µs (overshoot 1559 µs) e
+OVERDUE_US=50 registrou 2565 µs (overshoot 2315 µs) em uma espera. O V2
+mitiga com grace/confiança/fault/cooldown e nunca espera com fila/alvo
+fora do padrão; não é deadline de tempo real.
+
+### 14.2 Fase 2 — camadas de cache e seleção do regime
+
+Camadas separadas: `.psol` do jogo (12.458.648 B `9171f42c…`; 46.907 PSOs;
+rebuild `cdb45cc4…` 12.456.888 B), cache global VKS4 do vkd3d no CWD
+(`vkd3d-proton.cache(.write)`; 28.883 entradas/8.729.656 B com `.psol`
+válido; 75.790/22.102.448 B com `.psol` frio), Mesa shader cache (snapshot
+congelado de 238.316 arquivos), RADV builtins, cache XeFG
+`d3d12_pso_cache_v1_1002_73a5.bin` (8.276 B, 57 hits/0 misses) e o
+`shadercache/VKD3D_shader_cache` do prefixo **não usado** sem
+`VKD3D_SHADER_CACHE_PATH` (permaneceu inalterado). Steam shader cache não
+existe no lab. A comparação byte-a-byte dos arquivos VKS4 mostrou que as
+**28.883 entradas do cache quente são um subconjunto exato do cache frio
+(28.883 blobs idênticos, 0 divergências; 46.907 chaves só no frio)**.
+
+Matriz controlada (`SEC=6`, Hybrid7 2×, `results/phase2/phase2_report.md`):
+
+| Caso | Descrição | Resultado |
+| --- | --- | --- |
+| A | `.psol`/Mesa quentes, cache global frio | GE 2/2 alternado (145,48 Hz, std 1,00–1,14, P99 8,40–8,44, base 72,7); V1 2/2 suave lento (145,3, std 0,23–0,25, P99 7,25–7,33, base 72,65) |
+| B | `.psol` frio, Mesa quente | GE 2/2 suave rápido (151,7–152,2 Hz, std 0,29, P99 7,01–7,07, base 76,0–76,1); V1 2/2 rápido, **0 esperas**; V1OFF 152,2 |
+| F | `.psol` + cache global 28.883 + Mesa quentes | 6 runs: 4 suaves rápidos (151,9–152,7, 0 esperas V1 nos rápidos) e 2 lentos (GE alternado 144,58; V1 suave lento 145,13/P99 8,25/503 esperas); `.write` não é criado (0 PSOs novos); `pso_create_us` XeFG ~307.000→4.463 µs; startup ~22–28 s |
+| FS | F + `VKD3D_CONFIG=shader_cache_sync` | curtas: 5/5 GE rápidos (152,1–152,5, std 0,29–0,35, P99 7,03–7,17), V1 0 esperas, V2OFF rápido, V2 2/2 rápido, 1 outlier V2 lento 145,34; porém em 30 s o controle GE alternou (144,73/std 1,21/P99 8,58) e FS+V2 ficou 3/5 rápido e 2/5 lento |
+| H | `.psol` reconstruído `cdb45cc4…`, global frio | GE 2/2 alternado (145,65–145,73, std 1,13–1,14, base 72,84–72,88); V1 2/2 suave lento (145,2–145,5, P99 8,16–8,37) |
+| D/E/I/J | Mesa frio/all cold/ignore SPIR-V/global off | ver relatório da fase em `results/phase2` e seção 14.7 |
+
+A vantagem fria não é compilação concorrente na janela (o `cache.write`
+termina 4,2–5,3 s antes da captura) nem overhead de escrita durante a
+captura. O que muda é a quantidade/padrão de criação de PSOs e a fase de
+inicialização: `.psol` válido + 28.883 PSOs criados (A/H) leva ao ramo
+lento; `.psol` ausente + 75.790 criados (B) é rápido e estável; cache
+global quente + `shader_cache_sync` aumenta muito a chance de rápido, mas
+não elimina a minoria lenta (fase de escalonamento, não conteúdo de
+shader).
+
+Controles adicionais D/E/I/J: `VKD3D_CONFIG=pipeline_library_ignore_spirv`
+(I) continuou alternado (145,30 Hz/std 1,135/P99 8,413), descartando o
+SPIR-V armazenado no `.psol` como causa. `VKD3D_SHADER_CACHE_PATH=0`
+(app-cache-only, J) partindo do `.psol` original de 12 MB produziu 4/4 GE
+e 2/2 V2 rápidos suaves em 6 s (151,87–152,74 Hz, std 0,268–0,333, P99
+7,014–7,090, base 75,93–76,31) e 5/5 V2 + 1 GE rápidos em 30 s (151,15–
+151,87 Hz, std 0,306–0,343, P99 7,094–7,132). **Porém** o app-cache-only
+faz o vkd3d regravar o `.psol` do jogo com SPIR-V completo: 1,85 GB (e
+cache XeFG 454 KB; até com `pipeline_library_no_serialize_spirv` ficou
+840 MB). O run seguinte com esse `.psol` regravado (`J_PERSIST_1`, J
+ativo) caiu para suave lento 144,66 Hz/std 0,581/P99 7,275 (V2 engajou,
+371 esperas), e sem J alternou 145,21/std 1,202/P99 8,451. Portanto J não
+é solução persistente (infla caches do jogo, não usar em prefixo real);
+serve como evidência causal de que o caminho de cache global/app cache do
+vkd3d altera a fase de criação/serialização que seleciona o regime. D/E
+(Mesa frio) ficaram parciais/pendentes por custo de compilação no
+laboratório; registrar como limitação.
+
+### 14.3 Fase 3 — pipelines efetivos
+
+Os 28.883 blobs serializados de pipeline do cache global quente são
+idênticos byte-a-byte aos do cache frio; `.psol`, DLL XeFG, cache de PSOs
+XeFG, perfil `hybrid7` e máscara `0x1C238` são os mesmos em todos os runs;
+os traces mostram as mesmas famílias/contagens/sequências de command
+buffers (`5/1/1/1/1/2` ou `5/1/1/2/2`; 44 CBs família 0 + 27 família 1 por
+quadro real). Não há evidência de shader/pipeline mais lento; a comparação
+ISA ACO/SPIR-V por programa (Fase 9) ficou pendente por falta de
+ferramenta de decodificação, então a conclusão é temporal, com essa
+ressalva explícita.
+
+### 14.4 Fase 4 — linha temporal quente/frio e o que o handoff realmente corrige
+
+Reanálise dos traces (`results/phase4/trace_compare.json`):
+
+| Métrica | Quente rápido `S4_P7_ON_1` | Frio rápido `S4_P7_ONCOLD_1` | Quente alternado `S4_P8_ON_3` |
+| --- | --- | --- | --- |
+| Período entre `cmds=11` | 13,128 ms | 13,178 ms | **13,763 ms** |
+| Lag proxy GPU idx0/idx1/idx2/idx3 | 2,888/0,850/2,201/0,525 ms | 2,863/0,881/2,249/0,522 ms | **3,072**/0,822/**2,547**/0,483 ms |
+| Duração `cmds=11` | 7,697 ms | 7,750 ms | **8,354 ms** |
+| Blit interno | 450/456 após idx2 (antes idx3) | idem | **180/435 antes de idx2**; 255 depois |
+
+Stamps de baixa perturbação (`XEFG_STAMP=1`, intervalos GPU entre submits
+de blit em ms; `stamp_summary.jsonl`):
+
+| Sessão | Regime | GPU blit médio/mediano | std | medianas alternadas | present std |
+| --- | --- | --- | --- | --- | --- |
+| A + V1 (`STAMP_A_V1`) | suave lento 145,08 | 6,894/6,918 | 0,393 | 6,800/6,953 | 0,123 |
+| F outlier + V1 (`STAMP_F_V1`) | suave lento 145,38 | 6,871/6,906 | 0,318 | 6,756/6,935 | 0,108 |
+| B GE (`STAMP_B_GE`) | rápido 152,54 | 6,576/6,656 | 0,406 | 6,393/6,707 | 0,336 |
+| R4 `STAMPSM_1` | rápido 152,38 | 6,563/6,652 | 0,238 | 6,388/6,713 | 0,113 |
+| R4 `STAMPALT_1` | alternado 145,13 | 6,899/6,910 | **2,112** | 9,359/4,441 | 0,214 |
+
+O handoff elimina a divisão 9,36/4,44 ms (std GPU 2,11→0,32–0,39 ms) e
+coloca os blits em ~6,89 ms, mas **não** no ramo de ~6,57 ms do regime
+rápido; a diferença de ~0,32 ms/saída (≈0,64 ms/quadro real) acompanha os
+chunks pesados ~0,6 ms mais longos. Logs V1 controlados (`SEC=6`): F/V1
+rápido 0 esperas (`state=0` em 2.199 linhas); A/V1 lento 459 esperas/31,4
+ms; B/V1 rápido 0 esperas. O handoff corrige a ordem do blit (uniformidade
+KMS) mas não a fase graphics × compute XeFG que sustenta o throughput
+menor. Nenhuma das intervenções testadas (caps 25–250, DIV48, OVERDUE50,
+profundidades/atrasos das rodadas 3/4) recuperou 152 Hz em A.
+
+### 14.5 Fase 5 — varredura de teto e escolha V2
+
+Triagem `SEC=4`, estado A, V2 `ADAPTIVE=4`, padrões `MIN_SAMPLES=3/
+OVERDUE=200/FRAME_DIV=0` (`results/phase5/cap_scan_summary.tsv`):
+
+| Cap µs | Regime | KMS std / P99 | Base FPS | Esperas / timeouts | Total espera | overshoot máx |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | alternado | 1,160 / 8,451 | 72,75 | 0 | 0 | — |
+| 25 | alternado | 1,148 / 8,462 | 72,85 | 31 / 19 | 0,75 ms | 1 µs |
+| 50 | alternado | 0,957 / 8,507 | 72,80 | 214 / 19 | 7,15 ms | 1 µs |
+| 75 | misto | 0,733 / 8,405 | 72,71 | 355 / 20 | 13,61 ms | 1 µs |
+| 100 | alternado | 0,899 / 8,507 | 72,62 | 376 / 49 | 21,02 ms | **1559 µs** |
+| 125 | suave | 0,281 / 7,381 | 72,95 | 286 / 0 | 11,26 ms | 0 |
+| 150 | suave (cauda) | 0,483 / 8,500 | 72,64 | 280 / 30 | 18,19 ms | 1 µs |
+| 175 | suave (cauda) | 0,391 / 8,318 | 72,59 | 454 / 8 | 23,35 ms | 1 µs |
+| 200 | suave (cauda) | 0,306 / 8,220 | 72,97 | 276 / 7 | 19,75 ms | 1 µs |
+| 250 | suave | 0,195 / 7,211 | 72,78 | 421 / 8 | 24,14 ms | 1 µs |
+
+Follow-up `SEC=6`: 125 µs falhou em 1/3 (misto std 0,848/P99 8,46; 2/3
+com 23 timeouts e P99 8,26–8,46); 200 µs deu P99 7,28 em 1/3 e 8,22–8,29
+em 2/3; **250 µs deu 3/3 suaves** (std 0,195–0,291; P99 7,21–7,33; base
+72,37–72,90; total espera 24–38 ms por sessão), com 4–17 timeouts; 250 µs
+era pedido como controle, mas foi o ponto mais estável (P99) apesar de
+maior espera acumulada. `FRAME_DIV=48` pior (std 0,416/P99 8,31, 51
+aborts) e `OVERDUE_US=50` manteve P99 7,21 mas não reduziu espera
+(26,9 ms) e teve overshoot de 2,3 ms. Escolha: **V2 `US=250/ADAPTIVE=4`**
+com a ressalva de que 250 µs excede o orçamento antes imaginado (~200 µs)
+e precisa ser reavaliado por custo de latência; V1 `US=200/ADAPTIVE=3` fica
+como referência.
+
+### 14.6 Fase 6 — 30 s e estabilidade
+
+30 s, `WARMUP=3`, n=5 intercalado (`results/phase6/phase6_report.md`):
+- A+V2 `250/ADAPTIVE=4`: 5/5 suaves; 4/5 com KMS std 0,248–0,304, P99
+  7,294–7,403, base 72,31–72,52 FPS; 1/5 (`AV2_2`) entrou em cooldown de
+  fault (1536 linhas em fase 2, 79 timeouts) e teve P99 8,451/base 71,90.
+- FS+V2 (`.psol` + cache global + Mesa quentes + `shader_cache_sync`):
+  5/5 suaves; 3/5 no ramo rápido — 151,29–151,36 Hz, base 75,67–75,69,
+  KMS std 0,311–0,366, P99 7,090–7,169, WSI std 0,150–0,167 — e 2/5 no
+  ramo lento suave (144,46–144,64 Hz, base 72,23–72,32, KMS std 0,246–0,248,
+  P99 7,335–7,347). Nos rápidos o V2 engajou pouco (13–61 esperas, depois
+  desengajou); nos lentos ficou engajado (1.740–1.791 esperas).
+- Controles 30 s: Stock FS sem handoff = suave lento 145,30/std 0,283/P99
+  7,317/base 72,63; Hybrid7 A GE = alternado 144,46/1,207/8,568/base 72,24;
+  Hybrid7 FS GE = **alternado** 144,73/1,207/8,583/base 72,36 (mostra que
+  `shader_cache_sync` sozinho não garante o ramo rápido em 30 s); V1
+  `200/ADAPTIVE=3` em A = suave 144,89/std 0,335/P99 8,239/base 72,43;
+  Stock+V2 em A = suave 145,15/std 0,289/P99 7,351/base 72,56; frio B GE
+  = **suave rápido** 151,49/std 0,294/P99 7,082/base 75,76.
+- Sensores 30 s: GPU 99%, sclk 2,57–2,61 GHz, 302–303 W, 58–60 °C, CPU
+  ~16% — sem diferença relevante entre ramos. Portanto o throughput de
+  ~76 FPS é do ramo de fase, não de clock/térmico.
+- Metas: a uniformidade (std ~0,25–0,36 e P99 ~7,1–7,4) e o throughput
+  frio (~75,7 FPS/151,3 Hz) aparecem em 3/5 sessões FS+V2, mas ainda não
+  simultaneamente de forma determinística; em A o V2 garante suavidade
+  (~72,4 FPS/144,9 Hz), não os 75 FPS. Estabilidade de 2 min/10 min e
+  sessão de 30 min estão registradas na seção 14.12/relatório da fase.
+  Controle J (`VKD3D_SHADER_CACHE_PATH=0`): ver §14.2/14.6 — rápido no
+  primeiro run com `.psol` de 12 MB, mas regrava `.psol` para 1,85 GB e não
+  persiste; não promover.
+
+### 14.7 Fase 7 — gameplay dinâmico e qualidade visual
+
+Automação isolada em XWayland privado `:78` (`~/xefg-cross/round5/lab/
+dyninput.py` + `run_dynamic.sh`, Xlib/XTest + XAUTHORITY privado + `import`
+ImageMagick) passou a dirigir andar (`W` + mouse), câmera lenta/rápida,
+aproximação/ataque/dodge e menu Escape/pausa, com screenshots 2560×1440;
+não toca a sessão principal nem saves reais. Sessões visuais (6 s,
+screenshots a 1 fps): `WALK_STOCK/HYB`, `CAM_STOCK/HYB`, `COMBAT_HYB`,
+`MENU_HYB`; imagens em `~/xefg-cross/round5/lab/.../shots/` e contact
+sheets em `results/phase7/contact/`. Revisão visual das amostras: Clive
+correndo, câmera girando, HUD/objetivos, menu de Atributos/tela de status
+e transições renderizam corretamente, sem artefato grosseiro/corrupção de
+HUD nas amostras. **Isso não valida ghosting/cintilação quadro-a-quadro**:
+foram PNGs esparsos a 1 fps, não vídeo; revisão humana de vídeo/ROI e
+outras áreas/cutscenes/partículas seguem necessárias. As capturas PNG
+perturbam fortemente o pacing (KMS 133–142 Hz, std 1,4–2,8 ms, P99
+13,6–20,8 ms mesmo em Stock) e não servem para avaliar cadência.
+
+Sessão dinâmica de combate **sem screenshots** em A com V2 cap250
+(`R5_P7_DYN_PACE_A_COMBAT`, 10 s): o V2 fez 323 esperas (24 timeouts),
+disparou `fault`/cooldown **duas vezes** (992 linhas fase 2) e o KMS voltou
+a alternar (140,36 Hz/std 1,336/P99 9,456). Portanto o handoff V2 com esses
+parâmetros **não está aprovado para gameplay dinâmico**; a promoção fica
+restrita a condições de bancada estáveis até revisar fault/cooldown sob
+mudança de carga. Outras cenas (cutscenes, partículas intensas, transições
+de história, áreas CPU/GPU-bound) não foram cobertas nesta rodada.
+
+### 14.8 Fase 10 — FG 3× e compatibilidade Linux
+
+FG 3× a 179 FPS sem overlap em 180 Hz (`OverrideInterpolationCount=2`,
+`Overlap=off`, Hybrid7 2×→3×, XWayland privado, `SEC=6`):
+`R5_P10_3X_B_GE` (frio B, GE) 178,91 Hz, KMS std 0,172, P99 6,255;
+`R5_P10_3X_A_V2` (A + V2 cap250) 178,97 Hz, std 0,122, P99 6,243;
+`R5_P10_3X_FS_V2` (FS + V2) 178,99 Hz, std 0,107, P99 6,183; WSI std
+0,24–0,30, p50 5,55–5,56 ms, `lag1` −0,03..−0,13. O handoff não degradou
+o 3× (os logs mostram V2 sem intervenção relevante no 3× naturalmente
+suave), mas também não trouxe benefício; pela regra da rodada permanece
+**restrito ao cenário 2× validado**. Wayland nativo (foco/teclado global
+já bloqueado na rodada 4), Gamescope, VRR on/off com V2, janela/
+borderless e PSO seletivo completo (frio/quente/resize/recriação/troca
+de multiplicador/reset/falhas) não foram reexecutados nesta rodada; ficam
+como pendências de compatibilidade Linux, sem alterar perfis ou sistema.
+
+### 14.9 Fase 11 — integração opcional e diagnóstico
+
+O patch/DLL V2 permanecem **externos** ao Git e ao Proton instalado
+(`~/xefg-cross/round5/phase11/`, ver README/`SHA256SUMS`/`rollback.sh`).
+No repositório público foi adicionada apenas integração **somente
+leitura**: `tools/handoff_diag.py` + `tools/install.py --doctor` (texto e
+JSON `vkd3d_handoff`), exibida também na aba Diagnóstico da GUI. O
+diagnóstico valida os envs `XEFG_VKD3D_BLIT_HANDOFF_*` (modo inválido
+reportado como desligado), lê o cabeçalho VKS4 de `vkd3d-proton.cache(.write)`
+e compara o build `0x91320c71a02fcd80`, lista `.psol`/cache XeFG/
+shadercache encontrados nos caminhos fornecidos/prefixos Steam conhecidos,
+extrai o último perfil/máscara do log do OptiScaler, resume o final do log
+CSV adaptativo e informa a topologia de filas como confirmação apenas em
+runtime; não instala patch/DLL, não modifica Proton/jogo/caches e nunca
+apaga caches. Nenhuma contribuição upstream foi preparada/publicada nesta
+rodada.
+
+### 14.10 Fase 8 — latência de software do handoff
+
+Somente latência de software foi medida (não há medição física
+input-to-photon; `Present`→submissão é proxy e o log do V2 registra a
+espera adicionada antes de `vkd3d_queue_acquire` no `submit_blit`).
+
+| Sessão (30 s, log completo ≈38 s) | Esperas / total | p50 / p95 / p99 / p99.9 / máx por espera | P99 / P99.9 por apresentação | Timeouts/aborts |
+| --- | --- | --- | --- | --- |
+| `AV2_1` (A normal) | 1.720 / 97,9 ms | 41 / 162 / 250 / 251 / 584 µs | 186 / 251 µs | 29 / 8 |
+| `AV2_2` (fault/cooldown) | 583 / 47,6 ms | 40 / 251 / 251 / 252 / 334 µs | 250 / 251 µs | 79 / 6 |
+| `AV2_3` | 1.690 / 96,8 ms | 40 / 153 / 180 / 250 / 251 µs | 159 / 203 µs | 5 / 0 |
+| `AV2_4` | 1.575 / 85,1 ms | 37 / 161 / 250 / 251 / 251 µs | 172 / 251 µs | 25 / 12 |
+| `AV2_5` | 1.784 / 171,2 ms | 80 / 209 / 250 / 251 / 251 µs | 226 / 251 µs | 19 / 11 |
+| `HFSV2_2/3/4` (FS rápido) | 13–61 / 2,2–3,5 ms | 26–202 / até 250 µs | **0 / 140–252 µs** | 2–5 / 3–13 |
+| `HFSV2_1/5` (FS lento) | 1.740–1.791 / 114,6–137,2 ms | 41–48 / 168–177 / 203–208 / 250–251 / 251 µs | 177–185 / 236–250 µs | 6–7 / 3–8 |
+| `STAB10_FS_V2` (10 min rápido) | **64 / 5,19 ms** | 39 / 250 / 251 / 251 / 251 µs | **0 / 0** | 5 / 12 |
+| `STAB2_AV2` (2 min A) | 6.128 / 469,9 ms | 49 / 172 / 195 / 247 / 251 µs | 179 / 221 µs | 7 / 0 |
+| `STAB2_FS_V2` (2 min lento) | 5.946 / 418,5 ms | 40 / 186 / 250 / 251 / **3.235** µs | 196 / 251 µs | 120 / 10 |
+
+- Em A normal, o V2 cap250 gasta ~2,2–4,5 ms de espera por segundo
+  (≈1,4–1,8 mil esperas em ~5,5 mil apresentações); o p99 por apresentação
+  fica 159–226 µs, muito abaixo do Gate 2 da rodada 3 (bloqueio p50
+  ~0,53 ms/p95 ~1,72 ms no caminho Present→submit, WSI std 1,56).
+- Em FS rápido o custo é desprezível (13–61 esperas/2–3 ms em 38 s; 64
+  esperas/5,2 ms em 10 min); em FS lento é ~3–3,6 ms/s. WSI std manteve
+  0,12–0,17 ms e KMS P99 ~7,29–7,40 (A) ou 7,09–7,20 (FS rápido).
+- Overshoot: maioria 0–1 µs; casos isolados por desescalonamento:
+  584 µs (AV2_1), 334 µs (AV2_2), 3.235 µs (STAB2_FS_V2, 1 evento). O V2
+  não é deadline rígido; o fault/cooldown existe para limitar repetição.
+- Limitação: `AV2_2` mostrou que o fault/cooldown pode piorar P99/base
+  (8,451/71,90) ao desligar a correção; latência física input-to-photon não
+  foi medida e não é declarada validada.
+
+### 14.11 Fase 9 — profiling RADV/ACO (parcial/pendente)
+
+Não foi obtido profiling ISA/contadores confiável dos sete programas
+Hybrid7 nesta rodada: o ambiente não tem `rgp`, `sqtt`/`umr` ou `perf`;
+`RADV_DEBUG=shaderstats` já havia gerado ~25 MB/52k blocos em ~4 min na
+rodada 2 sem mapeamento confiável por camada/despacho. Permanecem não
+medidos VGPR/SGPR/LDS/scratch/spills/ocupação/wave32/banda/energia por
+programa. O que foi preservado/verificado: os 7 programas oficiais e a
+máscara `0x1C238` não foram alterados; o perfil efetivo e a execução
+oficial Hybrid7 foram confirmados nos logs; sem evidência de shader
+diferente entre regimes (Fase 3). Propor variante de shader sem ISA/
+contadores violaria a regra de não alterar shaders sem evidência; fica
+como trabalho futuro com ferramenta de captura adequada.
+
+### 14.12 Estabilidade 2 min / 10 min / 30 min (Fase 6)
+
+- `STAB10_FS_V2` (FS + V2 cap250, 10 min, 180 Hz): **rápido suave o tempo
+  todo** — KMS 151,21 Hz, std 0,366 ms, P99 7,196 ms, lag1 −0,922, WSI
+  std 0,122 ms, base 75,61 FPS, X11 std 0,368 ms. Em 20 bins de 30 s, std
+  0,331–0,395 ms e média 6,58–6,63 ms sem tendência; VRAM 10,7488–10,7490 GB
+  (estável), GPU 99% (97–99%), sclk média 2.573 GHz, 302,4 W médios, 59→65
+  °C, CPU 16,67%; V2 com 64 esperas/5,19 ms totais e 0 faltas. Sem
+  degradação, vazamento ou mudança de regime em 10 min.
+- `STAB2_FS_V2` (2 min): lento suave 144,46 Hz/std 0,266/P99 7,366, base
+  72,24 FPS, WSI std 0,153; 5.946 esperas/418,5 ms, 1 overshoot de 3,2 ms,
+  120 timeouts, sem fault (estável no ramo lento).
+- `STAB2_AV2` (2 min A): suave 144,60 Hz/std 0,268/P99 7,370, base 72,30,
+  6.128 esperas/469,9 ms, 7 timeouts, sem fault; bins estáveis.
+- 30 s já mostrou 3/5 rápidos e 2/5 lentos em FS+V2 (e um run `AV2_2` com
+  fault/cooldown); a 10 min rápida confirma que, quando o ramo rápido é
+  selecionado, ele permanece estável e sem vazamento. Sinapse: o problema
+  restante é **seleção determinística do ramo** (3/5 em 30 s, 1/1 em 10
+  min, 2 min caiu no lento), não degradação do ramo escolhido.
+- Sessão de **30 min** não foi executada nesta rodada (pendente).

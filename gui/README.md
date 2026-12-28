@@ -62,7 +62,10 @@ bash gui/smoke-test.sh
 - `Rollback` e `Desinstalar` também pedem confirmação e não removem arquivos
   de terceiros.
 - A aba **Diagnóstico** lista jogos detectados em Steam/Faugus; escolher um
-  jogo com OptiScaler apenas preenche a raiz selecionada.
+  jogo com OptiScaler apenas preenche a raiz selecionada. Também mostra a
+  linha somente leitura `vkd3d handoff` (modo/validade de env, caches
+  encontrados, build VKS4 e resumo do log adaptativo) vinda do mesmo
+  `--doctor --json`; nada é aplicado ou editado.
 - A aba **Perfis e pacing** é somente leitura: mostra comandos copiáveis para
   o launcher e para `pacing_lab.py`, sem tocar no perfil instalado. O comando
   2× de laboratório gera `Overlap=aftercapture` (candidato experimental) e o

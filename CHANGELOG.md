@@ -1,5 +1,102 @@
 # Changelog — XeFG RDNA 2 Linux/Proton
 
+## Unreleased · 2026-12-27 — rodada 5: auditoria, caches, V2 e validação prolongada
+
+- **Fase 1 — auditoria do handoff v1:** identificadas corridas de dados nas
+  estáticas de processo (`sm_ring`/`sm_state`/`sm_smooth_streak`, 7 data
+  races TSan no modelo), risco de UAF do alvo após soltar o mutex, snapshot
+  de espera sem seqlock, modo inválido em handoff cego, `rem=0` sempre
+  `near`, cota vitalícia de 32 engajamentos e log sem `fclose`. O teto de
+  200 µs é deadline solicitado: p99 178 µs/máx 200,3 µs sem carga;
+  sob 12 hogs, máx 309,8 µs (overshoot 109,8 µs; 4 >10 µs, 3 >50 µs);
+  `SwitchToThread()` retornou FALSE no Wine (spin quente). Criado V2
+  `ADAPTIVE=4` (seqlock, `users/registered`, EWMA+MAD+32 chaves, confiança/
+  grace, fault/cooldown/rearme por swapchain, sem cota vitalícia, sem lock
+  durante espera), DLL `cd1f0c32…`, build ID preservado; TSan/ASan/UBSan
+  PASS, incluindo 300.000 submits concorrentes e modo 3 legado com limite
+  de 32 reproduzido. V2 também observou overshoot de 1,5–2,3 ms por
+  desescalonamento em esperas isoladas.
+- **Fase 2 — caches:** camadas separadas (`.psol`, cache global VKS4 no
+  CWD, Mesa, RADV builtins, XeFG pso cache, `shadercache` do prefixo não
+  usado, Steam ausente no lab). Cache global quente (28.883 entradas,
+  8.729.656 B) é subconjunto idêntico byte-a-byte do frio (75.790 entradas,
+  22.102.448 B; 0 divergências). A (`.psol`/Mesa quentes, global frio):
+  GE alternado 2/2 (145,48 Hz/std 1,00–1,14/P99 8,40–8,44); H (`.psol`
+  reconstruído): alternado 2/2. B (`.psol` frio, 75.790 PSOs): suave
+  rápido 5/5 (151,7–152,4 Hz, std 0,28–0,30, P99 7,01–7,07, base
+  75,9–76,2; V1 0 esperas). F (cache global quente, 0 `.write` novo):
+  4/6 rápidos e 2/6 lentos; FS (`VKD3D_CONFIG=shader_cache_sync`): curto
+  9/10 rápidos, mas em 30 s 3/5 rápidos e controle FS GE alternou
+  (144,73/std 1,207/P99 8,58). Controle I (`pipeline_library_ignore_spirv`)
+  seguiu alternado; J (`VKD3D_SHADER_CACHE_PATH=0`/app-cache-only) deu
+  4/4 GE + 2/2 V2 rápidos em 6 s e 5/5 V2 + 1 GE em 30 s (151,15–151,87 Hz,
+  std 0,306–0,343, P99 7,094–7,132), **mas regrava o `.psol` para 1,85 GB**
+  (840 MB com `no_serialize_spirv`) e o run seguinte com esse `.psol` voltou
+  ao lento/alternado (J_PERSIST 144,66/std 0,581; sem J 145,21/std 1,202).
+  É evidência causal transiente, não solução persistente; não usar em
+  prefixos reais. Trabalho de cache termina 4,2–5,3 s antes da captura; a
+  vantagem não é compilação concorrente.
+- **Fase 3/4 — pipelines e linha temporal:** sem evidência de shader/PSO
+  efetivo diferente (blobs idênticos, perfil/máscara/mesmos 44+27 CBs);
+  ISA ACO pendente. Rápido vs alternado: período 13,13 vs 13,76 ms; chunks
+  pesados 2,89/2,20 vs 3,07/2,55 ms; blit interno após idx2 em 450/456 vs
+  antes em 180/435. Stamps GPU: handoff lento ~6,89 ms std 0,32–0,39;
+  rápido ~6,56–6,58 ms; alternado 9,36/4,44 ms std 2,11. Handoff V1
+  corrige ordem/KMS (F 0 esperas/2.199 linhas; A 459 esperas/31,4 ms) mas
+  não corrige a fase graphics×compute que mantém ~6,9 ms.
+- **Fase 5 — V2/caps:** varredura 0–250 µs em A; ≤100 µs alternado/misto,
+  125 µs 1/3 misto, 200 µs P99 8,2–8,3 em 2/3; **250 µs 3/3 suave**
+  (std 0,195–0,291, P99 7,21–7,33, base 72,4–72,9, espera 24–38 ms/sessão);
+  `FRAME_DIV=48`/`OVERDUE_US=50` não melhoraram. Candidato V2
+  `US=250/ADAPTIVE=4`.
+- **Fase 6 — 30 s:** A+V2 5/5 suaves (4/5 std 0,248–0,304/P99 7,294–7,403/
+  base 72,3–72,5; 1/5 fault/cooldown P99 8,451/base 71,90); FS+V2 5/5
+  suaves, 3/5 rápidos (151,3 Hz/base 75,67–75,69/std 0,31–0,37/P99 7,09–
+  7,17) e 2/5 lentos suaves (144,5–144,6/base 72,2–72,3). Controles:
+  Stock FS 145,30/std 0,283/P99 7,317/base 72,63; Hybrid7 A GE alternado
+  144,46/1,207/8,568; Hybrid7 FS GE alternado 144,73/1,207/8,583; V1 A
+  144,89/std 0,335/P99 8,239; Stock+V2 A 145,15/std 0,289/P99 7,351; frio B
+  151,49/std 0,294/P99 7,082/base 75,76. GPU 99%, ~2,6 GHz, ~303 W,
+  58–60 °C; diferença é fase de escalonamento, não clock.
+- **Fase 7 — gameplay dinâmico/visual:** automação isolada XWayland privado
+  `:78` com Xlib/XTest (`dyninput.py`/`run_dynamic.sh`) cobriu andar, câmera,
+  aproximação/ataque/dodge e menu Escape/pausa, com screenshots 2560×1440 e
+  contact sheets; amostras de Stock/Hybrid7/V2 sem artefato grosseiro ou
+  corrupção de HUD/menu. Capturas PNG a 1 fps perturbam o pacing (133–142 Hz,
+  std 1,4–2,8 ms) e não validam ghosting/cintilação em vídeo. Combate
+  dinâmico sem screenshots em A com V2 cap250 fez 323 esperas, 2 faltas/
+  cooldown (992 linhas) e reabriu alternância (140,36 Hz/std 1,336/P99
+  9,456): **handoff não aprovado para gameplay dinâmico** com os parâmetros
+  atuais.
+- **Fase 10 — 3×:** 179 FPS sem overlap: frio B GE 178,91 Hz/std 0,172/P99
+  6,255; A+V2 178,97/std 0,122/P99 6,243; FS+V2 178,99/std 0,107/P99 6,183
+  — sem regressão, sem benefício; handoff permanece restrito ao 2× validado.
+  Wayland nativo, Gamescope, VRR on/off com V2, janela/borderless e PSO
+  seletivo completo seguem pendentes.
+- **Diagnóstico/integração opcional:** `tools/handoff_diag.py` e
+  `tools/install.py --doctor` passam a reportar, somente leitura, modo V2/
+  validade de env, cabeçalho VKS4/build, camadas de cache encontradas,
+  perfil/máscara do log do jogo, log adaptativo recente e
+  compatibilidade/topologia esperada; campo `vkd3d_handoff` no JSON e
+  linha no diagnóstico da GUI. Nenhum patch/DLL é instalado ou aplicado.
+- **Estabilidade/latência de software:** 10 min FS+V2 no ramo rápido:
+  151,21 Hz/std 0,366/P99 7,196/WSI std 0,122/base 75,61/X11 std 0,368,
+  20 bins de 30 s sem tendência, VRAM 10,7488–10,7490 GB, 302,4 W,
+  59→65 °C, CPU 16,67%, 64 esperas/5,19 ms totais, 0 faltas; 2 min A+V2
+  144,60/std 0,268/P99 7,370/base 72,30 (6.128 esperas/469,9 ms); 2 min
+  FS+V2 lento 144,46/std 0,266/P99 7,366/base 72,24 (5.946 esperas/418,5
+  ms, 1 overshoot de 3,2 ms). Fase 8 (software): A+V2 30 s com 1.575–1.784
+  esperas/85–171 ms, p99 por apresentação 159–226 µs/p99.9 203–251 µs;
+  FS rápido 13–61 esperas/2,2–3,5 ms; Gate 2 anterior bloqueava ~10× mais;
+  latência física input-to-photon não medida.
+- **Limites/pendências:** throughput rápido + uniforme simultâneos ainda
+  não garantidos em cache quente (3/5 FS+V2; 2/5 lentos suaves; 2 min caiu
+  no lento; 10 min ficou rápido); em A o V2 uniformiza (~72,4 FPS/145 Hz)
+  mas não recupera 75 FPS; metas ideais de std <0,25 ms não atingidas de
+  forma consistente; Fases 8 (latência física), 9 (ISA/VGPR/etc.), D/E com
+  Mesa frio, 30 min de estabilidade e Wayland nativo/Gamescope/PSO completo
+  seguem parciais/pendentes e documentadas.
+
 ## Unreleased · 2026-12-27 — rodada 4 (em andamento): Fases 2–5, handoff preditivo
 
 - **Fase 2:** contabilidade fechada por fila/TID (11 command buffers =

@@ -92,6 +92,18 @@ does not read game saves, and does not emit serial numbers or UUIDs.
 
 The development installer checks the running kernel, installed Arch packages, XDG data and configuration roots, and additional Steam libraries listed in `steamapps/libraryfolders.vdf`. Environment hints apply only to the process running the diagnostic. Confirm the actual driver, Wine backend and presentation mode in the game session. An explicitly supplied invalid payload returns status 1. Use a new filename for each report. Existing destinations and symbolic links are refused.
 
+`--doctor` also includes a **read-only** `vkd3d_handoff` section (JSON and
+text; shown in the GUI diagnosis tab). It validates the optional
+`XEFG_VKD3D_BLIT_HANDOFF_*` environment values (unknown modes are reported as
+disabled), parses the 48-byte VKS4 headers of `vkd3d-proton.cache(.write)`
+when present (build ID compared to the known GE build `0x91320c71a02fcd80`),
+lists `.psol`/XeFG/prefix cache files found in the supplied game/prefix paths
+and known Steam prefixes, extracts the last OptiScaler profile/mask lines,
+and summarizes the tail of the optional handoff CSV log. It never installs
+the experimental DLL/patch, never edits Proton/games/caches and reports the
+queue topology as runtime-only confirmation. Experimental package artifacts
+remain external to the repository.
+
 ## 4. Install with one command
 
 Explicit target and local payload:
