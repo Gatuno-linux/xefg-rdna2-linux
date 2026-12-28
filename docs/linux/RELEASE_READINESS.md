@@ -1,4 +1,56 @@
-# Estado de lançamento após a rodada 6
+# Estado de lançamento após a rodada 7
+
+**Preview local (pronto para RC1 em XWayland com fallback Stock; Wayland nativo ainda em preview).**
+O caminho estável de referência mantém o Proton sem fork obrigatório,
+os padrões do usuário e o fallback Stock. Em XWayland privado (RX 6950 XT,
+180 Hz VRR), o pacote e o ciclo completo do instalador (`doctor`, `dry-run`,
+`install`, `verify`, falha parcial recusada, `update`, `rollback`, `uninstall`)
+foram validados em destino descartável com os binários PE x64 `a49395349936`.
+O handoff V2, o fence cache e o PSO seletivo permanecem desligados por padrão.
+
+## Evidência no FFXVI (Rodada 7 — `a49395349936`)
+
+RX 6950 XT (`1002:73a5`), Mesa RADV `26.3.3`, kernel `7.4.0-6-cachyos`,
+KWin `6.8.4`, XWayland privado, VRR ativo, 2560×1440, GE-Proton11-19 (`999b482a`).
+Medianas de **5 pares balanceados (AB/BA) de 30 s** por bloco (`combat`, sem capturas).
+
+|Configuração|n|FPS base|KMS Hz|Desvio ms|P99 ms|P99.9 ms|Lag1|
+|---|---:|---:|---:|---:|---:|---:|---:|
+|Stock 2× aftercapture|5|69,965|139,565|1,101|10,933|15,125|−0,306|
+|Hybrid7 2× aftercapture|5|69,849|139,248|1,491|10,971|14,229|−0,627|
+|Hybrid7 3× auto 177|5|58,492|175,406|0,460|7,604|10,563|+0,190|
+|Hybrid7 3× auto 179|5|59,096|176,982|0,444|7,563|10,144|+0,307|
+
+- **2× `aftercapture`:** Stock teve menor desvio KMS nos 5/5 pares (1,101 vs 1,491 ms), com FPS base praticamente empatado (69,965 vs 69,849 FPS). Ambos superaram claramente `Overlap=auto` na triagem curta (`T1`: 68,23 FPS / std 1,758 ms; `T2`: 67,85 FPS / std 1,788 ms).
+- **3× `auto` (180 Hz):** `179` superou `177` em FPS base nos 5/5 pares (+0,604 FPS), P95, P99 e P99.9. Não impor 179 em outros monitores.
+- **PSO seletivo (`XEFG_RDNA2_SELECTIVE_PSO=1`, triagem n=1):** reduziu `pso_attempts` de 28 para 12 (`pso_create_us` frio 113,4 ms vs 372,8 ms sem seletivo; quente 94,2 ms) sem regressão de FPS sustentado (72,83 / 72,88 FPS).
+
+## Estabilidade de 30 minutos (Rodada 7)
+
+`ENDURANCE_R7` (`Hybrid7 2× aftercapture`, `a49395349936`, XWayland privado, VRR ativo):
+1.800,0 s contínuos, 30/30 amostras visuais de gameplay (`focus_lost=0`, zero mapa/diálogo/morte),
+142.400 avaliações (`ok=142.399`, `missing_pair=1`, `fail=0`), zero lacunas KMS (`gaps=0`),
+78,882 FPS base / 157,743 Hz KMS (desvio 1,001 ms, P99 10,027 ms),
+VRAM 10,688 → 10,485 GB, temperatura 60,5 → 65,4 °C (pico 68 °C), 302,5 W,
+saída limpa (`Session end (clean exit)`).
+
+## Condições para promoção
+
+- [x] Verificações de árvore, distribuição e auditorias Linux `quick` e `full` em clones limpos (`029e773`).
+- [x] Cross-build PE x64 limpo (`a49395349936`) com 49 exports na DLL, 2 no ASI e 668 programas conferidos.
+- [x] Pacote Arch/CachyOS validado e ciclo completo de instalação, falha parcial, update, rollback e desinstalação em destino descartável.
+- [x] Controles Stock e Hybrid7 em 5+5 pares balanceados AB/BA de 30 s e estabilidade de 30 min.
+- [x] Diagnóstico CLI/GUI separando ambiente detectado, backend solicitado e backend observado (GUI smoke `1.0`, `1.25`, `1.5`).
+- [x] Evidência positiva de carregamento Wayland nativo no `GE-Proton11-19` (`kwin_wayland --virtual`).
+- [ ] Wayland nativo em apresentação física DRM/CRTC a 180 Hz com VRR.
+- [ ] Qualidade temporal em vídeo contínuo e combate com inimigos confirmados.
+- [ ] Latência física input-to-photon e contadores RADV/ACO por kernel.
+
+Consulte também [limitações](KNOWN_ISSUES.md), [compatibilidade](COMPATIBILITY.md) e [linhagem](UPSTREAM_COMPARISON.md).
+
+---
+
+## Histórico — Estado após a rodada 6
 
 **Preview local.** O caminho estável de referência mantém o Proton sem
 patch, os padrões do usuário e o fallback Stock. Para avaliação de

@@ -47,3 +47,15 @@ entre medianas. O aumento de 0,25% na mediana de FPS base é pequeno
 frente à variação entre sessões. O P99 só melhorou em três pares.
 O teste compara as rotas efetivas dos dois builds. Não isola mudanças
 individuais nem mede latência física. Não extrapolar para outros títulos.
+
+## Atualização da rodada 7 (`a49395349936`)
+
+O cross-build PE x64 em clone limpo a partir de `a493953` (com as 90 entradas
+externas restauradas e 668 programas conferidos contra o manifesto local)
+reproduziu os mesmos exports (`49` na DLL, `22/22` declarados, `2` no ASI)
+e o marcador `a49395349936` sem modificação. Na comparação interna 2× `aftercapture`
+em 5 pares balanceados AB/BA (`combat`, XWayland privado, GE-Proton11-19 `999b482a`),
+`Stock` teve mediana de 69,965 FPS e desvio KMS 1,101 ms contra 69,849 FPS e
+1,491 ms no `Hybrid7`, reproduzindo o comportamento da rodada 6. A comparação
+direta contra o binário derivado de `cf71f1c` não foi reexecutada nesta rodada
+(nenhuma alteração no runtime ocorreu entre `ecff4e2` e `a493953`).

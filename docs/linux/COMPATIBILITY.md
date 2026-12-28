@@ -18,3 +18,13 @@ rotas históricas e foi reproduzida em XWayland no build novo; ver
 AMDVLK e outros ICDs não foram validados fisicamente.
 
 A [matriz dinâmica da rodada 6](RELEASE_READINESS.md) cobre a RX 6950 XT em XWayland privado com VRR. Não extrapolar para as demais GPUs.
+
+## Atualização da rodada 7 (`a49395349936`)
+
+| Backend isolado | Evidência positiva | Estado |
+| --- | --- | --- |
+| XWayland privado (`:79`, tela cheia, VRR ativo, 2560×1440@180 Hz) | `winex11.so`, `vrr=True`, `gaps=0`, 20/20 pares 30 s + 30 min contínuos (`ENDURANCE_R7`) | Validado em jogo real |
+| XWayland privado em janela | `winex11.so`, VRR off, KMS fixo 180 Hz, WSI 144,95 Hz (std 0,152 ms) | Validado em triagem curta |
+| Wayland nativo (`kwin_wayland --virtual`, `PROTON_ENABLE_WAYLAND=1`, `DISPLAY` ausente) | `winewayland.so`, `winewayland.drv`, `libwayland-client.so`, `VK_KHR_wayland_surface`, sem `winex11.so`, `Hybrid7` armado | Carregamento confirmado; saída virtual ~60 Hz (sem CRTC/VRR físico 180 Hz) |
+| Gamescope headless (`--backend headless -W 2560 -H 1440 -r 180`, sem `PROTON_ENABLE_WAYLAND`) | `VK_KHR_xcb/xlib_surface`, 4.948 presents (168,73 Hz), `Hybrid7` armado | Validado em sonda curta (XWayland interno) |
+| Gamescope headless (`--expose-wayland` + `PROTON_ENABLE_WAYLAND=1`) | Falha da layer WSI ao conectar em `gamescope-0` no timeout de 45 s | Bloqueado neste ambiente isolado |
