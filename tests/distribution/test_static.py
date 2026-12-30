@@ -180,7 +180,17 @@ class StaticDistributionTest(unittest.TestCase):
 
     def test_workflows_permissions_pinning_and_inactive_template(self):
         workflows = sorted((REPO / ".github/workflows").glob("*.yml"))
-        self.assertEqual([p.name for p in workflows], ["linux.yml", "windows-build.yml"])
+        self.assertEqual([p.name for p in workflows], ["cachyos-release.yml", "linux.yml", "windows-build.yml"])
+        release = workflows[0].read_text(encoding="utf-8")
+        self.assertIn("contents: write", release)
+        self.assertNotIn("pull_request", release)
+        self.assertNotIn("branches:", release)
+        self.assertRegex(release, r"uses:\s+actions/checkout@[0-9a-f]{40}")
+        self.assertIn("persist-credentials: false", release)
+        self.assertIn("tags: ['v1.0.0-3']", release)
+        self.assertIn("gh release create v1.0.0-3", release)
+        self.assertIn("--verify-tag", release)
+        self.assertIn("sha256sum -c SHA256SUMS", release)
         active = (REPO / ".github/workflows/linux.yml").read_text(encoding="utf-8")
         self.assertIn("permissions:", active)
         self.assertIn("contents: read", active)
