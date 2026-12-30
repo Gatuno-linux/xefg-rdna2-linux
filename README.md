@@ -9,6 +9,8 @@ A interface em português e inglês encontra jogos, verifica a instalação do X
 
 ## Instalar a interface no Arch Linux ou CachyOS
 
+**[Baixar o pacote pronto para CachyOS x86-64 e consultar a instalação](https://github.com/Gatuno-linux/xefg-rdna2-linux/releases/tag/v1.0.0)**
+
 Para compilar o pacote de ferramentas `1.0.0-2` em x86-64, execute em uma pasta onde ainda não exista o clone abaixo.
 
 ```bash
