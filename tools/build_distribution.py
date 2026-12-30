@@ -117,8 +117,8 @@ def build_manifest_from_staging(staging: Path, version: str, build_id: str,
     staging = Path(staging)
     if staging.is_symlink() or not staging.is_dir():
         raise BuildError(f"staging directory not found: {staging}")
-    if not re.fullmatch(r"[0-9a-f]{12}", build_id):
-        raise BuildError("build_id must be 12 lowercase hex characters")
+    if not re.fullmatch(r"([0-9a-f]{12}|[a-z][a-z0-9_-]{5,31})", build_id):
+        raise BuildError("build_id must be 12 lowercase hex characters or a valid lowercase edition id")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", version):
         raise BuildError("invalid distribution version")
     comp_by_id = components_by_id(components)

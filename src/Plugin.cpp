@@ -23,6 +23,10 @@
 #include "optiscaler_plugin.h"
 #include "vulkan/VulkanPolicy.h"
 
+#ifndef XEFG_BUILD_ID
+#define XEFG_BUILD_ID "local"
+#endif
+
 #include <algorithm>
 #include <filesystem>
 #include <format>
@@ -231,6 +235,23 @@ namespace
 
 		api->Section("Status");
 
+		const char* editionBanner = xefg_wmma::IsRdna2()
+			? "RX 6950 XT Personal Edition \xC2\xB7 1.0-rc3 (build " XEFG_BUILD_ID ")"
+			: "XeFG RDNA 2 Linux \xC2\xB7 1.0-rc3 (build " XEFG_BUILD_ID ")";
+		api->TextColored(0.42f, 0.80f, 1.0f, 1.0f, editionBanner);
+		const char* activeProfileTip = xefg_wmma::Rdna2OfficialHybrid7Active()
+			? "Hybrid7 (0x1C238 phase 1 / 0x0238 phase 2 at 3x)"
+			: (xefg_wmma::Rdna2DefaultStockActive()
+				? "Stock (RDNA 2 fallback)"
+				: "WMMA / DP4a");
+		const std::string editionTip = std::format(
+			"Build: {}\n"
+			"Active profile: {}\n"
+			"Fallback: Stock (always preserved)\n"
+			"Target: Linux / Wine-Proton + vkd3d-proton (RADV)",
+			XEFG_BUILD_ID, activeProfileTip);
+		api->ItemTooltip(editionTip.c_str());
+
 		if (state == XeFG::LoadState::Failed)
 		{
 			Red("No compatible libxess_fg.dll");
@@ -341,13 +362,16 @@ namespace
 				else if (backend == VulkanPolicy::WmmaD3D12Backend::Dot4)
 				{
 					pathSuffix = xefg_wmma::Rdna2OfficialHybrid7Active()
-						? " (RDNA 2 Hybrid7, no CoopMat)"
+						? " \xC2\xB7 Hybrid7 (7 Wave32 + 10 Stock)"
 						: (xefg_wmma::Rdna2DefaultStockActive()
-							? " (RDNA 2 stock, no CoopMat)"
-							: " (D3D12 DP4a/dot4, no CoopMat)");
+							? " \xC2\xB7 Stock (RDNA 2 fallback)"
+							: " \xC2\xB7 D3D12 DP4a");
 				}
 			}
-			line += std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network), pathSuffix);
+			line += (current.network == Plugin::Network::Wmma && !pathSuffix.empty()
+				&& (xefg_wmma::Rdna2OfficialHybrid7Active() || xefg_wmma::Rdna2DefaultStockActive()))
+				? pathSuffix
+				: std::format(" \xC2\xB7 Path: {}{}", NetworkName(current.network), pathSuffix);
 		}
 
 		api->Text(line.c_str());
@@ -889,11 +913,14 @@ namespace
 			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::VulkanBridge)
 				api->Text("WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)");
 			else if (wmmaBackend == VulkanPolicy::WmmaD3D12Backend::Dot4)
-				api->Text(xefg_wmma::Rdna2DefaultStockActive()
-					? "WMMA backend: RDNA 2 stock (no CoopMat)"
-					: (xefg_wmma::Rdna2OfficialHybrid7Active()
-						? "WMMA backend: RDNA 2 Hybrid7 (7x Wave32 + 10x Stock, no CoopMat)"
-						: "WMMA backend: D3D12 DP4a/dot4 (no CoopMat)"));
+			{
+				if (xefg_wmma::Rdna2OfficialHybrid7Active())
+					Green("Active profile: Hybrid7 (RX 6950 XT \xC2\xB7 7 Wave32 + 10 Stock)");
+				else if (xefg_wmma::Rdna2DefaultStockActive())
+					Yellow("Active profile: Stock (RDNA 2 fallback)");
+				else
+					api->Text("WMMA backend: D3D12 DP4a/dot4");
+			}
 		}
 
 		if (isD3D12 && xefg_wmma::IsRdna2())
@@ -997,6 +1024,37 @@ namespace
 
 		api->Section("Advanced");
 
+		bool vkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge;
+
+		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.
+		if (Plugin::options.wmmaLdsStride.load(std::memory_order_relaxed) != 0)
+		{
+			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
+			VulkanPolicy::SetWmmaLdsStrideMode(0);
+			Plugin::options.coopFlowLdsMode.store(0, std::memory_order_relaxed);
+			VulkanPolicy::SetFlowLdsMode(VulkanPolicy::FlowLdsMode::Double);
+			Plugin::options.coopUpSkipCache.store(false, std::memory_order_relaxed);
+			VulkanPolicy::SetUpSkipCacheEnabled(false);
+		}
+
+		int activeAdv = 0;
+		if (Plugin::options.uiTransitionCooldown) ++activeAdv;
+		if (Plugin::options.ghostBuster) ++activeAdv;
+		if (Plugin::options.ghostClamp) ++activeAdv;
+		if ((hudTierMode == 0 || hudTierMode == 3) && Plugin::options.toneMapMatchMode.load() != 0) ++activeAdv;
+		if (uiVis.showVulkanPacing && Plugin::options.vkSourcePacing) ++activeAdv;
+		if (uiVis.showVulkanAmdAntiLag && Plugin::options.vkAmdAntiLag) ++activeAdv;
+
+		static bool showAdvanced = false;
+		const std::string advLabel = activeAdv > 0
+			? std::format("Show advanced tuning ({} active)##adv", activeAdv)
+			: std::string("Show advanced tuning##adv");
+		(void)api->Checkbox(advLabel.c_str(), &showAdvanced);
+		HelpMarker("Optional fine-tuning controls (anti-ghosting, transition guard, tone-map matcher).\n"
+				   "Collapsed by default to keep the main menu clean.");
+
+		if (showAdvanced)
+		{
 		if (uiVis.showVulkanPacing)
 		{
 		bool autoVrr = Plugin::options.autoVrrPacing;
@@ -1047,19 +1105,6 @@ namespace
 				   "on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
 				   "WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
 				   "Reflex, as running two low-latency pacers together can cause stutter or hangs.");
-		}
-
-		bool vkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge;
-
-		// AMD RDNA 3/4 WMMA uses Stride 4 (16B aligned) exclusively; keep stride mode pinned to 0.
-		if (Plugin::options.wmmaLdsStride.load(std::memory_order_relaxed) != 0)
-		{
-			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
-			VulkanPolicy::SetWmmaLdsStrideMode(0);
-			Plugin::options.coopFlowLdsMode.store(0, std::memory_order_relaxed);
-			VulkanPolicy::SetFlowLdsMode(VulkanPolicy::FlowLdsMode::Double);
-			Plugin::options.coopUpSkipCache.store(false, std::memory_order_relaxed);
-			VulkanPolicy::SetUpSkipCacheEnabled(false);
 		}
 
 		if (uiVis.showAmdWmmaD3D12)
@@ -1327,6 +1372,7 @@ namespace
 			HelpMarker("Matches HUD-less colors to HDR/ReShade/RenoDX backbuffers when HUD Tier 3 (Hybrid) activates.\n"
 					   "Auto starts with the fast 1D LUT and promotes asynchronously to 3D Bilateral Grid\n"
 					   "(amortized every 4 frames) if spatial vignette/local exposure mismatch persists.");
+		}
 		}
 
 		api->Section("Diagnostics");
@@ -1611,6 +1657,22 @@ namespace
 
 		api->Section("Extended XeFG Overrides");
 
+		int activeExt = 0;
+		if (Plugin::options.depthInvertedOverride.load() != 0) ++activeExt;
+		if (Plugin::options.jitteredMvOverride.load() != 0) ++activeExt;
+		if (!isD3D12 && Plugin::options.uiAlphaMode.load() != 0) ++activeExt;
+		if (Plugin::options.ignoreGameReset) ++activeExt;
+
+		static bool showExtendedOverrides = false;
+		const std::string extLabel = activeExt > 0
+			? std::format("Show extended XeFG overrides ({} active)##ext", activeExt)
+			: std::string("Show extended XeFG overrides##ext");
+		(void)api->Checkbox(extLabel.c_str(), &showExtendedOverrides);
+		HelpMarker("Per-game compatibility overrides (leave Auto unless a game glitches).\n"
+				   "Collapsed by default to keep the main menu clean.");
+
+		if (showExtendedOverrides)
+		{
 		static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
 
 		int32_t depthOv = Plugin::options.depthInvertedOverride.load();
@@ -1656,6 +1718,7 @@ namespace
 		}
 		HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
 				   "every frame because the game keeps sending false reset signals.");
+		}
 
 		api->Spacing();
 		api->Separator();
@@ -2272,5 +2335,5 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		Log::Warn("Vulkan hooks: {}", error.what());
 	}
 
-	return api->RegisterTab(self, "XeMFG XMX RDNA2", "XeFG replacing DLSS Frame Generation (RDNA 2 Edition)", DrawTab, nullptr);
+	return api->RegisterTab(self, "XeFG RDNA2 Linux", "XeFG RDNA 2 Linux — RX 6950 XT Personal Edition", DrawTab, nullptr);
 }

@@ -85,6 +85,7 @@ std::atomic<uint32_t> gPsoAttempts{0};
 thread_local bool gLastExecRdna2DefaultStock{false};
 thread_local bool gLastExecRdna2Hybrid{false};
 thread_local bool gLastExecRdna2OfficialHybrid7{false};
+thread_local uint32_t gLastExecRdna2ExecutedW32Mask{0u};
 std::mutex gPairLatchMutex;
 xefg_ab::Rdna2PairLatch gPairLatch;
 // v17r58m: Live per-layer WMMA disable mask (env XEFG_WMMA_LAYER_OFF + 500ms-polled dlssg_to_xefg_wmma_layers.txt).
@@ -2478,6 +2479,11 @@ bool Rdna2LastExecOfficialHybrid7() noexcept
     return gLastExecRdna2OfficialHybrid7;
 }
 
+uint32_t Rdna2LastExecExecutedW32Mask() noexcept
+{
+    return gLastExecRdna2ExecutedW32Mask;
+}
+
 bool Rdna2Hybrid7Eligible() noexcept
 {
     return IsRdna2() && UsesD3D12Dot4Override() && gRdna2Hybrid7Eligible.load(std::memory_order_acquire);
@@ -3541,6 +3547,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
         const bool rdna2Route = IsRdna2() && UsesD3D12Dot4Override();
         gLastExecRdna2DefaultStock = rdna2Route && !rs.dot4OptIn && !rs.hybridActive;
         gLastExecRdna2Hybrid = rdna2Route && rs.hybridActive;
+        gLastExecRdna2ExecutedW32Mask = st.recording.rdna2ExecutedW32Mask;
         gLastExecRdna2OfficialHybrid7 = rdna2Route && !st.recording.abOverrideActive && rs.hybridActive && rs.officialHybrid7 &&
             result == XEFGD_RESULT_SUCCESS && st.recording.rdna2FallbackDispatches == 0 &&
             st.recording.rdna2ExecutedW32Mask == xefg_ab::kRdna2OfficialHybrid7W32Mask;

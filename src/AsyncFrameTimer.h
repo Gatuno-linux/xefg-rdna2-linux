@@ -25,6 +25,8 @@ namespace AsyncFrameTimer
 {
 	struct Sample
 	{
+		uint64_t originNs = 0;
+		uint64_t epochNs = 0;
 		uint64_t frameIndex = 0;
 		double elapsedMs = 0.0;
 		float dtMs = 0.0f;
@@ -132,7 +134,10 @@ namespace AsyncFrameTimer
 					{
 						if (writeHeader)
 						{
-							out << "# frame\tt_ms\tdt_ms\tgen_frames\troute\tab_state\twait_ms\tsubmit_ms\tflags\n";
+							// The producer anchors both clocks. Wine and KMS need not share an epoch.
+						out << "# monotonic_origin_ns=" << batch[0].originNs << "\n";
+						out << "# unix_origin_ns=" << batch[0].epochNs << "\n";
+						out << "# frame\tt_ms\tdt_ms\tgen_frames\troute\tab_state\twait_ms\tsubmit_ms\tflags\n";
 						}
 						char line[256]{};
 						for (size_t i = 0; i < batchCount; ++i)

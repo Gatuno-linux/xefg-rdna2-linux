@@ -10,7 +10,37 @@
     "schema": {"const": 1},
     "name": {"type": "string", "minLength": 1, "maxLength": 120},
     "version": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"},
-    "build_id": {"type": "string", "pattern": "^[0-9a-f]{12}$"},
+    "build_id": {"type": "string", "pattern": "^([0-9a-f]{12}|[a-z][a-z0-9_-]{5,31})$"},
+    "edition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "version", "pe_build_id", "channel"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 160},
+        "version": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"},
+        "pe_build_id": {"type": "string", "pattern": "^([0-9a-f]{12}|[a-z][a-z0-9_-]{5,31})$"},
+        "channel": {"type": "string", "enum": ["stable", "rc", "personal-rc", "preview", "lab"]},
+        "target_gpu": {"type": "string", "maxLength": 64},
+        "reference_profile": {"type": "string", "maxLength": 64},
+        "fallback_profile": {"type": "string", "maxLength": 64}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_commit", "pe_build_id", "runtime_frozen"],
+      "properties": {
+        "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "source_branch": {"type": "string", "maxLength": 120},
+        "pe_build_id": {"type": "string", "pattern": "^([0-9a-f]{12}|[a-z][a-z0-9_-]{5,31})$"},
+        "runtime_frozen": {"type": "boolean"},
+        "dll_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "asi_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "programs_manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "programs_count": {"type": "integer", "minimum": 1, "maximum": 5000}
+      }
+    },
     "files": {
       "type": "array",
       "minItems": 1,

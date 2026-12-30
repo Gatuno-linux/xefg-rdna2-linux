@@ -1,4 +1,58 @@
 # HANDOFF — xefg-rdna2-linux
+
+## M14 — Correção de integridade `divergent_content` e pacote `1.0.0-2` (branch `fix/m14-content-integrity`)
+
+- **Escopo:** correção mínima em `tools/install.py` sobre a tag `personal-v1.0.0` (`fe8f97f`, sem movê-la/recriá-la), sem alterar `src/` (`0` bytes de diff), sem recompilar PEs e mantendo o runtime congelado `1.0-rc3` (`rc3rx6950`).
+- **Correção aplicada:**
+  - `classify_transition()` valida dois `build_id` válidos via `BUILD_ID_RE` antes de considerá-los iguais e bloqueia `same_build and not same_files` como `divergent_content` antes de qualquer retorno `upgrade`, preservando prioridade de `downgrade`, idempotência de `identical`, `same_version_different_build`, `upgrade` com novo build legítimo e reparo de arquivo ausente com manifesto idêntico.
+  - `_run_action()` (`--install --adopt-existing --dry-run`) evita chamar `plan_actions("update", ...)` sobre adoção parcial.
+- **Testes:** `tests/distribution/test_m14_divergent_content.py` (reproduzido vermelho antes da correção com `upgrade` e verde após a correção cobrindo todas as variantes de divergência, lista e `_by_path`, payloads sintéticos consistentes e preservação de rollback).
+- **Empacotamento e instalação:** pacote Arch/CachyOS `xefg-rdna2-rx6950xt-personal 1.0.0-2` (`pkgrel=2`, sem alterações na edição genérica). Evidências completas e hashes ficam fora do Git nos relatórios da rodada M14.
+
+## M13 — Consolidação da RX 6950 XT Personal Edition 1.0 estável (branch `release/personal-1.0`)
+
+- **Escopo:** consolidado e validado **em clone isolado** sobre a base RC3 (`d702888`), sem alterar `src/` (`0` bytes de diff), sem recompilar PEs, sem abrir jogos e sem instalar/atualizar no host (host permanece em `1.0.rc3-1` e `current -> releases/1.0-rc3` até revisão final).
+- **Correções P0 implementadas:**
+  - **P0-A (Reparo transacional):** `tools/install.py` removeu toda exclusão pré-transacional em `--install --repair`, introduziu `build_repair_plan()` (prova estrita de propriedade por SHA-256, bloqueio de arquivos modificados pelo usuário, hardlinks, symlinks e conflitos), journal v2 (`applying` → `committed`) com recuperação idempotente compatível com v1, preservação de snapshots anteriores de rollback e diretórios desconhecidos em `.xefg-rdna2/`, e guarda TOCTOU `--expected-state-fingerprint`.
+  - **P0-B (Ordenação de versões e bloqueio de downgrade):** `parse_content_version()`, `compare_content_versions()` e `classify_transition()` como fonte única para CLI, `--inspect-target`, `--dry-run` e GUI — bloqueando downgrades (`1.0-rc3 → 1.0-rc2`, `1.0.0 → 1.0-rc3`), build diferente na mesma versão, conteúdo divergente e edição incompatível; mantendo `1.0.rc3-1 → 1.0.0-1` idempotente sobre o runtime congelado `rc3rx6950`; preservando rollback explícito por snapshot local.
+- **Empacotamento e GUI `1.0` / `1.0.0-1`:** `tools/package-linux.py` (`pkgver=1.0.0`, `vercmp 1.0.0-1 1.0.rc3-1 > 0`, sem `replaces`/`provides`/`conflicts`), `packaging/xefg-rdna2-rx6950xt-gui.desktop`, `gui/src/main.cpp`, `gui/src/backend.{h,cpp}` (fingerprint TOCTOU + pós-verificação antes de sucesso final + bloqueio síncrono de downgrade) e `gui/qml/Main.qml` (badge `1.0 (ferramentas 1.0.0)` e consumo dos motivos do classificador do backend).
+- **Documentação e testes:** `docs/rdna2/PERSONAL_EDITION_1_0.md`, `CHANGELOG.md`, `README.md` e `tests/distribution/test_m13_transactional_and_versions.py` (13 testes sem skips cobrindo todos os failpoints, `SIGKILL`, `ENOSPC`, hardlinks, TOCTOU e matriz bidirecional de versões).
+- **Relatórios e destino permanente independente:** gravados fora do Git no diretório de entrega independente da versão `1.0.0` e no relatório da rodada M13.
+
+## M10 — Reformulação da GUI ("XeFG para OptiScaler") e integração automática (branch `feat/m10-optiscaler-ux`)
+
+- **Escopo:** implementado e validado **em clone isolado** (sem instalar no host; pacote instalado permanece `1.0.rc1-2`). Nenhum arquivo em `src/`, DLL, ASI, Stock, Hybrid7, kit privado ou jogos reais foi alterado.
+- **Alterações principais:**
+  - `tools/install.py`: adicionado `resolve_optiscaler_layout()` como fonte única da verdade (suporte a `split_subdir` estilo FFXVI, `subdir`, `flat`, `ambiguous`, `missing`, `invalid`, links simbólicos inseguros, instalação manual não gerenciada e checagem de permissão sem escrita), `discover_personal_kit()` (descoberta automática somente leitura do kit pessoal `1.0-rc1`/`m5rx6950b` e 668 dependências em `XDG_DATA_HOME`, validando que `current` permanece dentro de `releases/`), `game_id` estável em `--list-games` (mantendo saída sanitizada) e novo subcomando somente leitura `--inspect-target PATH --json`.
+  - `tests/distribution/test_m10_resolver.py`: 10 novos testes cobrindo todos os layouts (incluindo FFXVI split pela raiz e pela subpasta), ambiguidades, links simbólicos, DLL incompatível, Unicode/espaços, somente leitura, descoberta do kit e `--inspect-target`.
+  - `gui/src/backend.{h,cpp}`: estado centralizado com contador monotônico `selectionGeneration` descartando respostas assíncronas antigas, auto-seleção quando há 1 jogo, escolha explícita quando há > 1, preservação de `game_id` ao atualizar, bloqueio de troca durante operação, fluxo `prepare*()` (dry-run offline) → `confirmReady()` → `confirmAndExecute()`, pós-verificação automática após instalar/atualizar e uso exclusivo de caminhos reais internos (`*_raw`) na CLI sem passar `~` literal.
+  - `gui/src/main.cpp`: mantida a verificação de regressão de visibilidade do M8 (`--smoke-test` falha com `rc=4` se invisível, sem chamar `show()`) e adicionadas flags de teste (`--capture-window`, `--capture-size`, `--open-confirm`, `--force-theme dark`, etc.) usando `QQuickWindow::grabWindow()`.
+  - `gui/qml/Main.qml`: nova interface moderna e simples integrada ao KDE Plasma/Kirigami intitulada **XeFG para OptiScaler**, abrindo diretamente em **Meus jogos** com status claro, caminho de destino copiável, ação principal única (`Instalar XeFG` / `Atualizar XeFG` / `Verificar instalação`), seção **Gerenciar** (`Restaurar versão anterior` / `Desinstalar`), seção **Avançado** recolhida por padrão, alternância PT-BR/EN, acessibilidade e diálogo de confirmação sem binding loops.
+- **Validações (clone isolado):** `check_source_tree.py`, `check_distribution.py`, `audit-linux.sh quick`, `tests/distribution` (79 testes, 1 skipped), `gui/smoke-test.sh`, suíte Qt C++ `m10_backend_test` (ciclo completo FFXVI split com o kit real `m5rx6950b` + 668 deps em `bwrap --unshare-net`, mais cenários de múltiplos jogos/corrida/cancelamento), smoke real em Wayland KWin `1.0` e `1.25` (Breeze, 0 binding loops), 5 capturas de janela revisadas visualmente e pacote candidato `xefg-rdna2-rx6950xt-personal-1.0.rc1-3-x86_64.pkg.tar.zst` (não instalado).
+- **Relatórios e capturas:** fora do Git na pasta da rodada M10.
+
+## M8 — Auditoria e correção da janela invisível da GUI (branch `fix/m8-gui-visibility`)
+
+- **Causa raiz confirmada:** `gui/qml/Main.qml:7` declarava `Controls.ApplicationWindow` sem `visible: true` e `gui/src/main.cpp:28` carregava `qrc:/Main.qml` sem chamar `show()`. Em Qt Quick Controls 2, `ApplicationWindow` inicia com `visible: false`, mantendo o processo ativo em `ppoll` sem criar `wl_surface`/`xdg_toplevel` no KWin Wayland.
+- **Correções isoladas (commits separados, sem alterar `src/`):**
+  1. `gui/qml/Main.qml`: adicionado `visible: true` em `Controls.ApplicationWindow`.
+  2. `gui/src/main.cpp`: `--smoke-test` agora exige `rootWin && rootWin->isVisible()` (sem chamar `show()`), retornando código `4` no controle sem janela, e reporta `visible`, `exposed`, `frames` e `platform`.
+  3. `gui/qml/Main.qml`: corrigido separadamente o aviso `Binding loop detected for property "implicitHeight"` do `confirmDialog` (Fusion e Breeze).
+- **Escopo:** apenas diagnóstico e correção em clone isolado; **não** instalado no host (`xefg-rdna2-rx6950xt-personal 1.0.rc1-1` permanece instalado para revisão). Nenhum jogo foi aberto. Relatórios completos e patch ficam fora do Git na pasta de relatórios da auditoria M8.
+
+## M6 — RX 6950 XT Personal Edition 1.0 RC1 (branch `personal/1.0-rc1`)
+
+- **Base congelada:** branch `personal/m5` (`m5rx6950b`); nenhum arquivo em `src/`, shaders, pesos, política PCI, compilação de PSO ou pacing foi alterado. `Stock` e `Hybrid7` (`0x1C238` fase 1; `0x00000238` fase 2 em `3×`) preservados.
+- **Escopo implementado:**
+  - `packaging/manifest.schema.json`: suporte a `build_id` de edição pessoal e campos opcionais `edition`/`provenance` (schema `1` compatível com manifestos genéricos).
+  - `tools/install.py`: constantes da edição pessoal (mantendo `VERSION = "0.2.0-rdna2"`), validação/persistência de `edition`/`provenance`, resolução offline `source="deps"` para `xefg_mfg_programs`, recomendação somente leitura `build_personal_recommendation()` exposta em `--doctor` (texto e JSON) e `--status`.
+  - `tools/build_distribution.py`: alinhamento da validação de `build_id`.
+  - `tools/build_personal_edition.py`: montagem/verificação offline determinística do kit privado (`payload/` estrito + licenças + `mfg_programs.sha256` + `README-RC1.md` + `SHA256SUMS`, sem copiar os 668 programas externos restritos).
+  - `tools/package-linux.py` e `packaging/xefg-rdna2-rx6950xt-gui.desktop`: pacote Arch local separado (`xefg-rdna2-rx6950xt-personal`, `pkgver=1.0.rc1`) sem `replaces`/`provides`/`conflicts` do pacote genérico.
+  - `gui/qml/Main.qml`: resumo somente leitura da edição pessoal e diferenças frente à recomendação com quebra de linha e acessibilidade.
+  - `docs/rdna2/PERSONAL_EDITION_RC1.md`, `CHANGELOG.md` e `tests/distribution/test_personal_edition.py`.
+- **Nota de higiene:** caminhos locais, hashes finais e matriz completa de validação ficam no relatório externo da rodada M6 (fora do Git). Nenhum jogo foi aberto e nada foi instalado no sistema.
+
 ## 2026-12-28 · Antigravity · Rodada 8 — Wayland nativo físico 180 Hz VRR e profiling RADV/ACO do Hybrid7
 
 - **Base/estado:** iniciado em `c463c6b` (preflight `XEFG_R8_PREFLIGHT_OK`, `R7_SHA256SUMS` OK, `ORIGIN_HASHES_IDENTICAL=OK`). Nenhum código de produção alterado — **Hybrid7 original (`0x1C238`) e Stock preservados**. Sem push, sem desligar/reiniciar o PC, sem alterar jogos/perfis/saves/`OptiScaler.ini`/PSOL/KDE reais.

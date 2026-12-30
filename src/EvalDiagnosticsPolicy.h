@@ -5,6 +5,7 @@
 // 3-evaluation state-transition trace window, >=1s gap detection, and 300-real-frame
 // periodic summary helpers shared by both D3D12 (FrameGenerator) and Vulkan (VulkanRuntime) (v17r58d).
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -145,6 +146,63 @@ public:
 	uint64_t DisabledCount() const noexcept { return disabled_; }
 	uint64_t FailedCount() const noexcept { return failed_; }
 
+	void RecordMissingPairReason(uint32_t pairInvalidMask) noexcept
+	{
+		if (pairInvalidMask == 0u)
+		{
+			++missingPairUnclassified_;
+			return;
+		}
+		for (uint32_t i = 0u; i < kMissingPairReasonBits; ++i)
+		{
+			if ((pairInvalidMask & (1u << i)) != 0u)
+				++missingPairReasonCounts_[i];
+		}
+	}
+
+	uint64_t MissingPairReasonCount(uint32_t bitIndex) const noexcept
+	{
+		return bitIndex < kMissingPairReasonBits ? missingPairReasonCounts_[bitIndex] : 0u;
+	}
+
+	uint64_t MissingPairUnclassifiedCount() const noexcept { return missingPairUnclassified_; }
+
+	std::string FormatMissingPairBreakdown(const char* backendTag, const char* eventTag = "periodic") const
+	{
+		static constexpr const char* kNames[kMissingPairReasonBits] = {
+			"not_captured", "no_previous", "game_reset", "long_pause",
+			"subrect", "camera_cut", "ghostbuster", "ui_cooldown",
+			"hudless_mismatch", "interp_disabled", "context_refresh",
+			"vram_clamped_reclaim", "exec_failure",
+		};
+		std::string out;
+		char hdr[160]{};
+		std::snprintf(hdr, sizeof(hdr),
+			"eval_missing_pair [%s/%s] total=%llu",
+			backendTag ? backendTag : "unknown",
+			eventTag ? eventTag : "periodic",
+			static_cast<unsigned long long>(missingPair_));
+		out.append(hdr);
+		for (uint32_t i = 0u; i < kMissingPairReasonBits; ++i)
+		{
+			if (missingPairReasonCounts_[i] > 0u)
+			{
+				char part[64]{};
+				std::snprintf(part, sizeof(part), " %s=%llu",
+					kNames[i], static_cast<unsigned long long>(missingPairReasonCounts_[i]));
+				out.append(part);
+			}
+		}
+		if (missingPairUnclassified_ > 0u)
+		{
+			char part[64]{};
+			std::snprintf(part, sizeof(part), " unclassified=%llu",
+				static_cast<unsigned long long>(missingPairUnclassified_));
+			out.append(part);
+		}
+		return out;
+	}
+
 	std::string FormatSummary(const char* backendTag, const char* eventTag = "periodic") const
 	{
 		char buf[256]{};
@@ -183,6 +241,9 @@ private:
 	uint64_t cooldown_{ 0u };
 	uint64_t disabled_{ 0u };
 	uint64_t failed_{ 0u };
+	static constexpr uint32_t kMissingPairReasonBits = 13u;
+	std::array<uint64_t, kMissingPairReasonBits> missingPairReasonCounts_{};
+	uint64_t missingPairUnclassified_{ 0u };
 };
 
 // Deduplicates repeated Execute error/warning codes to prevent per-frame log spam at 3x-6x MFG.

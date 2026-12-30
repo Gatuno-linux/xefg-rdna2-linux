@@ -699,7 +699,10 @@ FrameGenerator::~FrameGenerator()
 			Log::Info("{} masked_stock={}", evalDiag.FormatSummary("D3D12", "release"), maskedStock);
 		else
 			Log::Info("{}", evalDiag.FormatSummary("D3D12", "release"));
+		if (evalDiag.MissingPairCount() > 0u)
+			Log::Info("{}", evalDiag.FormatMissingPairBreakdown("D3D12", "release"));
 	}
+	visualCapture.Shutdown(ActiveGpuSignals());
 	xefg_wmma::SetAbPairState(false, 2u, true);
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
@@ -2026,6 +2029,7 @@ bool FrameGenerator::CreateContext()
 	vramDrift.Reset();
 	cadenceTracker.RestartSequence();
 	evalDiag.OnContextRecreated();
+	visualCapture.OnResizeOrContextChange(ActiveGpuSignals());
 	if (abProfiler.IsActive())
 		abProfiler.ShutdownDeferred(ActiveGpuSignals());
 	if (abConfig.valid)
@@ -2672,6 +2676,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				for (auto& f : context->frames)
 					f.valid = false;
 				context->pairValid = false;
+				context->lastPairInvalidMask = PairInvalidPolicy::kContextRefresh;
 			}
 			wmmaExitPending = false;
 			exitWaitFrames = 0;
@@ -2912,6 +2917,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			f.valid = false;
 		}
 		context->pairValid = false;
+		context->lastPairInvalidMask = PairInvalidPolicy::kContextRefresh;
 		context->batchGeneratedThrough = 0;
 		context->sharedTexturesMode = wantShared;
 		context->wmmaFallbackTouchedShared = false;
@@ -3339,11 +3345,87 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kHudlessMismatch;
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
+	context->lastPairInvalidMask = context->pairValid
+		? 0u
+		: PairInvalidPolicy::ComputeMask(captured, previous.valid, resetMask, inUiCooldown, hudlessMismatch);
+	context->lastPairResetMask = resetMask;
+	context->lastPairResetFlag = reset;
+	context->lastPairRealFrameSeq = realFrameSeq;
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
 		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;
+
+	if (captureThisRealFrame && visualCapture.Enabled() && captured)
+	{
+		VisualCapture::CaptureMetadata meta{};
+		meta.realFrameSeq = realFrameSeq;
+		meta.evalSeq = evalSeq;
+		meta.frameIndex = 0u;
+		meta.effectiveCount = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u), 1u, MaxFrames);
+		meta.multiplier = meta.effectiveCount + 1u;
+		meta.phase = 0u;
+		meta.hudTier = static_cast<int32_t>(hudDecision.activeTier);
+		meta.uiMode = settings.uiMode;
+		meta.pairValid = context->pairValid;
+		meta.resetFlag = reset;
+		meta.resetMask = resetMask;
+		meta.resetReasons = FgResetPolicy::FormatReasons(resetMask);
+		meta.pairInvalidMask = context->lastPairInvalidMask;
+		meta.pairInvalidReasons = PairInvalidPolicy::FormatReasons(context->lastPairInvalidMask);
+		meta.profile = currentExecRouteReason ? currentExecRouteReason : "unknown";
+		meta.executedW32Mask = xefg_wmma::Rdna2LastExecExecutedW32Mask();
+		meta.officialHybrid7Executed = xefg_wmma::Rdna2LastExecOfficialHybrid7();
+#ifdef XEFG_BUILD_ID
+		meta.buildId = XEFG_BUILD_ID;
+#else
+		meta.buildId = "local";
+#endif
+		const XMFLOAT3 cPos = GetVector(params, "DLSSG.CameraPosX", "DLSSG.CameraPosY", "DLSSG.CameraPosZ");
+		const XMFLOAT3 cFwd = GetVector(params, "DLSSG.CameraFwdX", "DLSSG.CameraFwdY", "DLSSG.CameraFwdZ");
+		meta.cameraPos = { cPos.x, cPos.y, cPos.z };
+		meta.cameraFwd = { cFwd.x, cFwd.y, cFwd.z };
+		meta.cameraFov = params.GetOr("DLSSG.CameraFOV", 0.0f);
+		meta.jitter = { data.jitterOffset[0], data.jitterOffset[1] };
+		meta.mvScale = { data.motionVectorScale[0], data.motionVectorScale[1] };
+		std::copy_n(data.viewMatrix, 16u, meta.viewMatrix.begin());
+		std::copy_n(data.projectionMatrix, 16u, meta.projMatrix.begin());
+		meta.exposureAvailable = (params.GetOr<ID3D12Resource*>("DLSSG.Exposure", nullptr) != nullptr);
+		lastRealCaptureMeta = meta;
+
+		if (frame.backbuffer)
+		{
+			auto rm = meta;
+			rm.frameKind = VisualCapture::FrameKind::RealPostHud;
+			rm.hudStage = VisualCapture::HudStage::PostHud;
+			visualCapture.EnqueueReadback(device.Get(), cmdList, frame.backbuffer.Get(), XeFGInputState, rm);
+		}
+		if (frame.hudless)
+		{
+			auto hm = meta;
+			hm.frameKind = VisualCapture::FrameKind::RealPreHud;
+			hm.hudStage = VisualCapture::HudStage::PreHud;
+			visualCapture.EnqueueReadback(device.Get(), cmdList, frame.hudless.Get(), XeFGInputState, hm);
+		}
+		if (visualCapture.CaptureInputsEnabled())
+		{
+			if (frame.depth)
+			{
+				auto dm = meta;
+				dm.frameKind = VisualCapture::FrameKind::InputDepth;
+				dm.hudStage = VisualCapture::HudStage::NotApplicable;
+				visualCapture.EnqueueReadback(device.Get(), cmdList, frame.depth.Get(), XeFGInputState, dm);
+			}
+			if (frame.mvecs)
+			{
+				auto mm = meta;
+				mm.frameKind = VisualCapture::FrameKind::InputMvecs;
+				mm.hudStage = VisualCapture::HudStage::NotApplicable;
+				visualCapture.EnqueueReadback(device.Get(), cmdList, frame.mvecs.Get(), XeFGInputState, mm);
+			}
+		}
+	}
 }
 
 namespace
@@ -4008,6 +4090,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Log::DumpDred(device.Get());
 		context->deviceLostLatched = true;
 		context->pairValid = false;
+		context->lastPairInvalidMask = PairInvalidPolicy::kExecFailure;
 		return InterpolateResult::Failed;
 	}
 	{
@@ -4018,6 +4101,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			Log::Error("XeFG Execute error: {}, frame {}/{}", result, frameIndex, frameCount);
 	}
 	context->pairValid = false;
+	context->lastPairInvalidMask = PairInvalidPolicy::kExecFailure;
 	if (++context->consecutiveExecuteFailures >= 3u)
 	{
 		context->stallCooldownEvaluations = 8u;
@@ -4313,6 +4397,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		if (context)
 		{
 			context->pairValid = false;
+			context->lastPairInvalidMask = PairInvalidPolicy::kInterpDisabled;
 			context->consecutiveExecuteFailures = 0;
 			context->stallCooldownEvaluations = 0;
 			context->stallCooldownUntilMs = 0;
@@ -4376,6 +4461,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint32_t requestedCount = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	const uint32_t frameIndex = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1), 1u, requestedCount);
 
+	++evalSeq;
+	visualCapture.EnsureInitialized();
+	visualCapture.Poll();
+
 	const bool hudTimingWanted = Plugin::HudTimingWanted() ||
 		Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
 	const bool profileThisFrame = (frameIndex == 1) && Plugin::options.gpuProfiler.load(std::memory_order_relaxed) &&
@@ -4389,6 +4478,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	bool vramGuarded = vramGuard.active;
 	if (frameIndex == 1)
 	{
+		++realFrameSeq;
+		captureThisRealFrame = visualCapture.BeginRealFrameWindow();
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
 		CaptureRealFrame(cmdList, params);
@@ -4422,7 +4513,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				}
 			}
 			if (reclaimedAny)
+			{
 				context->pairValid = false;
+				context->lastPairInvalidMask = PairInvalidPolicy::kVramClampedReclaim;
+			}
 		}
 	}
 
@@ -4445,6 +4539,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		static Plugin::Path abAppliedBaselinePath = Plugin::Path::XmxPort;
 		static uint64_t asyncTimerFrameSeq = 0;
 		static uint64_t asyncTimerStartNs = 0;
+		static uint64_t asyncEpochNs = 0;
 		static uint64_t asyncTimerPrevNs = 0;
 
 		if (abToggleVk != 0u)
@@ -4534,12 +4629,20 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		if (wantFrameTiming)
 		{
 			if (asyncTimerStartNs == 0)
+			{
 				asyncTimerStartNs = nowNs;
+				const auto wall = std::chrono::system_clock::now().time_since_epoch();
+				const auto mono = std::chrono::steady_clock::now().time_since_epoch();
+				asyncEpochNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(wall).count())
+					- (static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(mono).count()) - nowNs);
+			}
 			const float dtMs = (asyncTimerPrevNs > 0 && nowNs > asyncTimerPrevNs)
 				? static_cast<float>(static_cast<double>(nowNs - asyncTimerPrevNs) * 1e-6)
 				: 0.0f;
 			asyncTimerPrevNs = nowNs;
 			AsyncFrameTimer::Sample sample{};
+			sample.originNs = asyncTimerStartNs;
+			sample.epochNs = asyncEpochNs;
 			sample.frameIndex = ++asyncTimerFrameSeq;
 			sample.elapsedMs = static_cast<double>(nowNs - asyncTimerStartNs) * 1e-6;
 			sample.dtMs = dtMs;
@@ -4590,11 +4693,26 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			}
 		};
 		const auto diagOutcome = toDiagOutcome(result);
+		if (diagOutcome == EvalDiag::EvalOutcome::MissingPair)
+		{
+			const uint32_t invalidMask = context ? context->lastPairInvalidMask : PairInvalidPolicy::kNotCaptured;
+			evalDiag.RecordMissingPairReason(invalidMask);
+		}
 		if (evalStartEv.inDiagWindow)
 		{
-			Log::Info("eval_diag [D3D12] ({}) raw_count={} raw_idx={} eff={} interp=1 reset={} -> {}",
-				evalStartEv.transitionReason, rawMultiCount, rawMultiIndex, effectiveCount,
-				resetFlag ? 1 : 0, EvalDiag::EvalOutcomeName(diagOutcome));
+			if (diagOutcome == EvalDiag::EvalOutcome::MissingPair)
+			{
+				const uint32_t invalidMask = context ? context->lastPairInvalidMask : PairInvalidPolicy::kNotCaptured;
+				Log::Info("eval_diag [D3D12] ({}) raw_count={} raw_idx={} eff={} interp=1 reset={} pair_invalid={} -> {}",
+					evalStartEv.transitionReason, rawMultiCount, rawMultiIndex, effectiveCount,
+					resetFlag ? 1 : 0, PairInvalidPolicy::FormatReasons(invalidMask), EvalDiag::EvalOutcomeName(diagOutcome));
+			}
+			else
+			{
+				Log::Info("eval_diag [D3D12] ({}) raw_count={} raw_idx={} eff={} interp=1 reset={} -> {}",
+					evalStartEv.transitionReason, rawMultiCount, rawMultiIndex, effectiveCount,
+					resetFlag ? 1 : 0, EvalDiag::EvalOutcomeName(diagOutcome));
+			}
 		}
 		if (evalDiag.RecordOutcome(diagOutcome, frameIndex == 1u))
 		{
@@ -4603,6 +4721,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				Log::Info("{} masked_stock={}", evalDiag.FormatSummary("D3D12"), maskedStock);
 			else
 				Log::Info("{}", evalDiag.FormatSummary("D3D12"));
+			if (evalDiag.MissingPairCount() > 0u)
+				Log::Info("{}", evalDiag.FormatMissingPairBreakdown("D3D12"));
 		}
 	}
 	if (frameIndex == 1 && wmmaExitDiagRemaining > 0u)
@@ -4712,6 +4832,31 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		if (result == InterpolateResult::Interpolated)
 		{
+			const bool capGenThisEval = captureThisRealFrame && visualCapture.Enabled() && context != nullptr;
+			const bool willRunPostHud = hudTierPass.Available() &&
+				(hudDecision.runHudDiffComposite || hudDecision.runStaticHudComposite);
+			if (capGenThisEval && willRunPostHud)
+			{
+				ID3D12Resource* preHudSrc = context->directOutput ? output : context->outputs[frameIndex - 1].Get();
+				if (preHudSrc)
+				{
+					auto gm = lastRealCaptureMeta;
+					gm.realFrameSeq = realFrameSeq;
+					gm.evalSeq = evalSeq;
+					gm.frameKind = VisualCapture::FrameKind::GenPreHud;
+					gm.frameIndex = frameIndex;
+					gm.effectiveCount = effectiveCount;
+					gm.multiplier = effectiveCount + 1u;
+					gm.phase = frameIndex;
+					gm.interpolationTime = interpolationTime;
+					gm.hudStage = VisualCapture::HudStage::PreHud;
+					gm.profile = currentExecRouteReason ? currentExecRouteReason : "unknown";
+					gm.executedW32Mask = xefg_wmma::Rdna2LastExecExecutedW32Mask();
+					gm.officialHybrid7Executed = xefg_wmma::Rdna2LastExecOfficialHybrid7();
+					visualCapture.EnqueueReadback(device.Get(), cmdList, preHudSrc, OutputState, gm);
+				}
+			}
+
 			// Opt-in 3D Ghost Clamp (YCoCg variance clamping + soft agree->near) runs BEFORE HUD composite
 			// so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
 			if (Plugin::options.ghostClamp.load(std::memory_order_relaxed) && hudTierPass.Available() && hudTierPass.HasGhostClamp())
@@ -4833,9 +4978,46 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 					Copy(cmdList, output, OutputState, context->outputs[frameIndex - 1].Get(), OutputState);
 				}
 			}
+
+			if (capGenThisEval)
+			{
+				auto gm = lastRealCaptureMeta;
+				gm.realFrameSeq = realFrameSeq;
+				gm.evalSeq = evalSeq;
+				gm.frameKind = VisualCapture::FrameKind::GenPostHud;
+				gm.frameIndex = frameIndex;
+				gm.effectiveCount = effectiveCount;
+				gm.multiplier = effectiveCount + 1u;
+				gm.phase = frameIndex;
+				gm.interpolationTime = interpolationTime;
+				gm.hudStage = willRunPostHud ? VisualCapture::HudStage::PostHud : VisualCapture::HudStage::NativeCombined;
+				gm.profile = currentExecRouteReason ? currentExecRouteReason : "unknown";
+				gm.executedW32Mask = xefg_wmma::Rdna2LastExecExecutedW32Mask();
+				gm.officialHybrid7Executed = xefg_wmma::Rdna2LastExecOfficialHybrid7();
+				visualCapture.EnqueueReadback(device.Get(), cmdList, output, OutputState, gm);
+			}
 		}
 		else
 		{
+			if (captureThisRealFrame && visualCapture.Enabled())
+			{
+				auto sm = lastRealCaptureMeta;
+				sm.realFrameSeq = realFrameSeq;
+				sm.evalSeq = evalSeq;
+				sm.frameKind = VisualCapture::FrameKind::SkipCopy;
+				sm.frameIndex = frameIndex;
+				sm.effectiveCount = effectiveCount;
+				sm.multiplier = effectiveCount + 1u;
+				sm.phase = 0u;
+				sm.interpolationTime = interpolationTime;
+				sm.hudStage = VisualCapture::HudStage::NotApplicable;
+				sm.pairValid = context ? context->pairValid : false;
+				sm.pairInvalidMask = context ? context->lastPairInvalidMask : PairInvalidPolicy::kNotCaptured;
+				sm.pairInvalidReasons = PairInvalidPolicy::FormatReasons(sm.pairInvalidMask);
+				sm.profile = currentExecRouteReason ? currentExecRouteReason : "unknown";
+				sm.monotonicNs = VisualCapture::NowMonotonicNs();
+				visualCapture.RecordSkipEvent(sm);
+			}
 			Log::ScopedDredEvent dredSkipCopy(cmdList, L"dlssg-to-xefg: skip-copy");
 			Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
 		}

@@ -86,6 +86,7 @@ bool Rdna2OfficialHybrid7Active() noexcept;
 bool Rdna2LastExecDefaultStock() noexcept;
 bool Rdna2LastExecHybrid() noexcept;
 bool Rdna2LastExecOfficialHybrid7() noexcept;
+uint32_t Rdna2LastExecExecutedW32Mask() noexcept;
 bool Rdna2Hybrid7Eligible() noexcept;
 bool Rdna2ExperimentalRequested() noexcept;
 bool Rdna2ExperimentalAdapter() noexcept;

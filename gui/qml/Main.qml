@@ -6,183 +6,210 @@ import org.kde.kirigami as Kirigami
 
 Controls.ApplicationWindow {
     id: root
-    width: 1200
-    height: 820
-    minimumWidth: 920
-    minimumHeight: 620
-    color: Kirigami.Theme.backgroundColor
+    visible: true
+    title: loc("appTitle")
+    width: 960
+    height: 700
+    minimumWidth: 820
+    minimumHeight: 600
+    color: root.bgColor
+
+    onClosing: function(close) {
+        if (backend.mutating) {
+            close.accepted = false
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Refresh, "F5"]
+        onActivated: {
+            if (backend.canSelect)
+                backend.loadGames()
+        }
+    }
 
     property string lang: "pt"
+    property bool advancedExpanded: false
+    property bool darkThemeOverride: false
+    property string gameFilter: ""
+    property string pacingMode: "2"
+    property string previewProfile: "hybrid7"
+
+    // Clean adaptive palette (follows KDE Breeze automatically; dark override only in test mode).
+    readonly property color bgColor: darkThemeOverride ? "#1d2024" : Kirigami.Theme.backgroundColor
+    readonly property color cardColor: darkThemeOverride ? "#25292e" : Kirigami.Theme.alternateBackgroundColor
+    readonly property color cardBorder: darkThemeOverride ? "#3a4048" : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.14)
+    readonly property color fgColor: darkThemeOverride ? "#eff1f5" : Kirigami.Theme.textColor
+    readonly property color mutedColor: darkThemeOverride ? "#a2abb5" : Kirigami.Theme.disabledTextColor
+    readonly property color accentColor: darkThemeOverride ? "#3daee9" : Kirigami.Theme.highlightColor
+    readonly property color positiveColor: darkThemeOverride ? "#4ade80" : Kirigami.Theme.positiveTextColor
+    readonly property color warningColor: darkThemeOverride ? "#fbbf24" : Kirigami.Theme.neutralTextColor
+    readonly property color negativeColor: darkThemeOverride ? "#f87171" : Kirigami.Theme.negativeTextColor
+
     property var translations: ({
         pt: {
-            appTitle: "XeFG RDNA 2 — ferramentas Linux",
-            language: "EN",
-            refresh: "Atualizar diagnóstico",
-            tabDiag: "Diagnóstico",
-            tabInstall: "Instalação",
-            tabProfiles: "Perfis e pacing",
-            environment: "Ambiente detectado",
-            distro: "Sistema",
-            kernel: "Kernel",
-            session: "Sessão",
-            presentation: "Backend de apresentação",
-            presentationNone: "—",
-            gpu: "GPU",
-            gpuNone: "nenhuma GPU AMD/PCI detectada nos caminhos conhecidos",
-            vulkan: "Vulkan",
-            vulkanNone: "informação indisponível (vulkaninfo ausente ou sem dispositivo)",
-            steam: "Steam / Proton",
-            launchers: "Launchers",
-            packages: "Pacotes do host",
-            overrides: "Variáveis gráficas conhecidas",
-            tools: "Ferramentas",
-            opti: "OptiScaler e instalação",
-            optiHint: "Selecione uma raiz ou informe o caminho que contém OptiScaler.ini.",
-            gamesTitle: "Jogos detectados (Steam/Faugus)",
-            gamesNone: "Nenhum jogo instalado detectado nos caminhos conhecidos.",
-            gamesHint: "Selecione um jogo com OptiScaler para usar sua raiz; a detecção é somente leitura.",
-            rootPath: "Raiz do OptiScaler",
-            statusBtn: "Consultar status",
-            verifyBtn: "Verificar arquivos",
-            statusLabel: "Estado",
-            statusNone: "sem instalação gerenciada selecionada",
-            problems: "Problemas",
-            exportTitle: "Exportar relatório",
-            exportPath: "Arquivo novo",
-            exportBtn: "Exportar JSON sanitizado",
-            exportDone: "Use um caminho novo; o relatório não é sobrescrito.",
-            noDoctor: "Execute o diagnóstico para ler o ambiente.",
-            installHint: "Esta janela usa o mesmo tools/install.py do CLI. Nada é alterado sem confirmação e sem OptiScaler selecionado.",
-            payloadDir: "Payload (diretório)",
-            payloadArchive: "Payload (ZIP)",
-            depsDir: "Diretório de dependências",
-            mfg: "MFGUnlocker-v1.7.3.zip ou DLL",
-            offline: "Offline",
-            adopt: "Adotar arquivos idênticos existentes",
-            dryRun: "Simulação (dry-run)",
+            appTitle: "XeFG para OptiScaler",
+            editionBadge: "RX 6950 XT Personal Edition · 1.0 (ferramentas 1.0.0)",
+            langToggle: "EN",
+            sectionGame: "Meus jogos",
+            sectionGameHint: "Selecione o jogo onde o OptiScaler já está instalado ou escolha a pasta manualmente.",
+            searchPlaceholder: "Filtrar jogos…",
+            selectGamePlaceholder: "Selecione um jogo…",
+            noGamesTitle: "Nenhum jogo encontrado automaticamente",
+            noGamesHint: "Use \"Escolher pasta…\" para indicar a pasta do jogo ou onde o OptiScaler foi extraído.",
+            refreshGames: "Buscar jogos",
+            chooseFolder: "Escolher pasta…",
+            statusReady: "OptiScaler encontrado",
+            statusInstalled: "Instalado e verificado",
+            statusInstalledUnverified: "XeFG instalado",
+            statusUpdate: "Atualização disponível",
+            statusMissing: "OptiScaler não encontrado",
+            statusAmbiguous: "Mais de uma pasta encontrada",
+            statusUnmanaged: "Instalação manual detectada",
+            statusDegraded: "Instalação precisa de verificação",
+            statusIncomplete: "Instalação anterior incompleta",
+            statusBlocked: "Ação necessária antes de instalar",
+            statusNoneSelected: "Escolha um jogo para começar",
+            labelGame: "Jogo",
+            labelLayout: "Estrutura",
+            labelTarget: "Pasta de destino",
+            labelXess: "XeSS FG",
+            labelXefg: "XeFG",
+            labelKit: "Kit local",
+            copyBtn: "Copiar",
+            layoutSplit: "Separada (ex.: FFXVI — INI na raiz, arquivos em OptiScaler/)",
+            layoutSubdir: "Subpasta OptiScaler",
+            layoutFlat: "Pasta raiz",
+            layoutAmbiguous: "Ambígua (escolha abaixo)",
+            layoutMissing: "Não encontrada",
+            layoutInvalid: "Inválida",
+            xessOk: "Compatível",
+            xessMissing: "Não encontrado",
+            xessIncompatible: "Incompatível",
+            xefgNotInstalled: "Não instalado",
+            xefgManual: "Manual (não gerenciado)",
+            xefgDegraded: "Degradado",
+            kitReady: "Pronto",
+            kitMissing: "Indisponível",
+            chooseCandidateTitle: "Escolha qual pasta do OptiScaler deseja usar:",
+            btnInstall: "Instalar XeFG",
+            btnUpdate: "Atualizar XeFG",
+            btnVerify: "Verificar instalação",
+            btnRollback: "Restaurar versão anterior",
+            btnUninstall: "Desinstalar",
+            sectionManage: "Gerenciar",
+            sectionAdvanced: "Avançado",
+            advDiagTitle: "Diagnóstico do sistema",
+            advRefreshDiag: "Atualizar diagnóstico",
+            advExportBtn: "Exportar JSON",
+            advProfilesTitle: "Perfis e pacing (somente leitura)",
+            advProfilesHint: "Stock e Hybrid7 são preservados intactos; esta janela nunca edita OptiScaler.ini nem perfis de jogos.",
+            advManualTitle: "Instalação manual (opcional)",
+            advManualHint: "Use apenas se quiser sobrescrever o kit pessoal detectado automaticamente.",
+            advPayloadDir: "Payload (pasta)",
+            advPayloadZip: "Payload (ZIP)",
+            advDepsDir: "Dependências",
+            advMfg: "MFG-Unlocker",
+            advOffline: "Offline",
+            advAdopt: "Adotar arquivos idênticos",
+            advSimBtn: "Simular",
+            advRunInstallBtn: "Instalar (manual)",
+            advLogTitle: "Log técnico",
             browse: "Escolher…",
-            simulateInstall: "Simular instalação",
-            install: "Instalar",
-            update: "Atualizar",
-            rollback: "Rollback",
-            uninstall: "Desinstalar",
             confirmTitle: "Confirmar operação",
-            confirmText: "A operação será executada somente na raiz OptiScaler selecionada, com backup/journal do instalador. Continuar?",
-            confirm: "Executar",
+            confirmInstall: "Confirmar instalação",
+            confirmUpdate: "Confirmar atualização",
+            confirmRollback: "Confirmar restauração",
+            confirmUninstall: "Confirmar desinstalação",
             cancel: "Cancelar",
-            profilesTitle: "Perfis preservados",
-            profilesHint: "Stock e Hybrid7 são selecionados pelo runtime/INI; a GUI não edita OptiScaler.ini nem perfis de jogos.",
-            profileStock: "Stock original, sempre disponível como fallback.",
-            profileHybrid: "Hybrid7 oficial: máscara 0x1C238, sete camadas Wave32/DP4a e dez Stock.",
-            profileExperimental: "Hybrid7 experimental para RX 6000 listadas sob Wine/Proton, com fallback Stock.",
-            profilePick: "Perfil para opções de inicialização (prévia; a GUI não altera perfis)",
-            profileEnv: "Steam/ambiente:",
-            profileLaunch: "Launcher:",
-            pacingTitle: "Recomendações de frame pacing",
-            mode: "Modo",
-            mode2: "2× (automático)",
-            mode3: "3× (experimental)",
-            pacing2: "2×: o candidato experimental é Overlap=aftercapture em cópia isolada do INI (Stock: +7,4% base e desvio KMS 1,831→0,306 ms; Hybrid7: +5,5% base e desvio 1,732→1,128 ms, com alternância residual). Não edite o perfil original nem use aftercapture em 3×; limite de taxa não melhorou o pacing.",
-            pacing3: "3×: em 180 Hz, o melhor candidato local sem overlap foi 179 FPS (OverrideInterpolationCount=2 e FramerateLimit=179; desvio KMS ~0,12 ms, P99 ~6,1 ms). 177 é o valor histórico; não é limite universal e aftercapture não deve ser combinado com 3×.",
-            labCommand: "Comando de laboratório (não executado por esta janela)",
-            labBase: "Copie o OptiScaler.ini para uma pasta descartável e use o comando; nunca edite o perfil original.",
-            biasNote: "XEFG_VK_GENERATED_BIAS_US (0–4000 µs) é experimental, desligado por padrão e ficou inerte no caminho D3D12/vkd3d; testar somente em host Vulkan nativo. O modo de apresentação forçado (0/1/3) não removeu a alternância do Hybrid7 nos testes FFXVI.",
-            limits: "Limites: KMS mede vblank; não mede pixels, latência física nem descarte individual. Valide em cópias isoladas.",
-            logTitle: "Log das operações",
-            busy: "Executando…",
-            statusOk: "íntegra",
-            statusNotInstalled: "não instalada",
-            statusDegraded: "degradada",
-            statusUnknown: "desconhecido",
-            gpuRef: "RX 6950 XT de referência",
-            none: "nenhum",
-            yes: "sim",
-            no: "não"
+            repairNote: "Reparo transacional: restaura apenas arquivos ausentes do XeFG preservando snapshots anteriores, OptiScaler.ini e arquivos do jogo.",
+            safeNote: "OptiScaler.ini, seus perfis e seus saves não serão modificados.",
+            actionInstall: "Instalar XeFG",
+            actionUpdate: "Atualizar XeFG",
+            actionRollback: "Restaurar versão anterior",
+            actionUninstall: "Desinstalar XeFG"
         },
         en: {
-            appTitle: "XeFG RDNA 2 — Linux tools",
-            language: "PT",
-            refresh: "Refresh diagnostics",
-            tabDiag: "Diagnostics",
-            tabInstall: "Installation",
-            tabProfiles: "Profiles & pacing",
-            environment: "Detected environment",
-            distro: "System",
-            kernel: "Kernel",
-            session: "Session",
-            presentation: "Presentation backend",
-            presentationNone: "—",
-            gpu: "GPU",
-            gpuNone: "no AMD/PCI GPU found in known paths",
-            vulkan: "Vulkan",
-            vulkanNone: "information unavailable (vulkaninfo missing or no device)",
-            steam: "Steam / Proton",
-            launchers: "Launchers",
-            packages: "Host packages",
-            overrides: "Known graphics variables",
-            tools: "Tools",
-            opti: "OptiScaler and installation",
-            optiHint: "Select a root or enter the folder containing OptiScaler.ini.",
-            gamesTitle: "Detected games (Steam/Faugus)",
-            gamesNone: "No installed game found in known paths.",
-            gamesHint: "Select a game with OptiScaler to use its root; discovery is read-only.",
-            rootPath: "OptiScaler root",
-            statusBtn: "Query status",
-            verifyBtn: "Verify files",
-            statusLabel: "State",
-            statusNone: "no managed installation selected",
-            problems: "Problems",
-            exportTitle: "Export report",
-            exportPath: "New file",
-            exportBtn: "Export sanitized JSON",
-            exportDone: "Use a new path; reports are never overwritten.",
-            noDoctor: "Run diagnostics to read the environment.",
-            installHint: "This window calls the same tools/install.py backend. Nothing changes without confirmation and a selected OptiScaler root.",
-            payloadDir: "Payload (directory)",
-            payloadArchive: "Payload (ZIP)",
-            depsDir: "Dependencies directory",
-            mfg: "MFGUnlocker-v1.7.3.zip or DLL",
-            offline: "Offline",
-            adopt: "Adopt identical existing files",
-            dryRun: "Simulation (dry-run)",
+            appTitle: "XeFG for OptiScaler",
+            editionBadge: "RX 6950 XT Personal Edition · 1.0 (tools 1.0.0)",
+            langToggle: "PT",
+            sectionGame: "My games",
+            sectionGameHint: "Select the game where OptiScaler is already installed or choose the folder manually.",
+            searchPlaceholder: "Filter games…",
+            selectGamePlaceholder: "Select a game…",
+            noGamesTitle: "No games detected automatically",
+            noGamesHint: "Use \"Choose folder…\" to point to the game folder or where OptiScaler was extracted.",
+            refreshGames: "Scan games",
+            chooseFolder: "Choose folder…",
+            statusReady: "OptiScaler found",
+            statusInstalled: "Installed and verified",
+            statusInstalledUnverified: "XeFG installed",
+            statusUpdate: "Update available",
+            statusMissing: "OptiScaler not found",
+            statusAmbiguous: "Multiple folders found",
+            statusUnmanaged: "Manual installation detected",
+            statusDegraded: "Installation needs verification",
+            statusIncomplete: "Incomplete previous install",
+            statusBlocked: "Action needed before installing",
+            statusNoneSelected: "Pick a game to get started",
+            labelGame: "Game",
+            labelLayout: "Layout",
+            labelTarget: "Target folder",
+            labelXess: "XeSS FG",
+            labelXefg: "XeFG",
+            labelKit: "Local kit",
+            copyBtn: "Copy",
+            layoutSplit: "Split (e.g. FFXVI — INI at root, files in OptiScaler/)",
+            layoutSubdir: "OptiScaler subfolder",
+            layoutFlat: "Root folder",
+            layoutAmbiguous: "Ambiguous (choose below)",
+            layoutMissing: "Not found",
+            layoutInvalid: "Invalid",
+            xessOk: "Compatible",
+            xessMissing: "Missing",
+            xessIncompatible: "Incompatible",
+            xefgNotInstalled: "Not installed",
+            xefgManual: "Manual (unmanaged)",
+            xefgDegraded: "Degraded",
+            kitReady: "Ready",
+            kitMissing: "Unavailable",
+            chooseCandidateTitle: "Choose which OptiScaler folder to use:",
+            btnInstall: "Install XeFG",
+            btnUpdate: "Update XeFG",
+            btnVerify: "Verify installation",
+            btnRollback: "Restore previous version",
+            btnUninstall: "Uninstall",
+            sectionManage: "Manage",
+            sectionAdvanced: "Advanced",
+            advDiagTitle: "System diagnostics",
+            advRefreshDiag: "Refresh diagnostics",
+            advExportBtn: "Export JSON",
+            advProfilesTitle: "Profiles and pacing (read-only)",
+            advProfilesHint: "Stock and Hybrid7 remain untouched; this window never edits OptiScaler.ini or game profiles.",
+            advManualTitle: "Manual install (optional)",
+            advManualHint: "Only needed if you want to override the auto-detected personal kit.",
+            advPayloadDir: "Payload (folder)",
+            advPayloadZip: "Payload (ZIP)",
+            advDepsDir: "Dependencies",
+            advMfg: "MFG-Unlocker",
+            advOffline: "Offline",
+            advAdopt: "Adopt identical files",
+            advSimBtn: "Simulate",
+            advRunInstallBtn: "Install (manual)",
+            advLogTitle: "Technical log",
             browse: "Browse…",
-            simulateInstall: "Simulate install",
-            install: "Install",
-            update: "Update",
-            rollback: "Rollback",
-            uninstall: "Uninstall",
             confirmTitle: "Confirm operation",
-            confirmText: "The operation runs only on the selected OptiScaler root with installer backup/journal. Continue?",
-            confirm: "Run",
+            confirmInstall: "Confirm install",
+            confirmUpdate: "Confirm update",
+            confirmRollback: "Confirm rollback",
+            confirmUninstall: "Confirm uninstall",
             cancel: "Cancel",
-            profilesTitle: "Preserved profiles",
-            profilesHint: "Stock and Hybrid7 are selected by the runtime/INI; the GUI never edits OptiScaler.ini or game profiles.",
-            profileStock: "Original Stock path, always available as fallback.",
-            profileHybrid: "Official Hybrid7: mask 0x1C238, seven Wave32/DP4a layers and ten Stock layers.",
-            profileExperimental: "Experimental Hybrid7 for listed RX 6000 cards under Wine/Proton, with Stock fallback.",
-            profilePick: "Profile for launch option preview (read-only; the GUI never edits profiles)",
-            profileEnv: "Steam/environment:",
-            profileLaunch: "Launcher:",
-            pacingTitle: "Frame pacing recommendations",
-            mode: "Mode",
-            mode2: "2× (automatic)",
-            mode3: "3× (experimental)",
-            pacing2: "2×: the experimental candidate is Overlap=aftercapture in an isolated INI copy (Stock: +7.4% base and KMS std 1.831→0.306 ms; Hybrid7: +5.5% base and KMS std 1.732→1.128 ms, with residual alternation). Do not edit the original profile or use aftercapture at 3×; a framerate limit did not improve pacing.",
-            pacing3: "3×: at 180 Hz, the best local candidate without overlap was 179 FPS (OverrideInterpolationCount=2 and FramerateLimit=179; KMS std ~0.12 ms, P99 ~6.1 ms). 177 is the historical value; it is not a universal limit and aftercapture must not be combined with 3×.",
-            labCommand: "Lab command (not executed by this window)",
-            labBase: "Copy OptiScaler.ini to a disposable folder and use the command; never edit the original profile.",
-            biasNote: "XEFG_VK_GENERATED_BIAS_US (0–4000 µs) is experimental, off by default, and was inert on the D3D12/vkd3d path; test only with a native Vulkan host. Forced present modes (0/1/3) did not remove Hybrid7 alternation in the FFXVI tests.",
-            limits: "Limits: KMS measures vblank; it does not measure pixels, physical latency or individual drops. Validate on isolated copies.",
-            logTitle: "Operation log",
-            busy: "Running…",
-            statusOk: "intact",
-            statusNotInstalled: "not installed",
-            statusDegraded: "degraded",
-            statusUnknown: "unknown",
-            gpuRef: "reference RX 6950 XT",
-            none: "none",
-            yes: "yes",
-            no: "no"
+            repairNote: "Transactional repair: restores only missing XeFG files while preserving earlier rollback snapshots, OptiScaler.ini, and game files.",
+            safeNote: "OptiScaler.ini, your profiles, and your saves will not be modified.",
+            actionInstall: "Install XeFG",
+            actionUpdate: "Update XeFG",
+            actionRollback: "Restore previous version",
+            actionUninstall: "Uninstall XeFG"
         }
     })
 
@@ -198,675 +225,806 @@ Controls.ApplicationWindow {
         return text
     }
 
-    function selectedStatus() {
-        if (!backend.status || !backend.status.installations)
-            return null
-        var items = backend.status.installations
-        for (let i = 0; i < items.length; ++i) {
-            if (items[i].path === backend.selectedRoot)
-                return items[i]
+    function filteredGames() {
+        var all = backend.games || []
+        var q = root.gameFilter.trim().toLowerCase()
+        var out = []
+        for (var i = 0; i < all.length; ++i) {
+            var g = all[i]
+            var label = g.name + " (" + (g.launcher === "steam" ? "Steam" : (g.launcher === "faugus" ? "Faugus" : g.launcher)) + ")"
+            if (q.length === 0 || label.toLowerCase().indexOf(q) >= 0) {
+                out.push({ realIndex: i, label: label, data: g })
+            }
         }
-        return items.length > 0 ? items[0] : null
+        return out
     }
 
-    function statusText() {
-        var item = selectedStatus()
-        if (!item)
-            return loc("statusNone")
-        var state = item.status === "ok" ? loc("statusOk")
-                  : item.status === "degraded" ? loc("statusDegraded")
-                  : item.status === "not_installed" ? loc("statusNotInstalled")
-                  : loc("statusUnknown")
-        var text = state
-        if (item.version)
-            text += " · " + item.version + " · build " + (item.build_id || "?") + " · " + item.file_count + " files"
-        if (item.libxess_fg)
-            text += " · libxess_fg " + item.libxess_fg
-        return text
+    function comboIndexForSelected() {
+        var list = filteredGames()
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i].realIndex === backend.selectedGameIndex)
+                return i
+        }
+        return -1
     }
 
-    function problemText() {
-        var item = selectedStatus()
-        if (!item || !item.problems || item.problems.length === 0)
+    function insp() {
+        return backend.targetInspection || {}
+    }
+
+    function hasInspection() {
+        var i = insp()
+        return i.layout !== undefined && i.layout !== ""
+    }
+
+    function statusKind() {
+        var i = insp()
+        if (!hasInspection())
+            return "none"
+        if (i.layout === "ambiguous")
+            return "ambiguous"
+        if (i.layout === "missing")
+            return "missing"
+        if (i.xefg_state === "installed") {
+            if (i.update_available)
+                return "update"
+            return "installed"
+        }
+        if (i.xefg_state === "degraded")
+            return i.can_repair ? "incomplete" : "degraded"
+        if (i.xefg_state === "unmanaged_manual")
+            return "unmanaged"
+        if (i.can_install)
+            return "ready"
+        return "blocked"
+    }
+
+    function statusTitle() {
+        switch (statusKind()) {
+        case "ready": return loc("statusReady")
+        case "installed": return backend.lastVerifyPassed ? loc("statusInstalled") : loc("statusInstalledUnverified")
+        case "update": return loc("statusUpdate")
+        case "missing": return loc("statusMissing")
+        case "ambiguous": return loc("statusAmbiguous")
+        case "unmanaged": return loc("statusUnmanaged")
+        case "incomplete": return loc("statusIncomplete")
+        case "degraded": return loc("statusDegraded")
+        case "blocked": return loc("statusBlocked")
+        default: return loc("statusNoneSelected")
+        }
+    }
+
+    function statusAccent() {
+        switch (statusKind()) {
+        case "ready":
+        case "installed":
+            return root.positiveColor
+        case "update":
+        case "ambiguous":
+        case "unmanaged":
+        case "incomplete":
+            return root.warningColor
+        case "missing":
+        case "degraded":
+        case "blocked":
+            return root.negativeColor
+        default:
+            return root.mutedColor
+        }
+    }
+
+    function transitionNotice() {
+        var i = insp()
+        var tr = i.transition || ""
+        if (statusKind() !== "installed")
             return ""
-        return item.problems.join("\n")
-    }
-
-    function gpuSummary() {
-        var env = (backend.doctor && backend.doctor.environment) ? backend.doctor.environment : null
-        var gpu = env && env.gpu ? env.gpu : null
-        if (!gpu || !gpu.cards || gpu.cards.length === 0)
-            return loc("gpuNone")
-        var parts = []
-        for (let i = 0; i < gpu.cards.length; ++i) {
-            const c = gpu.cards[i]
-            parts.push(c.vendor + ":" + c.device + " (" + c.driver + ")" + (c.reference ? " — " + loc("gpuRef") : ""))
+        if (tr === "downgrade" || tr === "same_version_different_build"
+                || tr === "divergent_content" || tr === "unknown_version"
+                || tr === "incompatible_edition" || tr === "identical") {
+            return lang === "pt" ? (i.transition_reason_pt || "") : (i.transition_reason_en || "")
         }
-        return parts.join("\n") + (gpu.note ? "\n" + gpu.note : "")
+        return ""
     }
 
-    function vulkanSummary() {
-        var env = (backend.doctor && backend.doctor.environment) ? backend.doctor.environment : null
-        var v = env && env.vulkan ? env.vulkan : null
-        if (!v || !v.available || !v.devices || v.devices.length === 0)
-            return (v && v.note) ? v.note : loc("vulkanNone")
-        var parts = []
-        for (let i = 0; i < v.devices.length; ++i) {
-            const d = v.devices[i]
-            parts.push((d.deviceName || "?") + " — " + (d.driverName || "?") + (d.driverInfo ? " (" + d.driverInfo + ")" : ""))
+    function transitionIsWarning() {
+        var tr = insp().transition || ""
+        return tr === "downgrade" || tr === "same_version_different_build"
+            || tr === "divergent_content" || tr === "unknown_version"
+            || tr === "incompatible_edition"
+    }
+
+    function layoutLabel() {
+        var l = insp().layout || ""
+        if (l === "split_subdir") return loc("layoutSplit")
+        if (l === "subdir") return loc("layoutSubdir")
+        if (l === "flat") return loc("layoutFlat")
+        if (l === "ambiguous") return loc("layoutAmbiguous")
+        if (l === "missing") return loc("layoutMissing")
+        if (l === "invalid") return loc("layoutInvalid")
+        return "—"
+    }
+
+    function xessLabel() {
+        var s = insp().libxess_status || ""
+        var v = insp().libxess_version || ""
+        if (s === "ok") return loc("xessOk") + (v ? " (" + v + ")" : "")
+        if (s === "missing") return loc("xessMissing")
+        if (s === "incompatible") return loc("xessIncompatible") + (v ? " (" + v + ")" : "")
+        return s || "—"
+    }
+
+    function xefgLabel() {
+        var i = insp()
+        var s = i.xefg_state || ""
+        if (s === "installed") {
+            return (i.installed_version || "?") + " · " + (i.installed_build_id || "?") + " · " + (i.file_count || 0) + (lang === "pt" ? " arquivos" : " files")
         }
-        return parts.join("\n")
+        if (s === "not_installed") return loc("xefgNotInstalled")
+        if (s === "unmanaged_manual") return loc("xefgManual")
+        if (s === "degraded") return loc("xefgDegraded")
+        return "—"
     }
 
-    function sessionSummary() {
-        var env = (backend.doctor && backend.doctor.environment) ? backend.doctor.environment : null
-        var s = env && env.session ? env.session : null
-        if (!s)
-            return "—"
-        var parts = [s.type || "?"]
-        if (s.wayland_display_set) parts.push("WAYLAND_DISPLAY")
-        if (s.kde) parts.push("KDE")
-        if (s.gamescope_hint) parts.push("Gamescope")
-        return parts.join(" · ")
+    function kitLabel() {
+        var k = backend.kitInfo || {}
+        if (k.available) {
+            return loc("kitReady") + " (" + k.version + " · " + k.deps_count + (lang === "pt" ? " deps)" : " deps)")
+        }
+        return loc("kitMissing") + (k.reason ? " — " + k.reason : "")
     }
 
-    function presentationSummary() {
-        var detail = (backend.doctor && backend.doctor.presentation_backend_detail)
-                     ? backend.doctor.presentation_backend_detail
-                     : ((backend.doctor && backend.doctor.environment && backend.doctor.environment.session)
-                        ? backend.doctor.environment.session.presentation_backend_detail : null)
-        if (!detail)
-            return loc("presentationNone")
-        var det = detail.detected_environment || {}
-        var req = detail.requested_backend || {}
-        var obs = detail.observed_backend || {}
+    function confirmTitleForAction(act) {
+        if (act === "install") return loc("actionInstall")
+        if (act === "update") return loc("actionUpdate")
+        if (act === "rollback") return loc("actionRollback")
+        if (act === "uninstall") return loc("actionUninstall")
+        return loc("confirmTitle")
+    }
+
+    function confirmBtnForAction(act) {
+        if (act === "install") return loc("confirmInstall")
+        if (act === "update") return loc("confirmUpdate")
+        if (act === "rollback") return loc("confirmRollback")
+        if (act === "uninstall") return loc("confirmUninstall")
+        return loc("confirmTitle")
+    }
+
+    function ensureConfirmOpen() {
+        if (backend.pendingConfirm && backend.pendingConfirm.active && !confirmDialog.opened)
+            confirmDialog.open()
+    }
+
+    function doctorSummary() {
+        var d = backend.doctor || {}
+        var env = d.environment || {}
         var lines = []
-        lines.push((lang === "pt" ? "Ambiente detectado: " : "Detected environment: ")
-                   + (det.session_type || "unknown") + " / " + (det.compositor || "unknown"))
-        lines.push((lang === "pt" ? "Backend solicitado: " : "Requested backend: ")
-                   + (req.backend || "unknown")
-                   + (req.evidence && req.evidence.length ? " (" + req.evidence.join("; ") + ")" : ""))
-        lines.push((lang === "pt" ? "Backend observado: " : "Observed backend: ")
-                   + (obs.backend || "unknown")
-                   + " [" + (obs.state || "unknown") + "]"
-                   + (obs.evidence && obs.evidence.length ? " (" + obs.evidence.join("; ") + ")" : ""))
-        return lines.join("\n")
-    }
-
-    function mapSummary(map) {
-        if (!map)
-            return loc("none")
-        var keys = Object.keys(map)
-        if (keys.length === 0)
-            return loc("none")
-        var parts = []
-        for (let i = 0; i < keys.length; ++i)
-            parts.push(keys[i] + "=" + map[keys[i]])
-        return parts.join(", ")
-    }
-
-    function listSummary(value) {
-        if (!value || value.length === 0)
-            return loc("none")
-        return value.join(", ")
-    }
-
-    function profileDescription(name) {
-        var p = (backend.profiles && backend.profiles.profiles) ? backend.profiles.profiles[name] : null
-        if (p && p.runtime)
-            return p.runtime + "\n" + p.activation
-        if (name === "stock") return loc("profileStock")
-        if (name === "hybrid7") return loc("profileHybrid")
-        return loc("profileExperimental")
-    }
-
-    function pacingText() {
-        return pacingMode === "3" ? loc("pacing3") : loc("pacing2")
-    }
-
-    function labCommand() {
-        var root = backend.selectedRoot || "OptiScaler.ini"
-        if (pacingMode === "3")
-            return "python3 -B tools/present/pacing_lab.py \"" + root + "\" --multiplier 3 --limit 179 > lab-3x.ini"
-        return "python3 -B tools/present/pacing_lab.py \"" + root + "\" --multiplier 2 --overlap aftercapture > lab-2x.ini"
-    }
-
-    function profileOverride(envValue) {
-        if (envValue === "auto")
-            return loc("profileEnv") + " (automático/INI)\n" + loc("profileLaunch") + " python3 tools/rdna2.py hybrid7 \"$ROOT\" -- wine jogo.exe"
-        return loc("profileEnv") + " XEFG_RDNA2_PROFILE=" + envValue + " %command%\n"
-               + loc("profileLaunch") + " python3 tools/rdna2.py " + envValue
-               + " \"$ROOT\" -- wine jogo.exe"
-    }
-
-    function beginAction(action, dryRun) {
-        if (!backend.selectedRoot) {
-            backend.lastMessage = ""
-            return
+        if (env.platform)
+            lines.push((env.platform.distro || "Linux") + " · " + (env.platform.kernel || ""))
+        if (env.gpu && env.gpu.cards && env.gpu.cards.length > 0) {
+            var c = env.gpu.cards[0]
+            lines.push("GPU: " + c.vendor + ":" + c.device + " (" + c.driver + ")" + (c.reference ? " — RX 6950 XT" : ""))
         }
-        if (dryRun) {
-            backend.runAction(action, payloadDirField.text, payloadArchiveField.text,
-                              depsDirField.text, mfgField.text, true, adoptCheck.checked, offlineCheck.checked)
-            return
+        if (env.vulkan && env.vulkan.devices && env.vulkan.devices.length > 0) {
+            var v = env.vulkan.devices[0]
+            lines.push("Vulkan: " + (v.deviceName || "?") + " — " + (v.driverName || "?"))
         }
-        confirmDialog.pendingAction = action
-        confirmDialog.pendingDryRun = false
-        confirmDialog.open()
+        if (env.session)
+            lines.push((lang === "pt" ? "Sessão: " : "Session: ") + (env.session.type || "?") + (env.session.kde ? " / KDE Plasma" : ""))
+        var rec = d.personal_recommendation
+        if (rec) {
+            lines.push((lang === "pt" ? "Recomendação: " : "Recommendation: ") + rec.recommended_display)
+            lines.push((lang === "pt" ? "Perfil: " : "Profile: ") + rec.recommended_profile + " | Fallback: " + rec.fallback_profile)
+        }
+        return lines.length > 0 ? lines.join("\n") : "—"
     }
 
-    property string lastPayloadDir: ""
-    property bool profilesRequested: false
-    property bool gamesRequested: false
-    property int tabIndex: 0
-    property string pacingMode: "2"
-    property string previewProfile: "hybrid7"
+    function syncComboSelection() {
+        gamesCombo.currentIndex = root.comboIndexForSelected()
+    }
 
     Connections {
         target: backend
-        function onBusyChanged() {
-            if (backend.busy)
-                return
-            if (!root.profilesRequested) {
-                root.profilesRequested = true
-                backend.loadProfiles()
-            } else if (!root.gamesRequested) {
-                root.gamesRequested = true
-                backend.loadGames()
-            }
+        function onConfirmReady() {
+            confirmDialog.open()
+        }
+        function onSelectionChanged() {
+            root.syncComboSelection()
+        }
+        function onGamesChanged() {
+            root.syncComboSelection()
         }
     }
 
+    onGameFilterChanged: root.syncComboSelection()
+
     Component.onCompleted: {
-        backend.refresh()
+        backend.bootstrap()
     }
 
-    ColumnLayout {
+    Controls.ScrollView {
+        id: mainScroll
         anchors.fill: parent
-        spacing: 8
+        clip: true
+        Controls.ScrollBar.vertical.policy: Controls.ScrollBar.AsNeeded
 
+        ColumnLayout {
+            width: Math.max(400, mainScroll.availableWidth)
+            spacing: 14
+
+            // Top bar
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: 8
-                Kirigami.Heading {
-                    text: loc("appTitle")
-                    level: 2
+                Layout.topMargin: 16
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                spacing: 10
+
+                ColumnLayout {
                     Layout.fillWidth: true
+                    spacing: 2
+                    Kirigami.Heading {
+                        text: loc("appTitle")
+                        level: 2
+                        color: root.fgColor
+                        Layout.fillWidth: true
+                    }
+                    Controls.Label {
+                        text: loc("editionBadge")
+                        color: root.mutedColor
+                        font.pointSize: 9
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
                 }
-                Controls.Label {
-                    visible: backend.busy
-                    text: loc("busy")
-                }
+
                 Controls.BusyIndicator {
                     visible: backend.busy
                     running: backend.busy
-                    implicitWidth: 28
-                    implicitHeight: 28
+                    implicitWidth: 24
+                    implicitHeight: 24
                 }
+
                 Controls.Button {
-                    text: loc("language")
+                    text: loc("langToggle")
                     activeFocusOnTab: true
                     Accessible.role: Accessible.Button
                     Accessible.name: lang === "pt" ? "Alternar idioma para inglês" : "Switch language to Portuguese"
                     onClicked: root.lang = root.lang === "pt" ? "en" : "pt"
                 }
-                Controls.Button {
-                    text: loc("refresh")
-                    enabled: !backend.busy
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.Button
-                    Accessible.name: loc("refresh")
-                    onClicked: backend.refresh()
+            }
+
+            // Card 1: Game selector
+            Controls.Frame {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                padding: 16
+                background: Rectangle {
+                    color: root.cardColor
+                    border.color: root.cardBorder
+                    border.width: 1
+                    radius: 10
+                }
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Controls.Label {
+                            text: loc("sectionGame")
+                            font.bold: true
+                            font.pointSize: 11
+                            color: root.fgColor
+                            Layout.fillWidth: true
+                        }
+                        Controls.Button {
+                            text: loc("refreshGames")
+                            enabled: backend.canSelect
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: loc("refreshGames")
+                            onClicked: backend.loadGames()
+                        }
+                        Controls.Button {
+                            text: loc("chooseFolder")
+                            enabled: backend.canSelect
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: loc("chooseFolder")
+                            onClicked: gameFolderDialog.open()
+                        }
+                    }
+
+                    Controls.Label {
+                        text: loc("sectionGameHint")
+                        color: root.mutedColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    Controls.TextField {
+                        visible: backend.games.length > 6
+                        Layout.fillWidth: true
+                        placeholderText: loc("searchPlaceholder")
+                        text: root.gameFilter
+                        onTextChanged: root.gameFilter = text
+                    }
+
+                    Controls.ComboBox {
+                        id: gamesCombo
+                        visible: backend.games.length > 0
+                        Layout.fillWidth: true
+                        enabled: backend.canSelect
+                        model: root.filteredGames()
+                        textRole: "label"
+                        displayText: currentIndex >= 0 && model[currentIndex] ? model[currentIndex].label : loc("selectGamePlaceholder")
+                        Accessible.name: loc("sectionGame")
+                        onActivated: function(idx) {
+                            var entry = gamesCombo.model[idx]
+                            if (entry)
+                                backend.selectGameByIndex(entry.realIndex)
+                        }
+                    }
+
+                    Controls.Label {
+                        visible: backend.games.length === 0 && !hasInspection()
+                        text: loc("noGamesTitle") + " — " + loc("noGamesHint")
+                        color: root.mutedColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
                 }
             }
 
-            Controls.Label {
+            // Card 2: Status hero & primary CTA
+            Controls.Frame {
                 Layout.fillWidth: true
-                Layout.leftMargin: 8
-                Layout.rightMargin: 8
-                visible: text.length > 0
-                text: backend.lastError.length > 0 ? backend.lastError : backend.lastMessage
-                color: backend.lastError.length > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-                wrapMode: Text.Wrap
-            }
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                padding: 18
+                background: Rectangle {
+                    color: root.cardColor
+                    border.color: statusKind() === "none" ? root.cardBorder : Qt.rgba(statusAccent().r, statusAccent().g, statusAccent().b, 0.45)
+                    border.width: 1
+                    radius: 10
+                }
 
-            Controls.TabBar {
-                id: tabs
-                Layout.fillWidth: true
-                currentIndex: root.tabIndex
-                onCurrentIndexChanged: root.tabIndex = currentIndex
-                Controls.TabButton { text: loc("tabDiag"); Accessible.name: loc("tabDiag") }
-                Controls.TabButton { text: loc("tabInstall"); Accessible.name: loc("tabInstall") }
-                Controls.TabButton { text: loc("tabProfiles"); Accessible.name: loc("tabProfiles") }
-            }
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 12
 
-            StackLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                currentIndex: root.tabIndex
+                    // Status pill + title
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
 
-                // ---------------- Diagnostics ----------------
-                Controls.ScrollView {
-                    id: diagScroll
-                    clip: true
-                    Controls.ScrollBar.vertical.policy: Controls.ScrollBar.AsNeeded
-                    ColumnLayout {
-                        width: diagScroll.availableWidth
-                        spacing: 8
-                        Item { Layout.preferredHeight: 4 }
+                        Rectangle {
+                            width: 12
+                            height: 12
+                            radius: 6
+                            color: root.statusAccent()
+                            Layout.alignment: Qt.AlignVCenter
+                        }
 
                         Controls.Label {
-                            text: loc("environment")
+                            text: root.statusTitle()
                             font.bold: true
-                            font.pixelSize: 16
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
+                            font.pointSize: 13
+                            color: root.fgColor
                             wrapMode: Text.Wrap
-                            text: loc("distro") + ": " + ((backend.doctor.environment && backend.doctor.environment.platform)
-                                  ? backend.doctor.environment.platform.distro + " (" + backend.doctor.environment.platform.kernel + ")" : "—")
-                        }
-                        Controls.Label {
                             Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("session") + ": " + root.sessionSummary()
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("presentation") + ":\n" + root.presentationSummary()
                             Accessible.role: Accessible.StaticText
-                            Accessible.name: loc("presentation")
-                            Accessible.description: root.presentationSummary()
+                            Accessible.name: root.statusTitle()
                         }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("gpu") + ":\n" + root.gpuSummary()
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("vulkan") + ":\n" + root.vulkanSummary()
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("steam") + ": " + ((backend.doctor.environment && backend.doctor.environment.steam)
-                                  ? "native=" + (backend.doctor.environment.steam.native ? loc("yes") : loc("no"))
-                                    + ", flatpak=" + (backend.doctor.environment.steam.flatpak ? loc("yes") : loc("no"))
-                                    + ", runtimes=" + root.listSummary(backend.doctor.environment.steam.runtimes)
-                                    + ", prefixes=" + backend.doctor.environment.steam.proton_prefix_count
-                                    + ", proton=" + root.listSummary(backend.doctor.environment.steam.proton_versions)
-                                  : "—")
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("launchers") + ": " + root.mapSummary(backend.doctor.environment ? backend.doctor.environment.launchers : null)
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("packages") + ": " + root.mapSummary(backend.doctor.environment ? backend.doctor.environment.packages : null)
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("overrides") + ": " + root.mapSummary(backend.doctor.environment ? backend.doctor.environment.overrides : null)
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("tools") + ": " + root.mapSummary(backend.doctor.environment ? backend.doctor.environment.tools : null)
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: "vkd3d handoff: " + ((backend.doctor && backend.doctor.vkd3d_handoff && backend.doctor.vkd3d_handoff.summary)
-                                  ? backend.doctor.vkd3d_handoff.summary : "—")
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            color: Kirigami.Theme.disabledTextColor
-                            text: backend.doctor && backend.doctor.text ? backend.doctor.text : loc("noDoctor")
-                            visible: false
-                        }
+                    }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Kirigami.Theme.disabledTextColor; opacity: 0.4 }
+                    // Transition notice for installed targets (from backend classifier only)
+                    Controls.Label {
+                        visible: hasInspection() && root.transitionNotice().length > 0
+                        text: root.transitionNotice()
+                        color: root.transitionIsWarning() ? root.warningColor : root.mutedColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    // Blocker reason & actionable hint
+                    Controls.Label {
+                        visible: hasInspection() && (insp().blocking_reason || "").length > 0 && statusKind() !== "installed"
+                        text: insp().blocking_reason || ""
+                        color: (statusKind() === "ambiguous" || statusKind() === "unmanaged" || statusKind() === "incomplete") ? root.warningColor : root.negativeColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    Controls.Label {
+                        visible: hasInspection() && (insp().action_hint || "").length > 0 && statusKind() !== "installed" && !insp().can_install
+                        text: insp().action_hint || ""
+                        color: root.mutedColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    // Ambiguous candidate picker
+                    ColumnLayout {
+                        visible: statusKind() === "ambiguous" && (insp().candidates || []).length > 0
+                        Layout.fillWidth: true
+                        spacing: 6
 
                         Controls.Label {
-                            text: loc("opti")
+                            text: loc("chooseCandidateTitle")
                             font.bold: true
-                            font.pixelSize: 16
-                        }
-                        Controls.Label {
+                            color: root.fgColor
                             Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("optiHint")
-                            color: Kirigami.Theme.disabledTextColor
                         }
-                        Controls.ComboBox {
-                            id: candidateBox
-                            Layout.fillWidth: true
-                            model: (backend.doctor.environment && backend.doctor.environment.optiscaler_candidates)
-                                   ? backend.doctor.environment.optiscaler_candidates : []
-                            textRole: "path"
-                            enabled: candidateBox.count > 0 && !backend.busy
-                            onActivated: function(index) {
-                                if (candidateBox.model && candidateBox.model[index])
-                                    backend.selectedRoot = candidateBox.model[index].path
+                        Repeater {
+                            model: insp().candidates || []
+                            delegate: Controls.Button {
+                                Layout.fillWidth: true
+                                text: modelData
+                                enabled: backend.canSelect
+                                onClicked: backend.selectAmbiguousTarget(modelData)
                             }
                         }
-                        Controls.TextField {
-                            Layout.fillWidth: true
-                            placeholderText: loc("rootPath")
-                            text: backend.selectedRoot
-                            onEditingFinished: backend.selectedRoot = text
-                        }
+                    }
+
+                    // Clean details grid
+                    GridLayout {
+                        visible: hasInspection()
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 16
+                        rowSpacing: 8
+
+                        Controls.Label { text: loc("labelGame"); color: root.mutedColor; Layout.alignment: Qt.AlignTop }
                         Controls.Label {
-                            text: loc("gamesTitle")
+                            text: backend.selectedGameName || "—"
+                            color: root.fgColor
                             font.bold: true
-                        }
-                        Controls.ComboBox {
-                            id: gamesBox
+                            wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
-                            model: backend.games
-                            textRole: "name"
-                            enabled: count > 0 && !backend.busy
-                            onActivated: function(index) {
-                                if (backend.games && backend.games[index] && backend.games[index].optiscaler_dir)
-                                    backend.selectedRoot = backend.games[index].optiscaler_dir
-                            }
                         }
+
+                        Controls.Label { text: loc("labelLayout"); color: root.mutedColor; Layout.alignment: Qt.AlignTop }
                         Controls.Label {
-                            Layout.fillWidth: true
+                            text: root.layoutLabel()
+                            color: root.fgColor
                             wrapMode: Text.Wrap
-                            visible: backend.games.length === 0
-                            color: Kirigami.Theme.disabledTextColor
-                            text: loc("gamesNone")
+                            Layout.fillWidth: true
                         }
+
                         Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            visible: backend.games.length > 0
-                            color: Kirigami.Theme.disabledTextColor
-                            text: loc("gamesHint")
+                            visible: (backend.effectiveTarget || "").length > 0
+                            text: loc("labelTarget")
+                            color: root.mutedColor
+                            Layout.alignment: Qt.AlignVCenter
                         }
                         RowLayout {
-                            Controls.Button {
-                                text: loc("statusBtn")
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: backend.refreshStatus()
+                            visible: (backend.effectiveTarget || "").length > 0
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Controls.Label {
+                                text: backend.effectiveTarget
+                                color: root.fgColor
+                                font.family: "monospace"
+                                font.pointSize: 9
+                                wrapMode: Text.WrapAnywhere
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
                             }
                             Controls.Button {
-                                text: loc("verifyBtn")
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: backend.verifyInstall()
+                                text: loc("copyBtn")
+                                activeFocusOnTab: true
+                                Accessible.name: loc("copyBtn")
+                                Layout.alignment: Qt.AlignVCenter
+                                onClicked: backend.copyToClipboard(backend.effectiveTarget)
                             }
                         }
+
                         Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("statusLabel") + ": " + root.statusText()
+                            visible: (backend.effectiveTarget || "").length > 0
+                            text: loc("labelXess")
+                            color: root.mutedColor
+                            Layout.alignment: Qt.AlignTop
                         }
                         Controls.Label {
-                            Layout.fillWidth: true
+                            visible: (backend.effectiveTarget || "").length > 0
+                            text: root.xessLabel()
+                            color: insp().libxess_status === "ok" ? root.positiveColor : root.negativeColor
                             wrapMode: Text.Wrap
-                            visible: root.problemText().length > 0
-                            color: Kirigami.Theme.negativeTextColor
-                            text: loc("problems") + ":\n" + root.problemText()
+                            Layout.fillWidth: true
+                        }
+
+                        Controls.Label {
+                            visible: (backend.effectiveTarget || "").length > 0
+                            text: loc("labelXefg")
+                            color: root.mutedColor
+                            Layout.alignment: Qt.AlignTop
                         }
                         Controls.Label {
-                            text: loc("exportTitle")
+                            visible: (backend.effectiveTarget || "").length > 0
+                            text: root.xefgLabel()
+                            color: root.fgColor
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+
+                        Controls.Label { text: loc("labelKit"); color: root.mutedColor; Layout.alignment: Qt.AlignTop }
+                        Controls.Label {
+                            text: root.kitLabel()
+                            color: (backend.kitInfo && backend.kitInfo.available) ? root.positiveColor : root.warningColor
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // Primary CTA row
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        spacing: 12
+
+                        Controls.Button {
+                            id: primaryBtn
+                            visible: statusKind() !== "none" && statusKind() !== "ambiguous"
+                            highlighted: Boolean(insp().can_install || insp().can_repair || insp().can_update || statusKind() === "installed")
+                            enabled: !backend.busy && Boolean(insp().can_install || insp().can_repair || insp().can_update || insp().can_verify)
+                            implicitHeight: 40
+                            leftPadding: 22
+                            rightPadding: 22
                             font.bold: true
+                            text: insp().can_update ? loc("btnUpdate")
+                                  : ((insp().can_install || insp().can_repair) ? loc("btnInstall")
+                                     : (insp().can_verify ? loc("btnVerify") : loc("btnInstall")))
+                            Accessible.role: Accessible.Button
+                            Accessible.name: text
+                            onClicked: {
+                                if (insp().can_update)
+                                    backend.prepareUpdate()
+                                else if (insp().can_repair)
+                                    backend.prepareRepair()
+                                else if (insp().can_install)
+                                    backend.prepareInstall()
+                                else if (insp().can_verify)
+                                    backend.verifyInstall()
+                            }
                         }
+
                         Controls.Label {
-                            text: loc("exportDone")
-                            color: Kirigami.Theme.disabledTextColor
+                            visible: backend.busy
+                            text: backend.busyStage
+                            color: root.mutedColor
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // Feedback banner
+                    Controls.Label {
+                        visible: !backend.busy && (backend.lastError.length > 0 || backend.lastMessage.length > 0)
+                        text: backend.lastError.length > 0 ? backend.lastError : backend.lastMessage
+                        color: backend.lastError.length > 0 ? root.negativeColor : root.positiveColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            // Card 3: Manage installed XeFG
+            Controls.Frame {
+                visible: hasInspection() && (insp().can_rollback || insp().can_uninstall || (insp().can_verify && Boolean(insp().can_repair || insp().can_update)))
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                padding: 14
+                background: Rectangle {
+                    color: root.cardColor
+                    border.color: root.cardBorder
+                    border.width: 1
+                    radius: 10
+                }
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 8
+
+                    Controls.Label {
+                        text: loc("sectionManage")
+                        font.bold: true
+                        color: root.fgColor
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Controls.Button {
+                            visible: Boolean(insp().can_verify && (insp().can_repair || insp().can_update))
+                            text: loc("btnVerify")
+                            enabled: !backend.busy && Boolean(insp().can_verify)
+                            onClicked: backend.verifyInstall()
+                        }
+                        Controls.Button {
+                            text: loc("btnRollback")
+                            enabled: !backend.busy && Boolean(insp().can_rollback)
+                            onClicked: backend.prepareRollback()
+                        }
+                        Controls.Button {
+                            text: loc("btnUninstall")
+                            enabled: !backend.busy && Boolean(insp().can_uninstall)
+                            onClicked: backend.prepareUninstall()
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Advanced section
+            Controls.Frame {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 20
+                padding: 14
+                background: Rectangle {
+                    color: root.cardColor
+                    border.color: root.cardBorder
+                    border.width: 1
+                    radius: 10
+                }
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 10
+
+                    Controls.ToolButton {
+                        Layout.fillWidth: true
+                        text: (root.advancedExpanded ? "▾  " : "▸  ") + loc("sectionAdvanced")
+                        font.bold: true
+                        activeFocusOnTab: true
+                        contentItem: Controls.Label {
+                            text: parent.text
+                            font: parent.font
+                            color: root.fgColor
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: {
+                            root.advancedExpanded = !root.advancedExpanded
+                            if (root.advancedExpanded)
+                                backend.ensureAdvancedLoaded()
+                        }
+                    }
+
+                    ColumnLayout {
+                        visible: root.advancedExpanded
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        // Diagnostics
+                        Controls.Label { text: loc("advDiagTitle"); font.bold: true; color: root.fgColor }
+                        Controls.Label {
+                            text: root.doctorSummary()
+                            color: root.mutedColor
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
                         }
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 8
+                            Controls.Button {
+                                text: loc("advRefreshDiag")
+                                enabled: !backend.busy
+                                onClicked: backend.refresh()
+                            }
                             Controls.TextField {
                                 id: reportField
                                 Layout.fillWidth: true
                                 text: "~/xefg-rdna2-report.json"
                             }
                             Controls.Button {
-                                text: loc("exportBtn")
+                                text: loc("advExportBtn")
                                 enabled: !backend.busy
                                 onClicked: backend.exportReport(reportField.text)
                             }
                         }
-                        Item { Layout.preferredHeight: 8 }
-                    }
-                }
 
-                // ---------------- Installation ----------------
-                Controls.ScrollView {
-                    id: installScroll
-                    clip: true
-                    Controls.ScrollBar.vertical.policy: Controls.ScrollBar.AsNeeded
-                    ColumnLayout {
-                        width: installScroll.availableWidth
-                        spacing: 8
-                        Item { Layout.preferredHeight: 4 }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.cardBorder }
+
+                        // Profiles & pacing (read-only)
+                        Controls.Label { text: loc("advProfilesTitle"); font.bold: true; color: root.fgColor }
                         Controls.Label {
-                            Layout.fillWidth: true
+                            text: loc("advProfilesHint")
+                            color: root.mutedColor
                             wrapMode: Text.Wrap
-                            text: loc("installHint")
-                            color: Kirigami.Theme.disabledTextColor
+                            Layout.fillWidth: true
                         }
                         Controls.Label {
-                            Layout.fillWidth: true
+                            text: "Stock (fallback) · Hybrid7 (0x1C238 fase 1 / 0x238 fase 2) · 3× (OverrideInterpolationCount=2, FramerateLimit=179, Overlap=auto)"
+                            color: root.fgColor
                             wrapMode: Text.Wrap
-                            font.bold: true
-                            text: loc("rootPath") + ": " + (backend.selectedRoot || "—")
-                        }
-                        Controls.Label {
                             Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("statusLabel") + ": " + root.statusText()
                         }
 
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.cardBorder }
+
+                        // Manual override paths
+                        Controls.Label { text: loc("advManualTitle"); font.bold: true; color: root.fgColor }
+                        Controls.Label {
+                            text: loc("advManualHint")
+                            color: root.mutedColor
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 3
                             columnSpacing: 8
                             rowSpacing: 6
 
-                            Controls.Label { text: loc("payloadDir") }
+                            Controls.Label { text: loc("advPayloadDir"); color: root.mutedColor }
                             Controls.TextField { id: payloadDirField; Layout.fillWidth: true; placeholderText: "/caminho/payload" }
-                            Controls.Button {
-                                text: loc("browse")
-                                onClicked: { folderDialog.targetField = payloadDirField; folderDialog.open() }
-                            }
+                            Controls.Button { text: loc("browse"); onClicked: { advFolderDialog.targetField = payloadDirField; advFolderDialog.open() } }
 
-                            Controls.Label { text: loc("payloadArchive") }
+                            Controls.Label { text: loc("advPayloadZip"); color: root.mutedColor }
                             Controls.TextField { id: payloadArchiveField; Layout.fillWidth: true; placeholderText: "/caminho/payload.zip" }
-                            Controls.Button {
-                                text: loc("browse")
-                                onClicked: { fileDialog.targetField = payloadArchiveField; fileDialog.open() }
-                            }
+                            Controls.Button { text: loc("browse"); onClicked: { advFileDialog.targetField = payloadArchiveField; advFileDialog.open() } }
 
-                            Controls.Label { text: loc("depsDir") }
+                            Controls.Label { text: loc("advDepsDir"); color: root.mutedColor }
                             Controls.TextField { id: depsDirField; Layout.fillWidth: true; placeholderText: "/caminho/deps" }
-                            Controls.Button {
-                                text: loc("browse")
-                                onClicked: { folderDialog.targetField = depsDirField; folderDialog.open() }
-                            }
+                            Controls.Button { text: loc("browse"); onClicked: { advFolderDialog.targetField = depsDirField; advFolderDialog.open() } }
 
-                            Controls.Label { text: loc("mfg") }
+                            Controls.Label { text: loc("advMfg"); color: root.mutedColor }
                             Controls.TextField { id: mfgField; Layout.fillWidth: true; placeholderText: "MFGUnlocker-v1.7.3.zip" }
-                            Controls.Button {
-                                text: loc("browse")
-                                onClicked: { fileDialog.targetField = mfgField; fileDialog.open() }
-                            }
-                        }
-
-                        RowLayout {
-                            Controls.CheckBox { id: offlineCheck; text: loc("offline") }
-                            Controls.CheckBox { id: adoptCheck; text: loc("adopt") }
-                        }
-                        Controls.CheckBox { id: dryRunCheck; text: loc("dryRun") }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            Controls.Button {
-                                text: loc("simulateInstall")
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: root.beginAction("install", true)
-                            }
-                            Controls.Button {
-                                text: loc("install")
-                                highlighted: true
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: root.beginAction(dryRunCheck.checked ? "install" : "install", dryRunCheck.checked)
-                            }
-                            Controls.Button {
-                                text: loc("update")
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: root.beginAction("update", dryRunCheck.checked)
-                            }
-                            Controls.Button {
-                                text: loc("rollback")
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: root.beginAction("rollback", dryRunCheck.checked)
-                            }
-                            Controls.Button {
-                                text: loc("uninstall")
-                                enabled: !backend.busy && backend.selectedRoot.length > 0
-                                onClicked: root.beginAction("uninstall", dryRunCheck.checked)
-                            }
-                        }
-                        Item { Layout.preferredHeight: 8 }
-                    }
-                }
-
-                // ---------------- Profiles & pacing ----------------
-                Controls.ScrollView {
-                    id: profilesScroll
-                    clip: true
-                    Controls.ScrollBar.vertical.policy: Controls.ScrollBar.AsNeeded
-                    ColumnLayout {
-                        width: profilesScroll.availableWidth
-                        spacing: 8
-                        Item { Layout.preferredHeight: 4 }
-                        Controls.Label {
-                            text: loc("profilesTitle")
-                            font.bold: true
-                            font.pixelSize: 16
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            color: Kirigami.Theme.disabledTextColor
-                            text: loc("profilesHint")
-                        }
-                        Controls.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Stock — " + root.profileDescription("stock") }
-                        Controls.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Hybrid7 — " + root.profileDescription("hybrid7") }
-                        Controls.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Hybrid7 experimental — " + root.profileDescription("hybrid7-experimental") }
-
-                        Controls.Label { text: loc("profilePick"); font.bold: true }
-                        Controls.ComboBox {
-                            Layout.fillWidth: true
-                            model: ["auto", "stock", "hybrid7", "hybrid7-experimental"]
-                            onActivated: function(index) {
-                                root.previewProfile = ["auto", "stock", "hybrid7", "hybrid7-experimental"][index]
-                            }
-                        }
-                        Controls.TextArea {
-                            Layout.fillWidth: true
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.WrapAnywhere
-                            font.family: "monospace"
-                            text: root.profileOverride(root.previewProfile)
-                        }
-
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Kirigami.Theme.disabledTextColor; opacity: 0.4 }
-
-                        Controls.Label {
-                            text: loc("pacingTitle")
-                            font.bold: true
-                            font.pixelSize: 16
+                            Controls.Button { text: loc("browse"); onClicked: { advFileDialog.targetField = mfgField; advFileDialog.open() } }
                         }
                         RowLayout {
-                            Controls.Label { text: loc("mode") }
-                            Controls.ComboBox {
-                                model: [loc("mode2"), loc("mode3")]
-                                currentIndex: root.pacingMode === "3" ? 1 : 0
-                                onActivated: function(index) { root.pacingMode = index === 1 ? "3" : "2" }
+                            spacing: 12
+                            Controls.CheckBox { id: offlineCheck; text: loc("advOffline"); checked: true }
+                            Controls.CheckBox { id: adoptCheck; text: loc("advAdopt") }
+                            Controls.Button {
+                                text: loc("advSimBtn")
+                                enabled: !backend.busy && backend.selectedRoot.length > 0
+                                onClicked: backend.runAction("install", payloadDirField.text, payloadArchiveField.text, depsDirField.text, mfgField.text, true, adoptCheck.checked, offlineCheck.checked)
+                            }
+                            Controls.Button {
+                                text: loc("advRunInstallBtn")
+                                enabled: !backend.busy && backend.selectedRoot.length > 0
+                                onClicked: backend.prepareManualInstall(payloadDirField.text, payloadArchiveField.text, depsDirField.text, mfgField.text, adoptCheck.checked, offlineCheck.checked)
                             }
                         }
-                        Controls.Label {
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.cardBorder }
+
+                        // Log
+                        Controls.Label { text: loc("advLogTitle"); font.bold: true; color: root.fgColor }
+                        Controls.ScrollView {
                             Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: root.pacingText()
+                            Layout.preferredHeight: 140
+                            clip: true
+                            Controls.TextArea {
+                                readOnly: true
+                                selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                font.family: "monospace"
+                                font.pointSize: 8
+                                text: backend.log
+                                onTextChanged: cursorPosition = length
+                            }
                         }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("labBase")
-                            color: Kirigami.Theme.disabledTextColor
-                        }
-                        Controls.Label {
-                            text: loc("labCommand")
-                            font.bold: true
-                        }
-                        Controls.TextArea {
-                            Layout.fillWidth: true
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.WrapAnywhere
-                            font.family: "monospace"
-                            text: root.labCommand()
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: loc("biasNote")
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            color: Kirigami.Theme.disabledTextColor
-                            text: loc("limits")
-                        }
-                        Item { Layout.preferredHeight: 8 }
                     }
-                }
-            }
-
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Kirigami.Theme.disabledTextColor; opacity: 0.4 }
-
-            Controls.Label {
-                Layout.leftMargin: 8
-                text: loc("logTitle")
-                font.bold: true
-            }
-            Controls.ScrollView {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 150
-                Layout.leftMargin: 8
-                Layout.rightMargin: 8
-                Layout.bottomMargin: 8
-                clip: true
-                Controls.TextArea {
-                    id: logArea
-                    readOnly: true
-                    selectByMouse: true
-                    wrapMode: TextEdit.Wrap
-                    font.family: "monospace"
-                    text: backend.log
-                    onTextChanged: cursorPosition = length
                 }
             }
         }
+    }
 
     FolderDialog {
-        id: folderDialog
+        id: gameFolderDialog
+        title: loc("chooseFolder")
+        onAccepted: backend.selectManualFolder(root.localPath(selectedFolder))
+    }
+
+    FolderDialog {
+        id: advFolderDialog
         title: loc("browse")
         property var targetField: null
         onAccepted: {
@@ -876,7 +1034,7 @@ Controls.ApplicationWindow {
     }
 
     FileDialog {
-        id: fileDialog
+        id: advFileDialog
         title: loc("browse")
         property var targetField: null
         onAccepted: {
@@ -887,40 +1045,61 @@ Controls.ApplicationWindow {
 
     Controls.Dialog {
         id: confirmDialog
-        title: loc("confirmTitle")
         modal: true
+        closePolicy: Controls.Popup.CloseOnEscape
         anchors.centerIn: parent
-        width: Math.min(parent.width - 80, 520)
-        property string pendingAction: ""
-        property bool pendingDryRun: false
+        width: Math.min(root.width - 64, 620)
+        title: root.confirmTitleForAction(backend.pendingConfirm.action || "")
         standardButtons: Controls.DialogButtonBox.NoButton
-        Controls.Label {
-            width: parent.width
+        onRejected: backend.cancelConfirmation()
+
+        contentItem: Controls.Label {
+            width: Math.max(200, confirmDialog.availableWidth)
             wrapMode: Text.Wrap
-            text: loc("confirmText")
-                  + "\n\n" + (lang === "pt" ? "Ação: " : "Action: ") + confirmDialog.pendingAction
-                  + "\n" + (lang === "pt" ? "Raiz: " : "Root: ") + backend.selectedRoot
-                  + "\n" + (lang === "pt" ? "Modo: " : "Mode: ")
-                  + (confirmDialog.pendingDryRun ? "dry-run" : (lang === "pt" ? "aplicar alterações" : "apply changes"))
-                  + (offlineCheck.checked ? " · offline" : "")
-                  + (adoptCheck.checked ? " · adopt" : "")
-                  + "\n" + (lang === "pt" ? "OptiScaler.ini e perfis originais não são editados." : "OptiScaler.ini and original profiles are not edited.")
+            color: root.fgColor
+            text: {
+                var p = backend.pendingConfirm || {}
+                if (!p.active)
+                    return ""
+                var lines = []
+                lines.push((lang === "pt" ? "Jogo: " : "Game: ") + (p.gameName || "—"))
+                lines.push((lang === "pt" ? "Destino efetivo: " : "Effective target: ") + (p.target || "—"))
+                if (p.action === "update" && p.previousVersion) {
+                    lines.push((lang === "pt" ? "De: " : "From: ") + p.previousVersion + " (" + (p.previousBuildId || "?") + ")  →  "
+                               + (lang === "pt" ? "Para: " : "To: ") + (p.version || "?") + " (" + (p.buildId || "?") + ")")
+                } else if (p.action === "install" || p.action === "update") {
+                    lines.push((lang === "pt" ? "Versão: " : "Version: ") + (p.version || "?") + " · build " + (p.buildId || "?") + " · " + (p.depsCount || 0) + " deps")
+                } else if (p.action === "rollback" && p.rollbackDescription) {
+                    lines.push((lang === "pt" ? "Ação de rollback: " : "Rollback action: ") + p.rollbackDescription)
+                    if (p.fileCount > 0)
+                        lines.push((lang === "pt" ? "Arquivos gerenciados atuais: " : "Current managed files: ") + p.fileCount)
+                } else if (p.fileCount > 0) {
+                    lines.push((lang === "pt" ? "Arquivos gerenciados: " : "Managed files: ") + p.fileCount)
+                }
+                if (p.repair) {
+                    lines.push("")
+                    lines.push(loc("repairNote"))
+                }
+                lines.push("")
+                lines.push(loc("safeNote"))
+                return lines.join("\n")
+            }
         }
+
         footer: Controls.DialogButtonBox {
             Controls.Button {
                 text: loc("cancel")
-                onClicked: confirmDialog.close()
+                onClicked: {
+                    confirmDialog.close()
+                    backend.cancelConfirmation()
+                }
             }
             Controls.Button {
-                text: loc("confirm")
                 highlighted: true
+                text: root.confirmBtnForAction(backend.pendingConfirm.action || "")
                 onClicked: {
-                    var action = confirmDialog.pendingAction
-                    var dry = confirmDialog.pendingDryRun
                     confirmDialog.close()
-                    backend.runAction(action, payloadDirField.text, payloadArchiveField.text,
-                                      depsDirField.text, mfgField.text, dry,
-                                      adoptCheck.checked, offlineCheck.checked)
+                    backend.confirmAndExecute()
                 }
             }
         }

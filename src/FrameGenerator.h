@@ -10,6 +10,7 @@
 #include "FgResetPolicy.h"
 #include "Timing/GpuProfiler.h"
 #include "HudTierPass.h"
+#include "VisualCapture.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 
@@ -89,6 +90,10 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
+		uint32_t lastPairInvalidMask = PairInvalidPolicy::kNoPrevious;
+		uint32_t lastPairResetMask = 0u;
+		bool lastPairResetFlag = false;
+		uint64_t lastPairRealFrameSeq = 0u;
 		FgResetPolicy::Tracker resetLogTracker;
 		FgResetPolicy::GameResetStormDetector resetStormDetector;
 		uint32_t batchGeneratedThrough = 0;
@@ -324,4 +329,10 @@ private:
 	EvalDiag::ExecuteErrorDeduper execErrDedup;
 	EvalDiag::ExecuteErrorDeduper execWarnDedup;
 	bool evalInDiagWindow = false;
+	// Round 10 Step A.2: opt-in non-blocking visual capture & monotonic real/eval frame IDs
+	VisualCapture visualCapture;
+	uint64_t realFrameSeq = 0u;
+	uint64_t evalSeq = 0u;
+	bool captureThisRealFrame = false;
+	VisualCapture::CaptureMetadata lastRealCaptureMeta{};
 };

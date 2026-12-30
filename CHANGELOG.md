@@ -1,4 +1,28 @@
-# Changelog — XeFG RDNA 2 Linux/Proton
+# Changelog
+
+## 1.0 (pkg `1.0.0-2` — correção de integridade `divergent_content` no mesmo build)
+
+- **Correção de segurança em `tools/install.py` (`classify_transition`):** quando o `build_id` válido do estado instalado e do manifesto candidato são iguais mas o conjunto de arquivos gerenciados diverge em caminho, tamanho ou SHA-256, a transição agora retorna sempre `divergent_content` (bloqueando `install`, `update`, `repair`, `--yes`, `--non-interactive` e `--adopt-existing`), mesmo quando a versão candidata é numericamente superior (ex.: `1.0-rc3 → 1.0.0` com o mesmo `rc3rx6950`). Dois `build_id` ausentes ou inválidos nunca são mais tratados como iguais.
+- **Correção no `--dry-run` de adoção parcial (`_run_action`):** ao simular `--install --adopt-existing` sobre subconjunto parcial de arquivos idênticos, as linhas do plano agora são derivadas diretamente sem reutilizar `plan_actions("update", ...)` com `build_id` coincidente.
+- **Regressão M14:** nova suíte `tests/distribution/test_m14_divergent_content.py` cobrindo hash divergente de mesmo tamanho, tamanho divergente, caminho adicionado/removido/renomeado, `files` como lista e `_by_path`, payloads sintéticos consistentes e preservação dos fluxos `identical`, `downgrade`, `upgrade`, `rollback` e reparo de arquivo ausente. Nenhuma alteração em `src/`, shaders, `Stock`, `Hybrid7` (`0x1C238`) ou no runtime congelado `1.0-rc3` (`rc3rx6950`).
+
+## 1.0 (RX 6950 XT Personal Edition — ferramentas 1.0.0, runtime congelado 1.0-rc3 / rc3rx6950)
+
+- **Reparo transacional sem perda de dados (P0-A):** `tools/install.py` substituiu a limpeza prévia destrutiva de `--install --repair` pelo planejador único `build_repair_plan()` e por journal durável v2 (`applying` → `committed`), com prova de propriedade por SHA-256, recusa de hardlinks/symlinks/arquivos modificados manualmente, preservação de snapshots anteriores de rollback e diretórios desconhecidos em `.xefg-rdna2/`, e recuperação idempotente compatível com journals v1.
+- **Proteção contra downgrade silencioso e ordenação estrita de versões (P0-B):** novo comparador `parse_content_version()`/`compare_content_versions()` e classificador único `classify_transition()` consumido por CLI, `--inspect-target --json`, `--dry-run` e GUI — bloqueando downgrades (`1.0-rc3 → 1.0-rc2`, `1.0.0 → 1.0-rc3`), build diferente na mesma versão, conteúdo divergente e edição incompatível, mantendo a atualização de empacotamento `1.0.rc3-1 → 1.0.0-1` idempotente sobre o runtime congelado `rc3rx6950` e preservando o rollback explícito por snapshot local.
+- **Guarda TOCTOU e pós-verificação na GUI:** `--expected-state-fingerprint` em `tools/install.py` e `gui/src/backend.{h,cpp}` impede aplicar uma confirmação quando o destino mudou após a prévia; `gui/src/backend.cpp` só anuncia sucesso final de instalação/atualização/reparo após `--verify` passar; `gui/qml/Main.qml` exibe a separação clara `1.0 (ferramentas 1.0.0)` vs runtime instalado e consome os motivos do classificador de transição sem comparar versões em QML.
+- **Empacotamento Arch/CachyOS `1.0.0-1`:** `tools/package-linux.py` (`pkgver=1.0.0`, `vercmp 1.0.0-1 1.0.rc3-1 > 0`, sem `epoch`/`replaces`/`provides`/`conflicts`) e `packaging/xefg-rdna2-rx6950xt-gui.desktop` atualizados para `1.0`.
+- **Suíte de provas e documentação:** nova suíte `tests/distribution/test_m13_transactional_and_versions.py` cobrindo failpoints pré/pós-commit, `SIGKILL`, `ENOSPC`, journal corrompido, hardlinks, TOCTOU e matriz bidirecional de versões; guia consolidado em `docs/rdna2/PERSONAL_EDITION_1_0.md`. Nenhuma alteração em `src/`, shaders, `Stock` ou `Hybrid7` (`0x1C238`).
+
+## 1.0-rc1 (RX 6950 XT Personal Edition — ferramentas 0.2.0-rdna2, manifesto v1)
+
+- Edição pessoal local, instalável e reversível sobre o runtime PE32+ congelado da fase M5 (`m5rx6950b`, sem alterações em `src/`, shaders, ABI, Stock ou Hybrid7 `0x1C238`).
+- `packaging/manifest.schema.json` e `tools/install.py`: suporte a IDs de edição pessoal (`m5rx6950b`), metadados opcionais `edition`/`provenance`, persistência em `state.json`, resolução `source="deps"` para programas externos locais e recomendação pessoal somente leitura (RX 6950 XT / RADV / CachyOS KDE Wayland nativo / 3× / 179 / `Overlap=auto`).
+- Novo utilitário offline `tools/build_personal_edition.py` para montar e verificar o kit privado `rx6950xt-personal-1.0-rc1-kit` sem redistribuir os 668 programas externos restritos.
+- `tools/package-linux.py --edition personal-rx6950xt` e `packaging/xefg-rdna2-rx6950xt-gui.desktop`: pacote Arch local separado (`xefg-rdna2-rx6950xt-personal`, `pkgver=1.0.rc1`) sem `replaces`/`provides` do pacote genérico.
+- GUI (`gui/qml/Main.qml`): exibição somente leitura da edição pessoal e diferenças frente à recomendação.
+- Documentação em `docs/rdna2/PERSONAL_EDITION_RC1.md` e testes em `tests/distribution/test_personal_edition.py`.
+ — XeFG RDNA 2 Linux/Proton
 
 ## Unreleased · 2026-12-27 — rodada 5: auditoria, caches, V2 e validação prolongada
 

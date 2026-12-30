@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=XeFG for OptiScaler
+Name[pt_BR]=XeFG para OptiScaler
+GenericName=Frame Generation Manager (RX 6950 XT Personal Edition)
+GenericName[pt_BR]=Gerenciador do XeFG para OptiScaler (RX 6950 XT)
+Comment=Install, verify, and manage XeFG RDNA 2 Personal Edition 1.0 for OptiScaler on Linux
+Comment[pt_BR]=Instale, verifique e gerencie o XeFG RDNA 2 Edição Pessoal 1.0 no OptiScaler
+Exec=xefg-rdna2-rx6950xt-gui
+TryExec=xefg-rdna2-rx6950xt-gui
+Icon=xefg-rdna2
+Terminal=false
+Categories=Utility;
+Keywords=Gaming;Frame Generation;RDNA2;RX 6950 XT;OptiScaler;Proton;Wine;
+Keywords[pt_BR]=Jogos;Geração de Quadros;RDNA2;RX 6950 XT;OptiScaler;Proton;Wine;
+StartupNotify=true
+StartupWMClass=xefg-rdna2-gui

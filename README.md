@@ -1,13 +1,28 @@
-# XeFG RDNA 2 · Linux / Proton
+# XeFG para OptiScaler · RX 6950 XT Personal Edition 1.0
 
 [![Linux source checks](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/linux.yml)
 [![Windows clean A-only build](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/windows-build.yml/badge.svg?branch=main)](https://github.com/Gatuno-linux/xefg-rdna2-linux/actions/workflows/windows-build.yml)
 
-**Linux/Proton na branch `main` · Prévia da rodada 8**
+A interface em português e inglês encontra jogos, verifica a instalação do XeFG e permite restaurar a versão anterior ou desinstalar os arquivos gerenciados. Esta edição para Linux/Proton usa Qt 6 e Kirigami.
 
-A prévia inclui a interface Qt 6 para KDE, descoberta de jogos e diagnóstico de apresentação. No KWin, os testes confirmaram apresentação em Wayland nativo a 180 Hz com VRR. A validação em jogo com geração de quadros ativa nesse modo ainda está pendente.
+**[Guia da Personal Edition](docs/rdna2/PERSONAL_EDITION_1_0.md)** · [Código da interface](gui/) · [Histórico de mudanças](CHANGELOG.md)
 
-[Instalação no Linux](docs/linux/INSTALLATION.md) · [Resultados dos testes](docs/linux/BENCHMARKS.md) · [O que falta validar](docs/linux/RELEASE_READINESS.md)
+## Instalar a interface no Arch Linux ou CachyOS
+
+Para compilar o pacote de ferramentas `1.0.0-2` em x86-64, execute em uma pasta onde ainda não exista o clone abaixo.
+
+```bash
+sudo pacman -S --needed git base-devel cmake ninja python qt6-base qt6-declarative qt6-svg kirigami
+git clone https://github.com/Gatuno-linux/xefg-rdna2-linux.git
+cd xefg-rdna2-linux
+python3 tools/package-linux.py --edition personal-rx6950xt --pkgrel 2 --output ../xefg-pkg --build
+sudo pacman -U ../xefg-pkg/packages/xefg-rdna2-rx6950xt-personal-1.0.0-2-x86_64.pkg.tar.zst
+xefg-rdna2-rx6950xt-gui
+```
+
+Em **Meus jogos**, selecione um jogo com OptiScaler ou use **Escolher pasta**. Para instalar o XeFG no jogo, prepare separadamente o kit local do runtime `1.0-rc3` (`rc3rx6950`), a DLL oficial `libxess_fg.dll` compatível e os 668 programas externos. O pacote acima contém a interface e as ferramentas. Consulte os [requisitos do kit](docs/rdna2/PERSONAL_EDITION_1_0.md).
+
+## Projeto base e versões anteriores
 
 **0.2.0-rdna2 · Edição pública com código-fonte, instalador Linux e builds verificados** · [English](#english) · [Instalação](docs/rdna2/INSTALLATION.md) · [Windows x64](docs/rdna2/WINDOWS.md) · [Compatibilidade](docs/rdna2/COMPATIBILITY.md) · [Distribuição](docs/rdna2/DISTRIBUTION.md) · [Dependências](docs/rdna2/DEPENDENCIES.md) · [Projeto original](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 
@@ -213,11 +228,9 @@ A suíte completa com os 91 insumos externos (em cópia separada) e a compilaç�
 
 ## English
 
-**Linux/Proton on `main` · Round 8 preview**
+**XeFG for OptiScaler · RX 6950 XT Personal Edition 1.0**
 
-This preview includes a Qt 6 interface for KDE, game discovery and presentation diagnostics. Tests confirmed native Wayland presentation at 180 Hz with VRR on KWin. Gameplay with frame generation enabled on native Wayland still needs verification.
-
-[Linux setup](docs/linux/INSTALLATION.md) · [Benchmarks](docs/linux/BENCHMARKS.md) · [Validation status](docs/linux/RELEASE_READINESS.md)
+The bilingual Linux GUI and CLI are available in the Arch/CachyOS tools package `1.0.0-2`. Follow the build commands above. Game installation requires OptiScaler, a separate local runtime kit, a compatible Intel XeSS FG DLL and 668 external programs. See the [Personal Edition guide](docs/rdna2/PERSONAL_EDITION_1_0.md).
 
 **0.2.0-rdna2 · Public edition with source, Linux installer and verified builds** · [Installation](docs/rdna2/INSTALLATION.md) · [Windows x64](docs/rdna2/WINDOWS.md) · [Compatibility](docs/rdna2/COMPATIBILITY.md) · [Distribution](docs/rdna2/DISTRIBUTION.md) · [Dependencies](docs/rdna2/DEPENDENCIES.md) · [Original project](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 

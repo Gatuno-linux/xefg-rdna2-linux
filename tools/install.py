@@ -39,9 +39,16 @@ import handoff_diag as _handoff  # noqa: E402
 
 VERSION = "0.2.0-rdna2"
 TOOL_NAME = "XeFG RDNA 2 Linux installer"
+PERSONAL_EDITION_ID = "rx6950xt-personal"
+PERSONAL_EDITION_NAME = "XeFG RDNA 2 Linux — RX 6950 XT Personal Edition"
+PERSONAL_EDITION_PUBLIC_VERSION = "1.0"
+PERSONAL_EDITION_TOOLS_VERSION = "1.0.0"
+PERSONAL_EDITION_VERSION = "1.0-rc3"
+PERSONAL_EDITION_PE_BUILD_ID = "rc3rx6950"
 MANIFEST_SCHEMA = 1
 STATE_SCHEMA = 1
-JOURNAL_SCHEMA = 1
+JOURNAL_SCHEMA = 2
+SUPPORTED_JOURNAL_SCHEMAS = (1, 2)
 STATE_DIR_NAME = ".xefg-rdna2"
 PROVIDER_PREFIX = "custom/XeMFG XMX/dlssg"
 PROVIDER_REL = f"{PROVIDER_PREFIX}/dlssg_to_xefg_intel_is_better.dll"
@@ -67,7 +74,7 @@ MAX_ZIP_TOTAL_BYTES = 1 << 30
 MAX_ZIP_FILES = 5000
 FREE_SPACE_MARGIN = 16 << 20
 
-BUILD_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+BUILD_ID_RE = re.compile(r"^([0-9a-f]{12}|[a-z][a-z0-9_-]{5,31})$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 TXID_RE = re.compile(r"^[0-9a-f]{12,32}$")
@@ -84,6 +91,236 @@ XESS_BUILDS = {
 
 class DistError(Exception):
     """Erro de validação ou operação com mensagem acionável."""
+
+
+def _failpoint(stage: str) -> None:
+    """Test-only hook (no-op in production; never controlled by env vars)."""
+    _ = stage
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Comparador de versões de conteúdo e classificador único de transição (P0-B)
+# ---------------------------------------------------------------------------
+
+_CONTENT_VER_RE = re.compile(
+    r"^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?"
+    r"(?:(?:-|\.)(alpha|beta|rc)([0-9]+)|-(rdna2|adopted))?"
+    r"(?:\+[A-Za-z0-9._-]+)?$",
+    re.IGNORECASE,
+)
+
+_STAGE_RANK = {
+    "adopted": 0,
+    "alpha": 1,
+    "beta": 2,
+    "rc": 3,
+    "final": 4,
+}
+
+
+def parse_content_version(raw: object) -> tuple[int, int, int, int, int] | None:
+    """Parse a product content version into a strictly comparable numeric tuple.
+
+    Normalization documented:
+      - 1.0 == 1.0.0 -> (1, 0, 0, 4, 0)
+      - 1.0-rc1 < 1.0-rc2 < 1.0-rc9 < 1.0-rc10 < 1.0 == 1.0.0 < 1.0.1 < 1.1 < 1.10
+      - 0.0.0-adopted -> (0, 0, 0, 0, 0)
+      - 0.2.0-rdna2 < 0.2.1-rdna2 < 1.0-rc1
+      - +buildmeta is ignored for ordering (never breaks equality of 1.0.0+a == 1.0.0+b)
+      - Unrecognized / ambiguous strings return None (conservative block).
+    """
+    if not isinstance(raw, str) or not VERSION_RE.fullmatch(raw):
+        return None
+    m = _CONTENT_VER_RE.fullmatch(raw)
+    if not m:
+        return None
+    major = int(m.group(1), 10)
+    minor = int(m.group(2), 10)
+    patch = int(m.group(3), 10) if m.group(3) is not None else 0
+    pre_kind = m.group(4)
+    pre_num = m.group(5)
+    flavor = m.group(6)
+    if pre_kind is not None:
+        return (major, minor, patch, _STAGE_RANK[pre_kind.lower()], int(pre_num, 10))
+    if flavor is not None and flavor.lower() == "adopted":
+        return (major, minor, patch, _STAGE_RANK["adopted"], 0)
+    return (major, minor, patch, _STAGE_RANK["final"], 0)
+
+
+def compare_content_versions(a: object, b: object) -> int | None:
+    """Return -1 if a < b, 0 if a == b, +1 if a > b, or None if either is unorderable."""
+    pa = parse_content_version(a)
+    pb = parse_content_version(b)
+    if pa is None or pb is None:
+        return None
+    if pa < pb:
+        return -1
+    if pa > pb:
+        return 1
+    return 0
+
+
+def _files_content_identical(state_files: dict, target_files: dict | list) -> bool:
+    if isinstance(target_files, list):
+        tgt_map = {e["path"]: (e["size"], e["sha256"]) for e in target_files if isinstance(e, dict) and "path" in e}
+    elif isinstance(target_files, dict):
+        tgt_map = {k: (v["size"], v["sha256"]) for k, v in target_files.items() if isinstance(v, dict)}
+    else:
+        return False
+    st_map = {k: (v["size"], v["sha256"]) for k, v in state_files.items() if isinstance(v, dict)}
+    return st_map == tgt_map
+
+
+def classify_transition(installed_state: dict | None, target_manifest: dict | None) -> dict:
+    """Single source of truth classifying a state -> manifest version/content transition.
+
+    Never compares version strings lexically and never orders build_ids.
+    """
+    if target_manifest is None:
+        return {
+            "code": "no_kit",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": "Nenhum kit disponível para comparação.",
+            "reason_en": "No kit available for comparison.",
+            "installed_version": installed_state.get("version") if installed_state else None,
+            "installed_build_id": installed_state.get("build_id") if installed_state else None,
+            "available_version": None,
+            "available_build_id": None,
+        }
+
+    tgt_ver = target_manifest.get("version")
+    tgt_build = target_manifest.get("build_id")
+    tgt_ed = (target_manifest.get("edition") or {}).get("id") if isinstance(target_manifest.get("edition"), dict) else None
+
+    if installed_state is None:
+        tgt_parsed = parse_content_version(tgt_ver)
+        if tgt_parsed is None:
+            return {
+                "code": "unknown_version",
+                "allow_install": False,
+                "allow_update": False,
+                "allow_repair": False,
+                "reason_pt": f"Versão do pacote não reconhecida ({tgt_ver}); bloqueado por segurança.",
+                "reason_en": f"Unrecognized package version ({tgt_ver}); blocked for safety.",
+                "installed_version": None,
+                "installed_build_id": None,
+                "available_version": tgt_ver,
+                "available_build_id": tgt_build,
+            }
+        return {
+            "code": "absent",
+            "allow_install": True,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": "Pronto para instalar.",
+            "reason_en": "Ready to install.",
+            "installed_version": None,
+            "installed_build_id": None,
+            "available_version": tgt_ver,
+            "available_build_id": tgt_build,
+        }
+
+    inst_ver = installed_state.get("version")
+    inst_build = installed_state.get("build_id")
+    inst_ed = (installed_state.get("edition") or {}).get("id") if isinstance(installed_state.get("edition"), dict) else None
+    base = {
+        "installed_version": inst_ver,
+        "installed_build_id": inst_build,
+        "available_version": tgt_ver,
+        "available_build_id": tgt_build,
+    }
+
+    if inst_ed and tgt_ed and inst_ed != tgt_ed:
+        return {
+            **base,
+            "code": "incompatible_edition",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": f"Edição incompatível (instalada: {inst_ed}, kit: {tgt_ed}).",
+            "reason_en": f"Incompatible edition (installed: {inst_ed}, kit: {tgt_ed}).",
+        }
+
+    target_files = target_manifest.get("_by_path") or target_manifest.get("files") or []
+    same_files = _files_content_identical(installed_state.get("files", {}), target_files)
+    same_build = (
+        isinstance(inst_build, str) and bool(BUILD_ID_RE.fullmatch(inst_build))
+        and isinstance(tgt_build, str) and bool(BUILD_ID_RE.fullmatch(tgt_build))
+        and inst_build == tgt_build
+    )
+    cmp_ver = compare_content_versions(inst_ver, tgt_ver)
+
+    if cmp_ver is None:
+        return {
+            **base,
+            "code": "unknown_version",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": f"Versão não ordenável ({inst_ver} vs {tgt_ver}); bloqueado por segurança.",
+            "reason_en": f"Unorderable version ({inst_ver} vs {tgt_ver}); blocked for safety.",
+        }
+
+    if cmp_ver > 0:
+        # Installed version is strictly newer than available target -> downgrade blocked even if files match.
+        return {
+            **base,
+            "code": "downgrade",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": "O kit disponível é anterior à versão instalada",
+            "reason_en": "Available kit is older than the installed version",
+        }
+
+    # Identical managed files and valid PE build (same version or packaging-only bump) -> idempotent.
+    if same_build and same_files:
+        return {
+            **base,
+            "code": "identical",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": True,
+            "reason_pt": "Já está atualizado",
+            "reason_en": "Already up to date",
+        }
+
+    # Same valid build_id with ANY managed-file divergence (path, size or SHA-256) -> block even if version is higher.
+    if same_build and not same_files:
+        return {
+            **base,
+            "code": "divergent_content",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": "Mesmo build com conteúdo divergente; verifique antes de prosseguir",
+            "reason_en": "Same build with divergent content; investigate before proceeding",
+        }
+
+    if cmp_ver == 0:
+        return {
+            **base,
+            "code": "same_version_different_build",
+            "allow_install": False,
+            "allow_update": False,
+            "allow_repair": False,
+            "reason_pt": "Build diferente na mesma versão",
+            "reason_en": "Different build of the same version",
+        }
+
+    # cmp_ver < 0: target version is strictly higher than installed version.
+    return {
+        **base,
+        "code": "upgrade",
+        "allow_install": False,
+        "allow_update": True,
+        "allow_repair": True,
+        "reason_pt": f"Atualização disponível ({inst_ver} → {tgt_ver})",
+        "reason_en": f"Update available ({inst_ver} → {tgt_ver})",
+    }
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -521,6 +758,34 @@ def validate_manifest(data: object) -> dict:
     external = data.get("external_requirements", [])
     if not isinstance(external, list):
         raise DistError("external_requirements deve ser uma lista")
+    edition = data.get("edition")
+    if edition is not None:
+        if not isinstance(edition, dict):
+            raise DistError("edition no manifesto deve ser um objeto")
+        for req_key in ("id", "name", "version", "pe_build_id", "channel"):
+            if not isinstance(edition.get(req_key), str) or not edition[req_key].strip():
+                raise DistError(f"edition.{req_key} ausente ou inválido no manifesto")
+        if not VERSION_RE.fullmatch(edition["version"]):
+            raise DistError(f"edition.version inválida no manifesto: {edition['version']!r}")
+        if not BUILD_ID_RE.fullmatch(edition["pe_build_id"]):
+            raise DistError(f"edition.pe_build_id inválido no manifesto: {edition['pe_build_id']!r}")
+        if edition["pe_build_id"] != build_id:
+            raise DistError("edition.pe_build_id difere de build_id no manifesto")
+    provenance = data.get("provenance")
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            raise DistError("provenance no manifesto deve ser um objeto")
+        src_commit = provenance.get("source_commit")
+        if not isinstance(src_commit, str) or not re.fullmatch(r"^[0-9a-f]{40}$", src_commit):
+            raise DistError("provenance.source_commit inválido no manifesto")
+        if provenance.get("pe_build_id") != build_id:
+            raise DistError("provenance.pe_build_id difere de build_id no manifesto")
+        if not isinstance(provenance.get("runtime_frozen"), bool):
+            raise DistError("provenance.runtime_frozen deve ser booleano")
+        for sha_key in ("dll_sha256", "asi_sha256", "programs_manifest_sha256"):
+            if sha_key in provenance and (not isinstance(provenance[sha_key], str)
+                                          or not SHA256_RE.fullmatch(provenance[sha_key])):
+                raise DistError(f"provenance.{sha_key} inválido no manifesto")
     result = dict(data)
     result["plugins"] = {}
     result["files"] = [seen[path] for path in sorted(seen)]
@@ -730,34 +995,692 @@ def find_libxess(optiscaler_root: Path) -> tuple[Path, str]:
         "o instalador não baixa nem redistribui esse runtime.")
 
 
-def validate_optiscaler_root(path: Path) -> Path:
+def _safe_child_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def _safe_child_file(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def _inspect_libxess_in_dir(target: Path) -> dict:
+    """Read-only inspection of libxess_fg.dll inside target (or target/OptiScaler)."""
+    checked = [target / "libxess_fg.dll"]
+    if target.name.lower() != "optiscaler":
+        sub = target / "OptiScaler"
+        if sub.is_dir() and not sub.is_symlink():
+            checked.append(sub / "libxess_fg.dll")
+    for candidate in checked:
+        if candidate.is_symlink():
+            return {
+                "status": "symlink",
+                "version": None,
+                "path": sanitize_text(str(candidate)),
+                "path_raw": str(candidate),
+                "error": f"link simbólico inesperado em {display_path(candidate)}",
+            }
+        if candidate.is_file():
+            try:
+                version = validate_libxess(candidate)
+                return {
+                    "status": "ok",
+                    "version": version,
+                    "path": sanitize_text(str(candidate)),
+                    "path_raw": str(candidate),
+                    "error": None,
+                }
+            except DistError as exc:
+                msg = str(exc)
+                status = "unreadable" if "não foi possível ler" in msg else "incompatible"
+                return {
+                    "status": status,
+                    "version": read_xess_version(candidate) if status == "incompatible" else None,
+                    "path": sanitize_text(str(candidate)),
+                    "path_raw": str(candidate),
+                    "error": msg,
+                }
+    return {
+        "status": "missing",
+        "version": None,
+        "path": None,
+        "path_raw": None,
+        "error": (
+            "libxess_fg.dll não encontrado na pasta do OptiScaler. "
+            "Copie uma versão oficial compatível (XeFG 1.3.1.78 ou 1.3.4.95) antes de instalar; "
+            "o instalador não baixa nem redistribui esse runtime."
+        ),
+    }
+
+
+def _scan_optiscaler_ini_candidates(root: Path, max_depth: int = 2, max_dirs: int = 40) -> list[Path]:
+    """Bounded read-only scan for subdirectories containing OptiScaler.ini (no symlinks)."""
+    found: list[Path] = []
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    seen: set[str] = {str(root)}
+    while stack:
+        current, depth = stack.pop(0)
+        if depth >= max_depth:
+            continue
+        try:
+            children = sorted(current.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        dirs_scanned = 0
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            if child.is_symlink():
+                continue
+            if not child.is_dir():
+                continue
+            dirs_scanned += 1
+            if dirs_scanned > max_dirs:
+                break
+            key = str(child)
+            if key in seen:
+                continue
+            seen.add(key)
+            ini = child / "OptiScaler.ini"
+            if ini.is_symlink():
+                continue
+            if ini.is_file():
+                found.append(child)
+                continue
+            if depth + 1 < max_depth:
+                stack.append((child, depth + 1))
+    found.sort(key=lambda p: str(p).casefold())
+    return found
+
+
+def _layout_base_dict(path: Path) -> dict:
+    return {
+        "layout": "missing",
+        "game_dir": sanitize_text(str(path)),
+        "game_dir_raw": str(path),
+        "ini_path": None,
+        "ini_path_raw": None,
+        "effective_target": None,
+        "effective_target_raw": None,
+        "candidates": [],
+        "candidates_raw": [],
+        "writable": False,
+        "has_optiscaler": False,
+        "libxess_status": "missing",
+        "libxess_version": None,
+        "libxess_path": None,
+        "libxess_error": None,
+        "xefg_state": "none",
+        "installed_version": None,
+        "installed_build_id": None,
+        "file_count": 0,
+        "journal_pending": False,
+        "blocking_reason": None,
+        "action_hint": None,
+        "problems": [],
+    }
+
+
+def _populate_target_details(info: dict, target: Path) -> dict:
+    """Populate read-only runtime, writability, and XeFG state fields for a resolved target."""
+    info["effective_target"] = sanitize_text(str(target))
+    info["effective_target_raw"] = str(target)
+    info["has_optiscaler"] = True
+    # Safety check: reject symlinks at critical managed directories inside target.
+    for critical in (STATE_DIR_NAME, "custom", "plugins"):
+        comp = target / critical
+        if comp.is_symlink():
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"link simbólico inesperado em {display_path(comp)}"
+            info["action_hint"] = "Remova ou corrija o link simbólico antes de instalar."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+        if comp.exists() and not comp.is_dir():
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"caminho crítico não é diretório: {display_path(comp)}"
+            info["action_hint"] = "Verifique a pasta do OptiScaler antes de continuar."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+
+    info["writable"] = os.access(target, os.W_OK | os.X_OK)
+    lib_info = _inspect_libxess_in_dir(target)
+    info["libxess_status"] = lib_info["status"]
+    info["libxess_version"] = lib_info["version"]
+    info["libxess_path"] = lib_info["path"]
+    info["libxess_error"] = lib_info["error"]
+
+    state = None
+    load_error = None
+    try:
+        state = load_state(target)
+    except DistError as exc:
+        load_error = str(exc)
+
+    has_journal = _journal_file(target).is_file()
+    info["journal_pending"] = has_journal
+
+    problems: list[str] = []
+    if load_error:
+        info["xefg_state"] = "degraded"
+        problems.append(load_error)
+    elif state is not None:
+        info["installed_version"] = state.get("version")
+        info["installed_build_id"] = state.get("build_id")
+        info["file_count"] = len(state.get("files", {}))
+        problems.extend(verify_current_managed(target, state))
+        if has_journal:
+            problems.append("journal de transação pendente")
+        info["xefg_state"] = "installed" if not problems else "degraded"
+    else:
+        if has_journal:
+            info["xefg_state"] = "degraded"
+            problems.append("journal de transação pendente")
+        else:
+            provider = target / PROVIDER_REL
+            loader = target / LOADER_REL
+            manual_present = provider.exists() or provider.is_symlink() or loader.exists() or loader.is_symlink()
+            if manual_present:
+                info["xefg_state"] = "unmanaged_manual"
+                problems.append("arquivos do XeFG encontrados sem gerenciamento (instalação manual)")
+            else:
+                info["xefg_state"] = "not_installed"
+
+    info["problems"] = problems[:20]
+
+    # Set clear blocking reason / hint in priority order.
+    if info["xefg_state"] == "degraded":
+        info["blocking_reason"] = problems[0] if problems else "instalação gerenciada degradada"
+        info["action_hint"] = "Execute Verificar ou Rollback para diagnosticar e recuperar."
+    elif info["xefg_state"] == "unmanaged_manual":
+        info["blocking_reason"] = "Arquivos XeFG manuais detectados sem registro de gerenciamento."
+        info["action_hint"] = "Faça backup/remova os arquivos manuais ou use modo Avançado (--adopt-existing)."
+    elif not info["writable"]:
+        info["blocking_reason"] = f"Sem permissão de escrita em {display_path(target)}."
+        info["action_hint"] = "Corrija as permissões da pasta do jogo antes de instalar."
+    elif info["libxess_status"] != "ok":
+        info["blocking_reason"] = info["libxess_error"]
+        info["action_hint"] = "Adicione libxess_fg.dll oficial compatível (1.3.1.78 ou 1.3.4.95) na pasta do OptiScaler."
+    return info
+
+
+def resolve_optiscaler_layout(path: Path) -> dict:
+    """Single source of truth resolving OptiScaler layout and effective write target (read-only).
+
+    Layouts:
+      - split_subdir: <game>/OptiScaler.ini + <game>/OptiScaler/{libxess_fg.dll|custom|plugins}
+                      (effective_target is <game>/OptiScaler; works whether given <game> or <game>/OptiScaler)
+      - subdir:       <game>/OptiScaler/OptiScaler.ini (or single nested child with OptiScaler.ini)
+      - flat:         <dir>/OptiScaler.ini with runtime/target at <dir>
+      - ambiguous:    multiple plausible OptiScaler targets found (requires explicit selection)
+      - missing:      no OptiScaler.ini found
+      - invalid:      empty/symlinked OptiScaler.ini or unsafe symlink
+    """
+    info = _layout_base_dict(path)
+    if path.is_symlink():
+        info["layout"] = "invalid"
+        info["blocking_reason"] = f"link simbólico inesperado em {display_path(path)}"
+        info["action_hint"] = "Selecione diretamente a pasta real do jogo ou do OptiScaler."
+        info["problems"] = [info["blocking_reason"]]
+        return info
     try:
         root = path.resolve(strict=True)
-    except OSError as exc:
-        raise DistError(f"diretório do OptiScaler não encontrado: {display_path(path)}") from exc
+    except OSError:
+        info["layout"] = "missing"
+        info["blocking_reason"] = f"diretório do OptiScaler não encontrado: {display_path(path)}"
+        info["action_hint"] = "Escolha uma pasta existente que contenha o jogo ou o OptiScaler."
+        info["problems"] = [info["blocking_reason"]]
+        return info
     if not root.is_dir():
-        raise DistError(f"caminho do OptiScaler não é diretório: {display_path(path)}")
+        info["layout"] = "invalid"
+        info["blocking_reason"] = f"caminho não é diretório: {display_path(path)}"
+        info["action_hint"] = "Selecione uma pasta, não um arquivo."
+        info["problems"] = [info["blocking_reason"]]
+        return info
+
+    info["game_dir"] = sanitize_text(str(root))
+    info["game_dir_raw"] = str(root)
+
     ini = root / "OptiScaler.ini"
     if ini.is_symlink():
-        raise DistError(f"link simbólico inesperado em {display_path(ini)}")
+        info["layout"] = "invalid"
+        info["blocking_reason"] = f"link simbólico inesperado em {display_path(ini)}"
+        info["action_hint"] = "Substitua o link por um OptiScaler.ini real dentro da pasta."
+        info["problems"] = [info["blocking_reason"]]
+        return info
+
     if ini.is_file():
         if ini.stat().st_size == 0:
-            raise DistError(f"OptiScaler.ini vazio em {display_path(root)}")
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"OptiScaler.ini vazio em {display_path(root)}"
+            info["action_hint"] = "Verifique a instalação do OptiScaler nesta pasta."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+
+        info["ini_path"] = sanitize_text(str(ini))
+        info["ini_path_raw"] = str(ini)
         sub = root / "OptiScaler"
-        if (not (root / "libxess_fg.dll").exists()
-                and not sub.is_symlink()
-                and sub.is_dir()
-                and (sub / "libxess_fg.dll").is_file()):
-            return sub.resolve(strict=True)
-        return root
-    parent_ini = root.parent / "OptiScaler.ini"
-    if root.name.lower() == "optiscaler" and not parent_ini.is_symlink() and parent_ini.is_file():
-        if parent_ini.stat().st_size == 0:
-            raise DistError(f"OptiScaler.ini vazio em {display_path(root.parent)}")
-        return root
+        if sub.is_symlink():
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"link simbólico inesperado em {display_path(sub)}"
+            info["action_hint"] = "Remova o link simbólico OptiScaler/ antes de instalar."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+
+        root_lib = root / "libxess_fg.dll"
+        if root_lib.is_symlink():
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"link simbólico inesperado em {display_path(root_lib)}"
+            info["action_hint"] = "Substitua o link simbólico por uma cópia real de libxess_fg.dll."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+
+        if _safe_child_dir(sub):
+            sub_ini = sub / "OptiScaler.ini"
+            sub_lib = sub / "libxess_fg.dll"
+            if sub_ini.is_symlink() or sub_lib.is_symlink():
+                bad = sub_ini if sub_ini.is_symlink() else sub_lib
+                info["layout"] = "invalid"
+                info["blocking_reason"] = f"link simbólico inesperado em {display_path(bad)}"
+                info["action_hint"] = "Corrija o link simbólico dentro de OptiScaler/ antes de continuar."
+                info["problems"] = [info["blocking_reason"]]
+                return info
+
+            has_root_lib = root_lib.is_file()
+            has_sub_ini = sub_ini.is_file()
+            has_sub_lib = sub_lib.is_file()
+            has_sub_layout = (
+                has_sub_lib
+                or (sub / "custom").is_dir()
+                or (sub / "plugins").is_dir()
+            )
+            if (has_root_lib and has_sub_lib) or (has_root_lib and has_sub_ini):
+                cands = [root, sub.resolve(strict=True)]
+                info["layout"] = "ambiguous"
+                info["has_optiscaler"] = True
+                info["candidates"] = [sanitize_text(str(c)) for c in cands]
+                info["candidates_raw"] = [str(c) for c in cands]
+                info["blocking_reason"] = "Mais de uma pasta plausível do OptiScaler foi encontrada."
+                info["action_hint"] = "Escolha explicitamente qual pasta do OptiScaler deseja usar."
+                return info
+            if not has_root_lib and has_sub_layout and not has_sub_ini:
+                info["layout"] = "split_subdir"
+                return _populate_target_details(info, sub.resolve(strict=True))
+
+        info["layout"] = "flat"
+        return _populate_target_details(info, root)
+
+    # No OptiScaler.ini directly inside root: check if root itself is the split OptiScaler/ subdir.
+    if root.name.lower() == "optiscaler":
+        parent = root.parent
+        parent_ini = parent / "OptiScaler.ini"
+        if parent_ini.is_symlink():
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"link simbólico inesperado em {display_path(parent_ini)}"
+            info["action_hint"] = "Corrija o link simbólico OptiScaler.ini na pasta do jogo."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+        if parent_ini.is_file():
+            if parent_ini.stat().st_size == 0:
+                info["layout"] = "invalid"
+                info["blocking_reason"] = f"OptiScaler.ini vazio em {display_path(parent)}"
+                info["action_hint"] = "Verifique a instalação do OptiScaler na pasta do jogo."
+                info["problems"] = [info["blocking_reason"]]
+                return info
+            parent_lib = parent / "libxess_fg.dll"
+            root_lib = root / "libxess_fg.dll"
+            if parent_lib.is_symlink() or root_lib.is_symlink():
+                bad = parent_lib if parent_lib.is_symlink() else root_lib
+                info["layout"] = "invalid"
+                info["blocking_reason"] = f"link simbólico inesperado em {display_path(bad)}"
+                info["action_hint"] = "Substitua o link simbólico por uma cópia real de libxess_fg.dll."
+                info["problems"] = [info["blocking_reason"]]
+                return info
+            if parent_lib.is_file() and root_lib.is_file():
+                cands = [parent, root]
+                info["layout"] = "ambiguous"
+                info["has_optiscaler"] = True
+                info["candidates"] = [sanitize_text(str(c)) for c in cands]
+                info["candidates_raw"] = [str(c) for c in cands]
+                info["blocking_reason"] = "Mais de uma pasta plausível do OptiScaler foi encontrada."
+                info["action_hint"] = "Escolha explicitamente qual pasta do OptiScaler deseja usar."
+                return info
+            info["game_dir"] = sanitize_text(str(parent))
+            info["game_dir_raw"] = str(parent)
+            info["ini_path"] = sanitize_text(str(parent_ini))
+            info["ini_path_raw"] = str(parent_ini)
+            info["layout"] = "split_subdir"
+            return _populate_target_details(info, root)
+
+    # Check direct OptiScaler/ subdir first, then bounded nested subdirs.
+    sub = root / "OptiScaler"
+    if sub.is_symlink():
+        info["layout"] = "invalid"
+        info["blocking_reason"] = f"link simbólico inesperado em {display_path(sub)}"
+        info["action_hint"] = "Remova o link simbólico OptiScaler/ antes de continuar."
+        info["problems"] = [info["blocking_reason"]]
+        return info
+    if _safe_child_dir(sub):
+        sub_ini = sub / "OptiScaler.ini"
+        if sub_ini.is_symlink():
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"link simbólico inesperado em {display_path(sub_ini)}"
+            info["action_hint"] = "Substitua o link simbólico por um OptiScaler.ini real."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+        if sub_ini.is_file():
+            if sub_ini.stat().st_size == 0:
+                info["layout"] = "invalid"
+                info["blocking_reason"] = f"OptiScaler.ini vazio em {display_path(sub)}"
+                info["action_hint"] = "Verifique a instalação do OptiScaler nesta pasta."
+                info["problems"] = [info["blocking_reason"]]
+                return info
+            info["ini_path"] = sanitize_text(str(sub_ini))
+            info["ini_path_raw"] = str(sub_ini)
+            info["layout"] = "subdir"
+            return _populate_target_details(info, sub.resolve(strict=True))
+
+    nested = _scan_optiscaler_ini_candidates(root, max_depth=2, max_dirs=40)
+    if len(nested) == 1:
+        cand = nested[0].resolve(strict=True)
+        cand_ini = cand / "OptiScaler.ini"
+        if cand_ini.stat().st_size == 0:
+            info["layout"] = "invalid"
+            info["blocking_reason"] = f"OptiScaler.ini vazio em {display_path(cand)}"
+            info["action_hint"] = "Verifique a instalação do OptiScaler nesta pasta."
+            info["problems"] = [info["blocking_reason"]]
+            return info
+        info["ini_path"] = sanitize_text(str(cand_ini))
+        info["ini_path_raw"] = str(cand_ini)
+        info["layout"] = "subdir"
+        return _populate_target_details(info, cand)
+    if len(nested) > 1:
+        cands = [p.resolve(strict=True) for p in nested]
+        info["layout"] = "ambiguous"
+        info["has_optiscaler"] = True
+        info["candidates"] = [sanitize_text(str(c)) for c in cands]
+        info["candidates_raw"] = [str(c) for c in cands]
+        info["blocking_reason"] = f"{len(cands)} instalações do OptiScaler encontradas nesta pasta."
+        info["action_hint"] = "Escolha explicitamente qual pasta do OptiScaler deseja usar."
+        return info
+
+    info["layout"] = "missing"
+    info["blocking_reason"] = f"OptiScaler.ini não encontrado em {display_path(root)}."
+    info["action_hint"] = "Instale o OptiScaler na pasta do jogo ou escolha a pasta onde ele foi extraído."
+    return info
+
+
+def discover_personal_kit() -> dict:
+    """Read-only auto-discovery of the permanent RX 6950 XT Personal Edition kit and 668 deps."""
+    data_home = _xdg("XDG_DATA_HOME", ".local/share")
+    base = data_home / "xefg-rdna2-rx6950xt-personal"
+    releases_dir = base / "releases"
+    current = base / "current"
+    result = {
+        "available": False,
+        "status": "missing",
+        "version": None,
+        "build_id": None,
+        "edition_name": None,
+        "payload_dir": None,
+        "payload_dir_raw": None,
+        "deps_dir": None,
+        "deps_dir_raw": None,
+        "deps_count": 0,
+        "deps_expected": 0,
+        "reason": "Kit pessoal não encontrado em XDG_DATA_HOME.",
+    }
+    if not current.exists() and not current.is_symlink():
+        return result
+    if not releases_dir.is_dir() or releases_dir.is_symlink():
+        result["status"] = "unsafe_symlink"
+        result["reason"] = "Diretório releases/ ausente ou inválido."
+        return result
+    try:
+        releases_real = releases_dir.resolve(strict=True)
+        target = current.resolve(strict=True)
+    except OSError:
+        result["status"] = "missing"
+        result["reason"] = "Link current do kit pessoal está quebrado."
+        return result
+    if target == releases_real or not target.is_relative_to(releases_real) or not target.is_dir():
+        result["status"] = "unsafe_symlink"
+        result["reason"] = "Link current aponta para fora de releases/ (recusado por segurança)."
+        return result
+
+    payload_dir = target / "kit" / "payload"
+    manifest_path = payload_dir / "manifest.json"
+    if payload_dir.is_symlink() or not payload_dir.is_dir() or manifest_path.is_symlink() or not manifest_path.is_file():
+        result["status"] = "invalid_manifest"
+        result["reason"] = "Manifesto do kit pessoal ausente ou inválido."
+        return result
+    try:
+        manifest = _loads_json_bounded(manifest_path, MAX_MANIFEST_BYTES, "manifesto do kit pessoal")
+    except DistError as exc:
+        result["status"] = "invalid_manifest"
+        result["reason"] = str(exc)
+        return result
+    if not isinstance(manifest, dict):
+        result["status"] = "invalid_manifest"
+        result["reason"] = "Manifesto do kit pessoal inválido."
+        return result
+    version = manifest.get("version")
+    build_id = manifest.get("build_id")
+    files = manifest.get("files")
+    schema = manifest.get("schema")
+    edition = manifest.get("edition") if isinstance(manifest.get("edition"), dict) else {}
+    edition_id = edition.get("id")
+    valid_edition = (
+        (edition_id == PERSONAL_EDITION_ID)
+        or (edition_id is None and version == PERSONAL_EDITION_VERSION and build_id == PERSONAL_EDITION_PE_BUILD_ID)
+    )
+    if (schema != MANIFEST_SCHEMA
+            or not isinstance(version, str) or not VERSION_RE.fullmatch(version)
+            or not isinstance(build_id, str) or not BUILD_ID_RE.fullmatch(build_id)
+            or not valid_edition
+            or not isinstance(files, list) or not files):
+        result["status"] = "invalid_manifest"
+        result["version"] = str(version) if version else None
+        result["build_id"] = str(build_id) if build_id else None
+        result["reason"] = (
+            f"Manifesto incompatível no kit pessoal (edição esperada: {PERSONAL_EDITION_ID})."
+        )
+        return result
+
+    deps_entries = [e for e in files if isinstance(e, dict) and e.get("source") == "deps"]
+    deps_dir = target / "deps" / "xefg_mfg_programs"
+    result["version"] = version
+    result["build_id"] = build_id
+    result["edition_name"] = manifest.get("name") or PERSONAL_EDITION_NAME
+    result["payload_dir"] = sanitize_text(str(payload_dir))
+    result["payload_dir_raw"] = str(payload_dir)
+    result["deps_dir"] = sanitize_text(str(deps_dir))
+    result["deps_dir_raw"] = str(deps_dir)
+    result["deps_expected"] = len(deps_entries)
+
+    if deps_dir.is_symlink() or not deps_dir.is_dir():
+        result["status"] = "missing_deps"
+        result["reason"] = "Diretório de dependências externas ausente ou inválido no kit pessoal."
+        return result
+
+    ok_count = 0
+    for entry in deps_entries:
+        rel = entry.get("path", "")
+        if not isinstance(rel, str) or not rel.startswith(PROGRAMS_PREFIX):
+            continue
+        short_rel = rel[len(PROGRAMS_PREFIX):]
+        cand = deps_dir / short_rel
+        try:
+            st = os.lstat(cand)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_size != entry.get("size"):
+                continue
+            ok_count += 1
+        except OSError:
+            continue
+    result["deps_count"] = ok_count
+    if ok_count != len(deps_entries):
+        result["status"] = "missing_deps"
+        result["reason"] = f"Dependências incompletas no kit pessoal ({ok_count}/{len(deps_entries)})."
+        return result
+
+    result["available"] = True
+    result["status"] = "ready"
+    result["reason"] = None
+    return result
+
+
+def _load_kit_manifest_readonly(kit: dict) -> dict | None:
+    if not kit.get("available") or not kit.get("payload_dir_raw"):
+        return None
+    manifest_path = Path(kit["payload_dir_raw"]) / "manifest.json"
+    try:
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            return None
+        return _loads_json_bounded(manifest_path, MAX_MANIFEST_BYTES, "manifesto do kit pessoal")
+    except (DistError, OSError):
+        return None
+
+
+def inspect_target(path: Path) -> dict:
+    """Build a complete read-only inspection payload for the GUI or CLI."""
+    layout = resolve_optiscaler_layout(path)
+    kit = discover_personal_kit()
+    kit_manifest = _load_kit_manifest_readonly(kit)
+    xefg_state = layout["xefg_state"]
+    kit_ready = bool(kit["available"] and kit_manifest is not None)
+    can_write = bool(layout["writable"])
+    lib_ok = layout["libxess_status"] == "ok"
+    has_target = layout["layout"] in ("flat", "subdir", "split_subdir") and bool(layout["effective_target_raw"])
+
+    state_obj = None
+    state_corrupted = False
+    if has_target:
+        try:
+            state_obj = load_state(Path(layout["effective_target_raw"]))
+        except DistError:
+            state_corrupted = True
+
+    transition = classify_transition(state_obj, kit_manifest) if (has_target and not state_corrupted) else {
+        "code": "corrupted" if state_corrupted else ("no_kit" if not kit_ready else "absent"),
+        "allow_install": False,
+        "allow_update": False,
+        "allow_repair": False,
+        "reason_pt": "Estado da instalação corrompido; verifique antes de prosseguir." if state_corrupted else "",
+        "reason_en": "Installation state is corrupted; inspect before continuing." if state_corrupted else "",
+        "installed_version": layout["installed_version"],
+        "installed_build_id": layout["installed_build_id"],
+        "available_version": kit.get("version"),
+        "available_build_id": kit.get("build_id"),
+    }
+
+    update_available = bool(has_target and kit_ready and xefg_state == "installed" and transition["code"] == "upgrade")
+    can_install = bool(has_target and xefg_state == "not_installed" and can_write and lib_ok and kit_ready and transition["allow_install"])
+    can_update = bool(has_target and xefg_state == "installed" and can_write and lib_ok and kit_ready and transition["allow_update"])
+    can_verify = bool(has_target and xefg_state in ("installed", "degraded"))
+    can_uninstall = bool(has_target and xefg_state == "installed")
+
+    # Compute repair feasibility strictly via the single read-only repair planner.
+    can_repair = False
+    repair_note = None
+    if has_target and can_write and lib_ok and kit_ready and xefg_state in ("degraded", "unmanaged_manual") and not layout["journal_pending"]:
+        try:
+            rplan = build_repair_plan(Path(layout["effective_target_raw"]), kit_manifest, adopt_existing=False)
+            can_repair = bool(rplan["can_repair"])
+            repair_note = rplan.get("rollback_note")
+        except DistError as exc:
+            can_repair = False
+            repair_note = str(exc)
+
+    # Only advertise rollback when installed (or journal recovery pending) and a snapshot actually exists.
+    can_rollback = False
+    rollback_description = None
+    if has_target and (xefg_state == "installed" or layout["journal_pending"]) and state_obj is not None:
+        rb = state_obj.get("rollback")
+        if isinstance(rb, dict) and TXID_RE.fullmatch(str(rb.get("txid", ""))):
+            snap_path = _state_root(Path(layout["effective_target_raw"])) / "backups" / rb["txid"] / "previous.json"
+            if snap_path.is_file() and not snap_path.is_symlink():
+                can_rollback = True
+                rollback_description = rb.get("description")
+
+    blocking_reason = layout["blocking_reason"]
+    action_hint = layout["action_hint"]
+    if has_target and xefg_state == "installed" and kit_ready and transition["code"] in (
+        "downgrade", "same_version_different_build", "divergent_content", "unknown_version", "incompatible_edition"
+    ):
+        blocking_reason = transition["reason_pt"]
+        action_hint = None
+    elif can_repair:
+        action_hint = (
+            "Instalação anterior incompleta (ex.: após instalar um novo OptiScaler). "
+            "Clique em \"Instalar XeFG\" para fazer um reparo transacional preservando o histórico."
+        )
+    elif has_target and xefg_state in ("degraded", "unmanaged_manual") and repair_note:
+        blocking_reason = repair_note
+    elif has_target and not blocking_reason and not kit_ready and xefg_state == "not_installed":
+        blocking_reason = kit["reason"]
+        action_hint = "Restaure o kit pessoal ou use a seção Avançado para informar payload/deps manualmente."
+
+    state_fingerprint = compute_state_fingerprint(Path(layout["effective_target_raw"])) if has_target else None
+
+    return {
+        "tool": TOOL_NAME,
+        "version": VERSION,
+        "edition_public_version": PERSONAL_EDITION_PUBLIC_VERSION,
+        "edition_tools_version": PERSONAL_EDITION_TOOLS_VERSION,
+        "layout": layout["layout"],
+        "has_optiscaler": layout["has_optiscaler"],
+        "game_dir": layout["game_dir"],
+        "game_dir_raw": layout["game_dir_raw"],
+        "ini_path": layout["ini_path"],
+        "ini_path_raw": layout["ini_path_raw"],
+        "effective_target": layout["effective_target"],
+        "effective_target_raw": layout["effective_target_raw"],
+        "candidates": layout["candidates"],
+        "candidates_raw": layout["candidates_raw"],
+        "writable": layout["writable"],
+        "xefg_state": xefg_state,
+        "installed_version": layout["installed_version"],
+        "installed_build_id": layout["installed_build_id"],
+        "file_count": layout["file_count"],
+        "journal_pending": layout["journal_pending"],
+        "state_fingerprint": state_fingerprint,
+        "transition": transition["code"],
+        "transition_reason_pt": transition["reason_pt"],
+        "transition_reason_en": transition["reason_en"],
+        "available_version": transition["available_version"],
+        "available_build_id": transition["available_build_id"],
+        "update_available": update_available,
+        "libxess_status": layout["libxess_status"],
+        "libxess_version": layout["libxess_version"],
+        "libxess_path": layout["libxess_path"],
+        "libxess_error": layout["libxess_error"],
+        "kit": kit,
+        "can_install": can_install,
+        "can_repair": can_repair,
+        "can_update": can_update,
+        "can_verify": can_verify,
+        "can_rollback": can_rollback,
+        "rollback_description": rollback_description,
+        "can_uninstall": can_uninstall,
+        "blocking_reason": blocking_reason,
+        "action_hint": action_hint,
+        "problems": layout["problems"],
+    }
+
+
+def validate_optiscaler_root(path: Path) -> Path:
+    info = resolve_optiscaler_layout(path)
+    if info["layout"] in ("flat", "subdir", "split_subdir") and info["effective_target_raw"]:
+        return Path(info["effective_target_raw"])
+    if info["layout"] == "ambiguous":
+        cands = ", ".join(info["candidates"][:4])
+        raise DistError(
+            f"múltiplas instalações do OptiScaler encontradas ({cands}); "
+            "especifique exatamente a pasta desejada com --optiscaler-dir PATH.")
     raise DistError(
-        f"OptiScaler.ini não encontrado em {display_path(root)}. "
-        "Selecione a pasta do OptiScaler extraída no jogo (a que contém OptiScaler.ini).")
+        info["blocking_reason"]
+        or f"OptiScaler.ini não encontrado em {display_path(path)}. "
+           "Selecione a pasta do OptiScaler extraída no jogo (a que contém OptiScaler.ini).")
 
 
 def detect_gpu(sysfs_root: Path | None = None) -> dict:
@@ -1140,7 +2063,13 @@ def resolve_payload_sources(manifest: dict, payload_root: Path,
                 if deps_dir is None:
                     raise DistError(
                         f"{rel} exige --deps-dir com dependências locais preparadas (origem: deps)")
-                src = _safe_file_from_root(deps_dir, rel, "arquivo de dependência local")
+                try:
+                    src = _safe_file_from_root(deps_dir, rel, "arquivo de dependência local")
+                except DistError:
+                    if not rel.startswith(PROGRAMS_PREFIX):
+                        raise
+                    short_rel = rel[len(PROGRAMS_PREFIX):]
+                    src = _safe_file_from_root(deps_dir, short_rel, "arquivo de programa externo local")
             else:  # mfg_unlocker
                 if not prep_done:
                     mfg_input = _find_mfg_input(deps_dir, mfg_unlocker)
@@ -1399,8 +2328,24 @@ def verify_current_managed(target: Path, state: dict) -> list[str]:
     return problems
 
 
+_UNSET = object()
+
+
+def _check_not_hardlink(path: Path, rel: str) -> None:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+        raise DistError(
+            f"link físico (hardlink, nlink={st.st_nlink}) inesperado em {rel}; "
+            "operação recusada para evitar alteração fora do destino.")
+
+
 def _backup_previous_files(target: Path, state_root: Path, txid: str,
-                           prev_state: dict | None, next_files: dict) -> tuple[Path, int]:
+                           prev_state: dict | None, next_files: dict,
+                           *, present_files: dict | None = None,
+                           snapshot_previous: object = _UNSET) -> tuple[Path, int, dict]:
     backups_root = state_root / "backups"
     if backups_root.is_symlink() or (backups_root.exists() and not backups_root.is_dir()):
         raise DistError(f"diretório de backups inseguro: {display_path(backups_root)}")
@@ -1411,20 +2356,32 @@ def _backup_previous_files(target: Path, state_root: Path, txid: str,
         raise DistError(f"colisão no diretório de backup: {display_path(backup_dir)}")
     files_dir.mkdir(parents=True, exist_ok=False)
     total = 0
-    if prev_state:
-        atomic_write_json(backup_dir / "previous.json", prev_state)
-        for rel, info in sorted(prev_state["files"].items()):
+    recorded_present: dict[str, dict] = {}
+    stored_previous = prev_state if snapshot_previous is _UNSET else snapshot_previous
+    source_map = present_files if present_files is not None else (prev_state["files"] if prev_state else {})
+    if source_map:
+        atomic_write_json(backup_dir / "previous.json", stored_previous)
+        for rel, info in sorted(source_map.items()):
+            src = _assert_no_symlink_components(target, rel)
+            if src.is_symlink() or not src.is_file():
+                raise DistError(f"arquivo anterior ausente ou inválido para backup: {rel}")
+            _check_not_hardlink(src, rel)
+            st = src.stat()
+            if sha256_file(src) != info["sha256"]:
+                raise DistError(f"arquivo gerenciado modificado manualmente: {rel}")
+            mode_int = stat.S_IMODE(st.st_mode)
+            recorded_present[rel] = {
+                "size": info["size"],
+                "sha256": info["sha256"],
+                "mode": f"{mode_int:04o}",
+            }
             nxt = next_files.get(rel)
             if nxt and nxt["sha256"] == info["sha256"] and nxt["size"] == info["size"]:
                 continue
-            src = target / rel
-            if src.is_symlink() or not src.is_file():
-                raise DistError(f"arquivo anterior ausente ou inválido para backup: {rel}")
-            if sha256_file(src) != info["sha256"]:
-                raise DistError(f"arquivo gerenciado modificado manualmente: {rel}")
             dest = files_dir / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dest)
+            os.chmod(dest, mode_int)
             with dest.open("rb") as saved:
                 os.fsync(saved.fileno())
             _sync_dir(dest.parent)
@@ -1432,8 +2389,9 @@ def _backup_previous_files(target: Path, state_root: Path, txid: str,
                 raise DistError(f"falha ao copiar backup de {rel}")
             total += info["size"]
     else:
-        atomic_write_json(backup_dir / "previous.json", None)
-    return backup_dir, total
+        atomic_write_json(backup_dir / "previous.json", stored_previous)
+    atomic_write_json(backup_dir / "present.json", recorded_present)
+    return backup_dir, total, recorded_present
 
 
 def _copy_into_staging(resolved: ResolvedSources, stage_dir: Path) -> dict[str, Path]:
@@ -1452,10 +2410,13 @@ def _copy_into_staging(resolved: ResolvedSources, stage_dir: Path) -> dict[str, 
     return staged
 
 
-def _apply_file(target: Path, rel: str, source: Path, expected_size: int, expected_sha: str) -> None:
+def _apply_file(target: Path, rel: str, source: Path, expected_size: int, expected_sha: str,
+                mode: int = 0o644) -> None:
     dest = _assert_no_symlink_components(target, rel)
     if dest.is_symlink():
         raise DistError(f"link simbólico inesperado no destino: {rel}")
+    if dest.exists():
+        _check_not_hardlink(dest, rel)
     parent = dest.parent
     parent.mkdir(parents=True, exist_ok=True)
     if parent.is_symlink():
@@ -1467,7 +2428,7 @@ def _apply_file(target: Path, rel: str, source: Path, expected_size: int, expect
             shutil.copyfileobj(reader, writer, length=1 << 20)
             writer.flush()
             os.fsync(writer.fileno())
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, mode)
         if tmp.stat().st_size != expected_size or sha256_file(tmp) != expected_sha:
             raise DistError(f"arquivo preparado divergente para {rel}")
         os.replace(tmp, dest)
@@ -1497,25 +2458,46 @@ def _remove_state_dir_if_empty(target: Path) -> None:
             root.rmdir()
 
 
+def _parse_mode(value: object, default: int = 0o644) -> int:
+    if isinstance(value, int) and 0 <= value <= 0o777:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-7]{3,4}", value):
+        return int(value, 8)
+    return default
+
+
+def _cleanup_old_backups(state_root: Path, keep_txids: str | set[str]) -> None:
+    if isinstance(keep_txids, str):
+        keep = {keep_txids} if keep_txids else set()
+    else:
+        keep = {t for t in keep_txids if t}
+    backups = state_root / "backups"
+    if backups.is_symlink() or not backups.is_dir():
+        return
+    for child in backups.iterdir():
+        if TXID_RE.fullmatch(child.name) and child.name not in keep and child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+    if not any(True for _ in backups.iterdir()):
+        with contextlib.suppress(OSError):
+            backups.rmdir()
+
+
 def recover_interrupted(target: Path) -> bool:
-    """Restore the previous state if a journal from an interrupted apply exists."""
+    """Recover from an interrupted transaction idempotently (supports journal schema v1 and v2)."""
     journal_path = _journal_file(target)
     if journal_path.is_symlink():
         raise DistError(f"journal de instalação é link simbólico inesperado: {display_path(journal_path)}")
     if not journal_path.exists():
         return False
     data = _loads_json_bounded(journal_path, MAX_MANIFEST_BYTES, "journal de instalação")
-    if not isinstance(data, dict) or data.get("schema") != JOURNAL_SCHEMA:
+    if not isinstance(data, dict) or data.get("schema") not in SUPPORTED_JOURNAL_SCHEMAS:
         raise DistError("journal de instalação inválido; intervenção manual necessária")
     txid = data.get("txid")
     if not isinstance(txid, str) or not TXID_RE.fullmatch(txid):
         raise DistError("journal de instalação com transação inválida")
-    previous = data.get("previous")
-    if previous is not None:
-        previous = _validate_state(previous, "estado anterior do journal")
-    next_files = data.get("files")
-    if not isinstance(next_files, dict):
-        raise DistError("journal de instalação sem mapa de arquivos")
+    stage = data.get("stage", "applying")
+    if stage not in ("applying", "committed"):
+        raise DistError(f"journal de instalação com estágio desconhecido: {stage!r}")
     state_root = _state_root(target)
     if state_root.is_symlink() or (state_root.exists() and not state_root.is_dir()):
         raise DistError(f"estado da instalação inseguro: {display_path(state_root)}")
@@ -1524,22 +2506,76 @@ def recover_interrupted(target: Path) -> bool:
     for suspicious in (state_root / "backups", backup_dir, backup_dir / "files", stage_dir):
         if suspicious.is_symlink():
             raise DistError(f"link simbólico inesperado na recuperação: {display_path(suspicious)}")
+
+    # Post-commit recovery: NEVER roll back a committed transaction — finish safe cleanup only.
+    if stage == "committed":
+        print("[AVISO] Finalização pendente após commit detectada; concluindo limpeza segura.")
+        committed_state = data.get("committed_state")
+        state_file = _state_file(target)
+        keep_txids: set[str] = set()
+        if committed_state is None:
+            with contextlib.suppress(FileNotFoundError):
+                state_file.unlink()
+        else:
+            committed_state = _validate_state(committed_state, "estado confirmado do journal")
+            if not state_file.exists():
+                atomic_write_json(state_file, committed_state)
+            rb = committed_state.get("rollback")
+            if isinstance(rb, dict) and TXID_RE.fullmatch(str(rb.get("txid", ""))):
+                keep_txids.add(rb["txid"])
+        preserved_rb = data.get("preserved_rollback_txid")
+        if isinstance(preserved_rb, str) and TXID_RE.fullmatch(preserved_rb):
+            keep_txids.add(preserved_rb)
+        _sync_dir(state_root)
+        journal_path.unlink()
+        _sync_dir(state_root)
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir)
+        _cleanup_old_backups(state_root, keep_txids)
+        if committed_state is None:
+            next_files = data.get("files") if isinstance(data.get("files"), dict) else {}
+            previous = data.get("previous") if isinstance(data.get("previous"), dict) else None
+            prev_rels = list(previous.get("files", {}).keys()) if previous else []
+            _cleanup_empty_dirs(target, list(set(prev_rels) - set(next_files)))
+            _remove_state_dir_if_empty(target)
+        print("[OK] Finalização pós-commit concluída.")
+        return True
+
+    previous = data.get("previous")
+    if previous is not None:
+        previous = _validate_state(previous, "estado anterior do journal")
+    next_files = data.get("files")
+    if not isinstance(next_files, dict):
+        raise DistError("journal de instalação sem mapa de arquivos")
+
+    # Determine which files were actually present before the interrupted transaction (preserves degraded holes).
+    if data.get("schema") == 2 and isinstance(data.get("previous_present"), dict):
+        expected_present = data["previous_present"]
+    else:
+        expected_present = previous["files"] if previous else {}
+
     print("[AVISO] Instalação interrompida detectada; restaurando o estado anterior de forma consistente.")
-    prev_files = previous["files"] if previous else {}
     # Validate the entire recovery plan before touching any live files.
-    remove = []
-    restore = []
-    for rel in sorted(prev_files.keys() | next_files.keys()):
+    remove: list[Path] = []
+    restore: list[tuple[str, Path, dict, int]] = []
+    all_rels = sorted(set(expected_present.keys()) | set(next_files.keys())
+                      | (set(previous["files"].keys()) if previous else set()))
+    for rel in all_rels:
         _check_rel_path(rel, "journal.files")
         if not is_managed_rel(rel):
             raise DistError(f"journal contém caminho fora da área gerenciada: {rel}")
         dest = _assert_no_symlink_components(target, rel)
-        old = prev_files.get(rel)
+        old = expected_present.get(rel)
         if dest.exists():
             if not dest.is_file():
                 raise DistError(f"destino inesperado durante recuperação: {rel}")
+            _check_not_hardlink(dest, rel)
             digest = sha256_file(dest)
             if old and digest == old["sha256"]:
+                # Restore original mode if needed without rewriting content.
+                desired_mode = _parse_mode(old.get("mode"))
+                if stat.S_IMODE(dest.stat().st_mode) != desired_mode:
+                    os.chmod(dest, desired_mode)
                 continue
             new = next_files.get(rel)
             if not isinstance(new, dict) or new.get("sha256") != digest:
@@ -1550,9 +2586,10 @@ def recover_interrupted(target: Path) -> bool:
             backup = _assert_no_symlink_components(backup_dir, "files/" + rel)
             if not backup.is_file() or sha256_file(backup) != old["sha256"]:
                 raise DistError(f"backup ausente ou corrompido para {rel}")
-            restore.append((rel, backup, old))
-    for rel, backup, old in restore:
-        _apply_file(target, rel, backup, old["size"], old["sha256"])
+            restore.append((rel, backup, old, _parse_mode(old.get("mode"))))
+
+    for rel, backup, old, mode_int in restore:
+        _apply_file(target, rel, backup, old["size"], old["sha256"], mode=mode_int)
     for dest in remove:
         dest.unlink()
         _sync_dir(dest.parent)
@@ -1565,11 +2602,17 @@ def recover_interrupted(target: Path) -> bool:
     _sync_dir(state_root)
     journal_path.unlink()
     _sync_dir(state_root)
+    # Remove ONLY own staging & own backup directory; preserve any earlier rollback snapshots & unknown dirs.
     for path in (stage_dir, backup_dir):
         if path.is_symlink():
             raise DistError(f"caminho de recuperação suspeito: {display_path(path)}")
         if path.exists():
             shutil.rmtree(path)
+    backups_root = state_root / "backups"
+    if backups_root.is_dir() and not backups_root.is_symlink():
+        with contextlib.suppress(OSError):
+            backups_root.rmdir()
+    _cleanup_empty_dirs(target, [str(p.relative_to(target).as_posix()) for p in remove])
     if previous is None:
         _cleanup_empty_dirs(target, list(next_files))
         _remove_state_dir_if_empty(target)
@@ -1577,34 +2620,38 @@ def recover_interrupted(target: Path) -> bool:
     return True
 
 
-def _write_journal(target: Path, txid: str, previous: dict | None, next_files: dict) -> None:
+def _write_journal(target: Path, txid: str, previous: dict | None, next_files: dict,
+                   *, stage: str = "applying", operation: str = "install",
+                   previous_present: dict | None = None,
+                   preserved_rollback_txid: str | None = None,
+                   committed_state: dict | None = None) -> None:
     state_root = _state_root(target)
     state_root.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, object] = {
         "schema": JOURNAL_SCHEMA,
+        "stage": stage,
+        "operation": operation,
         "txid": txid,
         "previous": previous,
+        "previous_present": previous_present if previous_present is not None else {},
         "files": {rel: {"size": info["size"], "sha256": info["sha256"]}
                   for rel, info in next_files.items()},
         "written_at": utc_now(),
     }
+    if preserved_rollback_txid:
+        payload["preserved_rollback_txid"] = preserved_rollback_txid
+    if stage == "committed":
+        payload["committed_state"] = committed_state
     atomic_write_json(_journal_file(target), payload)
 
 
-def _cleanup_old_backups(state_root: Path, keep_txid: str) -> None:
-    backups = state_root / "backups"
-    if backups.is_symlink() or not backups.is_dir():
-        return
-    for child in backups.iterdir():
-        if TXID_RE.fullmatch(child.name) and child.name != keep_txid and child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child)
-    if not any(True for _ in backups.iterdir()):
-        with contextlib.suppress(OSError):
-            backups.rmdir()
-
-
 def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedSources,
-                      expected_txid: str | None = None, *, reverse: bool = False) -> dict:
+                      expected_txid: str | None = None, *, reverse: bool = False,
+                      operation: str = "install",
+                      present_files: dict | None = None,
+                      preserved_rollback_txid: str | None = None,
+                      rollback_override: object = _UNSET,
+                      snapshot_previous: object = _UNSET) -> dict:
     manifest = resolved.manifest
     next_files_map = {
         entry["path"]: {
@@ -1617,9 +2664,11 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
         }
         for entry in manifest["files"]
     }
-    needed_space = sum(info["size"] for info in next_files_map.values())
-    if prev_state:
-        needed_space += sum(info["size"] for rel, info in prev_state["files"].items()
+    source_present = present_files if present_files is not None else (prev_state["files"] if prev_state else {})
+    # Budget staging + backup + final writes + journal margin.
+    needed_space = sum(info["size"] for info in next_files_map.values()) * 2
+    if source_present:
+        needed_space += sum(info["size"] for rel, info in source_present.items()
                             if rel not in next_files_map
                             or next_files_map[rel]["sha256"] != info["sha256"])
     check_free_space(target, needed_space)
@@ -1640,26 +2689,43 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
     try:
         stage_dir.mkdir(parents=True, exist_ok=False)
         staged = _copy_into_staging(resolved, stage_dir)
-        _backup_previous_files(target, state_root, txid, prev_state, next_files_map)
+        _failpoint("after_staging")
+        _, _, recorded_present = _backup_previous_files(
+            target, state_root, txid, prev_state, next_files_map,
+            present_files=present_files, snapshot_previous=snapshot_previous,
+        )
         for directory, _, _ in os.walk(backup_dir, topdown=False):
             _sync_dir(Path(directory))
         _sync_dir(backup_dir.parent)
         _sync_dir(target)
-        _write_journal(target, txid, prev_state, next_files_map)
+        _failpoint("after_backup")
+        _write_journal(
+            target, txid, prev_state, next_files_map,
+            stage="applying", operation=operation,
+            previous_present=recorded_present,
+            preserved_rollback_txid=preserved_rollback_txid,
+        )
         journal_written = True
         _sync_dir(state_root)
-        # Apply only files whose content changed (or all on first install).
-        prev_files = prev_state["files"] if prev_state else {}
+        _failpoint("after_journal")
+
+        # Apply only files whose content changed (or missing files on repair / first install).
+        applied_count = 0
         for rel in sorted(next_files_map):
             info = next_files_map[rel]
-            old = prev_files.get(rel)
+            old = recorded_present.get(rel)
             dest = target / rel
             if old and old["sha256"] == info["sha256"] and old["size"] == info["size"]:
                 if dest.is_file() and not dest.is_symlink() and sha256_file(dest) == info["sha256"]:
                     continue
             _apply_file(target, rel, staged[rel], info["size"], info["sha256"])
-        # Remove files managed by the previous state that are no longer part of the payload.
-        for rel in sorted(prev_files):
+            applied_count += 1
+            if applied_count == 1:
+                _failpoint("mid_apply")
+
+        # Remove proven-owned files from the previous state that are no longer part of the payload.
+        removed_rels: list[str] = []
+        for rel in sorted(recorded_present):
             if rel in next_files_map:
                 continue
             dest = _assert_no_symlink_components(target, rel)
@@ -1668,8 +2734,11 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
             if dest.exists():
                 if not dest.is_file():
                     raise DistError(f"arquivo antigo não regular: {rel}")
+                _check_not_hardlink(dest, rel)
                 dest.unlink()
                 _sync_dir(dest.parent)
+                removed_rels.append(rel)
+
         # Verify all final files before committing state.
         for rel, info in next_files_map.items():
             dest = target / rel
@@ -1677,6 +2746,14 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
                 raise DistError(f"arquivo ausente após instalação: {rel}")
             if dest.stat().st_size != info["size"] or sha256_file(dest) != info["sha256"]:
                 raise DistError(f"verificação pós-escrita falhou para {rel}")
+
+        if rollback_override is not _UNSET:
+            rollback_entry = rollback_override
+        elif reverse:
+            rollback_entry = None
+        else:
+            rollback_entry = {"txid": txid}
+
         state = {
             "schema": STATE_SCHEMA,
             "name": manifest["name"],
@@ -1684,30 +2761,59 @@ def apply_transaction(target: Path, prev_state: dict | None, resolved: ResolvedS
             "build_id": manifest["build_id"],
             "installed_at": utc_now(),
             "files": next_files_map,
-            "rollback": None if reverse else {"txid": txid},
+            "rollback": rollback_entry,
         }
-        if reverse and not next_files_map:
+        if manifest.get("edition") is not None:
+            state["edition"] = manifest["edition"]
+        if manifest.get("provenance") is not None:
+            state["provenance"] = manifest["provenance"]
+
+        _failpoint("before_state_commit")
+        final_state_obj = None if (reverse and not next_files_map) else state
+        if final_state_obj is None:
             _state_file(target).unlink()
         else:
-            atomic_write_json(_state_file(target), state)
-        # New intermediate directories must also reach disk before releasing the journal.
+            atomic_write_json(_state_file(target), final_state_obj)
+        # New intermediate directories must also reach disk before marking commit.
         parents = {parent for rel in next_files_map for parent in (target / rel).parents
                    if parent.is_relative_to(target)}
         for parent in sorted(parents, key=lambda item: len(item.parts), reverse=True):
             _sync_dir(parent)
         _sync_dir(state_root)
-        _journal_file(target).unlink()
+        _failpoint("after_state_commit")
+
+        # Unambiguous durable commit point: journal switches to stage="committed".
+        _write_journal(
+            target, txid, prev_state, next_files_map,
+            stage="committed", operation=operation,
+            previous_present=recorded_present,
+            preserved_rollback_txid=preserved_rollback_txid,
+            committed_state=final_state_obj,
+        )
+        _sync_dir(state_root)
         committed = True
+        _failpoint("after_journal_committed")
+
+        # Post-commit safe cleanup.
+        _journal_file(target).unlink()
         _sync_dir(state_root)
         shutil.rmtree(stage_dir, ignore_errors=True)
-        _cleanup_old_backups(state_root, "" if reverse else txid)
+        keep_txids: set[str] = set()
+        if isinstance(rollback_entry, dict) and rollback_entry.get("txid"):
+            keep_txids.add(rollback_entry["txid"])
+        if preserved_rollback_txid:
+            keep_txids.add(preserved_rollback_txid)
+        _cleanup_old_backups(state_root, keep_txids)
+        if removed_rels:
+            _cleanup_empty_dirs(target, removed_rels)
         if reverse:
-            _cleanup_empty_dirs(target, list(prev_files.keys() - next_files_map.keys()))
+            _cleanup_empty_dirs(target, list(recorded_present.keys() - next_files_map.keys()))
             _remove_state_dir_if_empty(target)
+        _failpoint("post_commit_cleanup")
         return state
     except BaseException as exc:
         if committed:
-            raise DistError(f"transação aplicada, verifique persistência e limpeza: {exc}") from exc
+            raise DistError(f"transação confirmada, verifique limpeza pendente: {exc}") from exc
         if journal_written or _journal_file(target).exists():
             try:
                 recover_interrupted(target)
@@ -1735,7 +2841,11 @@ def _reverse_transaction(target: Path, state: dict, *, uninstall=False, dry_run=
         action = "desinstalação" if uninstall else "rollback"
         raise DistError(f"arquivos gerenciados modificados ou ausentes; operação de {action} recusada: "
                         + "; ".join(problems[:5]))
+    for rel in sorted(state["files"]):
+        dest = _assert_no_symlink_components(target, rel)
+        _check_not_hardlink(dest, rel)
     previous = None
+    snapshot = None
     if not uninstall:
         rollback = state.get("rollback")
         if not isinstance(rollback, dict) or not TXID_RE.fullmatch(str(rollback.get("txid", ""))):
@@ -1755,22 +2865,28 @@ def _reverse_transaction(target: Path, state: dict, *, uninstall=False, dry_run=
         dest = _assert_no_symlink_components(target, rel)
         if not all(isinstance(info.get(key), str) for key in ("role", "category", "source")):
             raise DistError(f"metadados inválidos no snapshot de rollback: {rel}")
-        if rel not in current and dest.exists():
+        if rel not in current and (dest.exists() or dest.is_symlink()):
             raise DistError(f"arquivo não gerenciado no destino de rollback: {rel}")
+        if dest.exists():
+            _check_not_hardlink(dest, rel)
         source = dest
         if current.get(rel, {}).get("sha256") != info["sha256"]:
+            assert snapshot is not None
             source = _assert_no_symlink_components(snapshot.parent, "files/" + rel)
             if not source.is_file() or sha256_file(source) != info["sha256"]:
                 raise DistError(f"backup ausente ou corrompido para rollback de {rel}")
         sources[rel] = dict(info, path=rel, source_path=source)
     manifest = dict(previous or state, files=list(sources.values()))
     if dry_run:
-        check_free_space(target, sum(f["size"] for f in desired.values()) +
+        check_free_space(target, sum(f["size"] for f in desired.values()) * 2 +
                          sum(f["size"] for rel, f in current.items()
                              if desired.get(rel, {}).get("sha256") != f["sha256"]))
         return previous
     resolved = ResolvedSources(manifest, sources, [], target, False)
-    restored = apply_transaction(target, state, resolved, reverse=True)
+    restored = apply_transaction(
+        target, state, resolved, reverse=True,
+        operation="uninstall" if uninstall else "rollback",
+    )
     return restored if previous else None
 
 
@@ -1859,6 +2975,10 @@ def _check_conflicts_for_new_paths(target: Path, resolved: ResolvedSources, prev
     prev_files = prev_state["files"] if prev_state else {}
     for rel in resolved.files:
         dest = _assert_no_symlink_components(target, rel)
+        if dest.is_symlink():
+            raise DistError(f"link simbólico inesperado no destino: {rel}")
+        if dest.exists():
+            _check_not_hardlink(dest, rel)
         if rel in prev_files:
             continue
         if dest.exists() or dest.is_symlink():
@@ -1866,6 +2986,8 @@ def _check_conflicts_for_new_paths(target: Path, resolved: ResolvedSources, prev
                 f"arquivo existente não gerenciado no destino: {rel}. "
                 "Nada foi sobrescrito; faça backup/remova o arquivo manualmente e tente novamente.")
     provider_dir = target / PROVIDER_PREFIX
+    if provider_dir.is_symlink():
+        raise DistError(f"link simbólico inesperado em {display_path(provider_dir)}")
     if provider_dir.is_dir():
         for child in provider_dir.iterdir():
             if child.is_symlink():
@@ -1877,6 +2999,395 @@ def _check_conflicts_for_new_paths(target: Path, resolved: ResolvedSources, prev
     loader_dest = target / LOADER_REL
     if loader_dest.is_symlink():
         raise DistError(f"link simbólico inesperado em {display_path(loader_dest)}")
+
+
+def compute_state_fingerprint(target: Path) -> str:
+    """Deterministic fingerprint of the target's XeFG installation state for TOCTOU protection."""
+    state_file = _state_file(target)
+    journal_file = _journal_file(target)
+    state_obj = None
+    if state_file.is_symlink():
+        state_desc = "symlink"
+    elif not state_file.exists():
+        state_desc = "absent"
+    else:
+        try:
+            state_obj = load_state(target)
+            state_desc = "valid:" + sha256_bytes(json.dumps(state_obj, sort_keys=True).encode("utf-8"))
+        except DistError:
+            try:
+                state_desc = "corrupted:" + sha256_file(state_file)
+            except OSError:
+                state_desc = "corrupted:unreadable"
+    if journal_file.is_symlink():
+        journal_desc = "symlink"
+    elif journal_file.is_file():
+        try:
+            journal_desc = "present:" + sha256_file(journal_file)
+        except OSError:
+            journal_desc = "present:unreadable"
+    else:
+        journal_desc = "absent"
+
+    rels = {PROVIDER_REL, LOADER_REL}
+    if state_obj and isinstance(state_obj.get("files"), dict):
+        rels.update(state_obj["files"].keys())
+    file_summary: dict[str, str] = {}
+    for rel in sorted(rels):
+        p = target / rel
+        try:
+            if p.is_symlink():
+                file_summary[rel] = "symlink"
+            elif not p.exists():
+                file_summary[rel] = "missing"
+            elif not p.is_file():
+                file_summary[rel] = "nonfile"
+            else:
+                st = os.lstat(p)
+                file_summary[rel] = f"file:{st.st_size}:{st.st_nlink}:{sha256_file(p)}"
+        except OSError:
+            file_summary[rel] = "error"
+    payload = {
+        "state": state_desc,
+        "journal": journal_desc,
+        "files": file_summary,
+    }
+    return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf-8"))[:16]
+
+
+def _verify_expected_fingerprint(target: Path, expected_fingerprint: str | None) -> None:
+    if not expected_fingerprint:
+        return
+    actual = compute_state_fingerprint(target)
+    if actual != expected_fingerprint:
+        raise DistError(
+            "o estado da instalação mudou após a pré-visualização "
+            f"(esperado {expected_fingerprint}, atual {actual}); "
+            "reinspecione o destino antes de confirmar.")
+
+
+def _validate_state_root_safety(target: Path) -> None:
+    state_root = _state_root(target)
+    if state_root.is_symlink():
+        raise DistError(f"link simbólico inesperado em {display_path(state_root)}")
+    if state_root.exists() and not state_root.is_dir():
+        raise DistError(f"estado da instalação não é diretório: {display_path(state_root)}")
+    if state_root.exists():
+        for cur, dirs, files in os.walk(state_root):
+            cur_p = Path(cur)
+            for name in dirs + files:
+                cand = cur_p / name
+                if cand.is_symlink():
+                    raise DistError(f"link simbólico inesperado em {display_path(cand)}")
+
+
+def _validate_preserved_rollback_snapshot(target: Path, state: dict,
+                                          manifest_by_path: dict) -> tuple[str | None, str | None]:
+    """Return (txid, description) if state's rollback snapshot is intact and valid for the target manifest."""
+    rb = state.get("rollback")
+    if not isinstance(rb, dict) or not TXID_RE.fullmatch(str(rb.get("txid", ""))):
+        return None, None
+    txid = rb["txid"]
+    state_root = _state_root(target)
+    try:
+        snap_dir = _assert_no_symlink_components(state_root, f"backups/{txid}")
+        snap_json = _assert_no_symlink_components(snap_dir, "previous.json")
+    except DistError:
+        return None, None
+    if not snap_json.is_file():
+        return None, None
+    try:
+        raw = _loads_json_bounded(snap_json, MAX_MANIFEST_BYTES, "snapshot de rollback")
+    except DistError:
+        return None, None
+    if raw is None:
+        return txid, "Remover instalação anterior (snapshot limpo)"
+    try:
+        prev = _validate_state(raw, "estado do snapshot")
+    except DistError:
+        return None, None
+    for rel, info in prev["files"].items():
+        tgt_entry = manifest_by_path.get(rel)
+        if tgt_entry and tgt_entry["sha256"] == info["sha256"] and tgt_entry["size"] == info["size"]:
+            continue
+        try:
+            bak_file = _assert_no_symlink_components(snap_dir, "files/" + rel)
+        except DistError:
+            return None, None
+        if not bak_file.is_file() or sha256_file(bak_file) != info["sha256"]:
+            return None, None
+    return txid, f"Restaurar versão anterior ({prev['version']} / {prev['build_id']})"
+
+
+def build_repair_plan(target: Path, manifest: dict, *, adopt_existing: bool = False) -> dict:
+    """Single read-only transactional repair planner used by inspect, dry-run, and --install --repair.
+
+    Guarantees:
+      - Never deletes files by name without ownership proof.
+      - Refuses user-modified managed files, symlinks, hardlinks, rogue provider DLLs, and downgrades.
+      - Preserves any intact earlier rollback snapshot compatible with the repaired manifest.
+    """
+    _validate_state_root_safety(target)
+    if _journal_file(target).exists():
+        return {
+            "can_repair": False,
+            "mode": "journal_pending",
+            "reason": "journal de transação pendente; execute recuperação antes de reparar",
+            "prev_state": None,
+            "present_files": {},
+            "missing_files": [],
+            "preserved_rollback_txid": None,
+            "snapshot_previous": None,
+            "rollback_note": None,
+            "transition": None,
+        }
+
+    manifest_by_path = manifest.get("_by_path") or {
+        e["path"]: e for e in manifest.get("files", []) if isinstance(e, dict) and "path" in e
+    }
+    state_corrupted = False
+    state_error = None
+    state = None
+    try:
+        state = load_state(target)
+    except DistError as exc:
+        state_corrupted = True
+        state_error = str(exc)
+
+    # Check PROVIDER_PREFIX for rogue DLLs or symlinks upfront.
+    provider_dir = target / PROVIDER_PREFIX
+    if provider_dir.is_symlink():
+        raise DistError(f"link simbólico inesperado em {display_path(provider_dir)}")
+    if provider_dir.is_dir():
+        for child in provider_dir.iterdir():
+            if child.is_symlink():
+                raise DistError(f"link simbólico inesperado em {display_path(child)}")
+            if child.is_file() and child.suffix.lower() == ".dll" and child.name != Path(PROVIDER_REL).name:
+                return {
+                    "can_repair": False,
+                    "mode": "conflict",
+                    "reason": (f"outra DLL de provedor encontrada em {PROVIDER_PREFIX}: {child.name}. "
+                               "Remova-a manualmente antes de reparar."),
+                    "prev_state": state,
+                    "present_files": {},
+                    "missing_files": [],
+                    "preserved_rollback_txid": None,
+                    "snapshot_previous": None,
+                    "rollback_note": None,
+                    "transition": None,
+                }
+    if (target / LOADER_REL).is_symlink():
+        raise DistError(f"link simbólico inesperado em {LOADER_REL}")
+
+    # Case 1: Corrupted state.json OR absent state.json (no ownership proof).
+    if state_corrupted or state is None:
+        check_rels = sorted(set(manifest_by_path) | {PROVIDER_REL, LOADER_REL})
+        existing: list[str] = []
+        for rel in check_rels:
+            dest = _assert_no_symlink_components(target, rel)
+            if dest.is_symlink():
+                raise DistError(f"link simbólico inesperado durante reparo: {rel}")
+            if dest.exists():
+                if not dest.is_file():
+                    raise DistError(f"caminho gerenciado inesperado (não é arquivo): {rel}")
+                _check_not_hardlink(dest, rel)
+                existing.append(rel)
+
+        if existing:
+            if not adopt_existing:
+                if state_corrupted:
+                    reason = (
+                        f"state.json corrompido ({state_error}) com {len(existing)} arquivo(s) presentes no destino; "
+                        "sem prova de propriedade, nada foi apagado. Remova manualmente ou use --adopt-existing."
+                    )
+                else:
+                    reason = (
+                        f"arquivos manuais detectados sem state.json ({', '.join(existing[:3])}); "
+                        "reparo recusado para não sobrescrever arquivos não gerenciados."
+                    )
+                return {
+                    "can_repair": False,
+                    "mode": "corrupted_with_files" if state_corrupted else "unmanaged_manual",
+                    "reason": reason,
+                    "prev_state": None,
+                    "present_files": {},
+                    "missing_files": [],
+                    "preserved_rollback_txid": None,
+                    "snapshot_previous": None,
+                    "rollback_note": None,
+                    "transition": None,
+                }
+            # adopt_existing=True: accept ONLY if every existing file matches the manifest byte-for-byte.
+            present_adopted: dict[str, dict] = {}
+            for rel in existing:
+                entry = manifest_by_path.get(rel)
+                dest = target / rel
+                if entry is None or dest.stat().st_size != entry["size"] or sha256_file(dest) != entry["sha256"]:
+                    return {
+                        "can_repair": False,
+                        "mode": "adoption_mismatch",
+                        "reason": f"adoção recusada: arquivo existente difere do manifesto em {rel}",
+                        "prev_state": None,
+                        "present_files": {},
+                        "missing_files": [],
+                        "preserved_rollback_txid": None,
+                        "snapshot_previous": None,
+                        "rollback_note": None,
+                        "transition": None,
+                    }
+                present_adopted[rel] = {
+                    key: entry[key] for key in ("size", "sha256", "role", "category", "source")
+                }
+                present_adopted[rel]["mode"] = "0644"
+            return {
+                "can_repair": True,
+                "mode": "adopted_repair",
+                "reason": None,
+                "prev_state": None,
+                "present_files": present_adopted,
+                "missing_files": sorted(set(manifest_by_path) - set(present_adopted)),
+                "preserved_rollback_txid": None,
+                "snapshot_previous": None,
+                "rollback_note": "Remover instalação reparada (sem versão íntegra anterior)",
+                "transition": classify_transition(None, manifest),
+            }
+
+        # No managed files exist on disk -> safe to install cleanly (even if state.json was corrupted).
+        tr = classify_transition(None, manifest)
+        if not tr["allow_install"]:
+            return {
+                "can_repair": False,
+                "mode": "blocked_version",
+                "reason": tr["reason_pt"],
+                "prev_state": None,
+                "present_files": {},
+                "missing_files": sorted(manifest_by_path),
+                "preserved_rollback_txid": None,
+                "snapshot_previous": None,
+                "rollback_note": None,
+                "transition": tr,
+            }
+        return {
+            "can_repair": True,
+            "mode": "corrupted_empty" if state_corrupted else "absent",
+            "reason": None,
+            "prev_state": None,
+            "present_files": {},
+            "missing_files": sorted(manifest_by_path),
+            "preserved_rollback_txid": None,
+            "snapshot_previous": None,
+            "rollback_note": "Remover instalação reparada (sem versão íntegra anterior)",
+            "transition": tr,
+        }
+
+    # Case 2: Valid state.json exists -> enforce version order & strict ownership proof!
+    transition = classify_transition(state, manifest)
+    if transition["code"] not in ("identical", "upgrade"):
+        return {
+            "can_repair": False,
+            "mode": f"blocked_{transition['code']}",
+            "reason": f"reparo recusado ({transition['code']}): {transition['reason_pt']}",
+            "prev_state": state,
+            "present_files": {},
+            "missing_files": [],
+            "preserved_rollback_txid": None,
+            "snapshot_previous": None,
+            "rollback_note": None,
+            "transition": transition,
+        }
+
+    present_files: dict[str, dict] = {}
+    missing_files: list[str] = []
+    for rel, info in sorted(state["files"].items()):
+        dest = _assert_no_symlink_components(target, rel)
+        if dest.is_symlink():
+            raise DistError(f"link simbólico inesperado durante reparo: {rel}")
+        if not dest.exists():
+            missing_files.append(rel)
+            continue
+        if not dest.is_file():
+            raise DistError(f"caminho gerenciado inesperado durante reparo (não é arquivo): {rel}")
+        _check_not_hardlink(dest, rel)
+        if dest.stat().st_size != info["size"] or sha256_file(dest) != info["sha256"]:
+            return {
+                "can_repair": False,
+                "mode": "user_modified",
+                "reason": (f"arquivo gerenciado modificado manualmente: {rel}; "
+                           "reparo recusado para não sobrescrever alterações locais."),
+                "prev_state": state,
+                "present_files": {},
+                "missing_files": [],
+                "preserved_rollback_txid": None,
+                "snapshot_previous": None,
+                "rollback_note": None,
+                "transition": transition,
+            }
+        present_files[rel] = info
+
+    # Reject any unmanaged file occupying a new path required by the target manifest.
+    for rel in sorted(manifest_by_path):
+        if rel in present_files:
+            continue
+        dest = _assert_no_symlink_components(target, rel)
+        if dest.is_symlink():
+            raise DistError(f"link simbólico inesperado no destino: {rel}")
+        if dest.exists():
+            _check_not_hardlink(dest, rel)
+            return {
+                "can_repair": False,
+                "mode": "conflict",
+                "reason": (f"arquivo existente não gerenciado no destino: {rel}. "
+                           "Nada foi sobrescrito; remova ou faça backup manualmente antes de reparar."),
+                "prev_state": state,
+                "present_files": present_files,
+                "missing_files": missing_files,
+                "preserved_rollback_txid": None,
+                "snapshot_previous": None,
+                "rollback_note": None,
+                "transition": transition,
+            }
+
+    # If state is completely intact and payload is identical, no repair needed.
+    if not missing_files and transition["code"] == "identical":
+        return {
+            "can_repair": False,
+            "mode": "noop_intact",
+            "reason": "Instalação já está íntegra e atualizada.",
+            "prev_state": state,
+            "present_files": present_files,
+            "missing_files": [],
+            "preserved_rollback_txid": None,
+            "snapshot_previous": state,
+            "rollback_note": None,
+            "transition": transition,
+        }
+
+    # Preserve an intact earlier rollback snapshot if compatible with the repaired manifest.
+    preserved_txid, preserved_desc = _validate_preserved_rollback_snapshot(target, state, manifest_by_path)
+    if preserved_txid:
+        snapshot_previous = state
+        rollback_note = preserved_desc
+    elif not missing_files:
+        # Intact previous state upgraded via repair -> snapshot the intact state for rollback.
+        snapshot_previous = state
+        rollback_note = f"Restaurar versão anterior ({state['version']} / {state['build_id']})"
+    else:
+        # Degraded state with no intact earlier snapshot -> rollback removes the repaired install cleanly.
+        snapshot_previous = None
+        rollback_note = "Remover instalação reparada (estado anterior incompleto)"
+
+    return {
+        "can_repair": True,
+        "mode": "degraded_repair",
+        "reason": None,
+        "prev_state": state,
+        "present_files": present_files,
+        "missing_files": missing_files,
+        "preserved_rollback_txid": preserved_txid,
+        "snapshot_previous": snapshot_previous,
+        "rollback_note": rollback_note,
+        "transition": transition,
+    }
 
 
 def _state_matches_payload(state: dict, manifest: dict) -> bool:
@@ -1891,17 +3402,30 @@ def _state_matches_payload(state: dict, manifest: dict) -> bool:
     return True
 
 
+def _make_txid(manifest: dict) -> str:
+    return hashlib.sha256(
+        f"{time.time_ns()}:{manifest['version']}:{manifest['build_id']}:{os.getpid()}".encode()
+    ).hexdigest()[:16]
+
+
 def plan_actions(target: Path, action: str, resolved: ResolvedSources | None,
                  state: dict | None) -> list[str]:
     """Return human-readable plan lines without changing anything."""
     lines = []
     if action == "install":
         if state is not None and resolved is not None:
-            if _state_matches_payload(state, resolved.manifest):
+            tr = classify_transition(state, resolved.manifest)
+            if tr["code"] == "identical":
                 return [f"reinstalar mesma versão {state['version']} (idempotente; nenhuma escrita)"]
+            if tr["code"] in ("downgrade", "same_version_different_build",
+                              "divergent_content", "unknown_version", "incompatible_edition"):
+                raise DistError(f"instalação recusada ({tr['code']}): {tr['reason_pt']}")
             raise DistError("instalação existente detectada; use --update para atualizar")
         if resolved is None:
             raise DistError("payload ausente para planejar instalação")
+        tr = classify_transition(None, resolved.manifest)
+        if not tr["allow_install"]:
+            raise DistError(f"instalação recusada ({tr['code']}): {tr['reason_pt']}")
         for rel in sorted(resolved.files):
             lines.append(f"criar {rel}")
     elif action == "update":
@@ -1909,8 +3433,11 @@ def plan_actions(target: Path, action: str, resolved: ResolvedSources | None,
             raise DistError("nenhuma instalação gerenciada encontrada; use --install")
         if resolved is None:
             raise DistError("payload ausente para planejar atualização")
-        if _state_matches_payload(state, resolved.manifest):
+        tr = classify_transition(state, resolved.manifest)
+        if tr["code"] == "identical":
             return [f"atualizar para mesma versão {state['version']} (idempotente; nenhuma escrita)"]
+        if tr["code"] != "upgrade":
+            raise DistError(f"atualização recusada ({tr['code']}): {tr['reason_pt']}")
         for rel, entry in sorted(resolved.files.items()):
             old = state["files"].get(rel)
             if not old:
@@ -1935,33 +3462,119 @@ def plan_actions(target: Path, action: str, resolved: ResolvedSources | None,
     return lines
 
 
-def do_install(target: Path, resolved: ResolvedSources, adopt_existing: bool = False) -> int:
+def do_install(target: Path, resolved: ResolvedSources, adopt_existing: bool = False,
+               repair: bool = False, expected_fingerprint: str | None = None) -> int:
     with installation_lock(target):
+        _validate_state_root_safety(target)
+        _verify_expected_fingerprint(target, expected_fingerprint)
+        if repair:
+            check_target_permissions(target, list(resolved.files), state_exists=_state_root(target).exists())
+            recover_interrupted(target)
+            plan = build_repair_plan(target, resolved.manifest, adopt_existing=adopt_existing)
+            if plan["mode"] == "noop_intact":
+                cur_state = plan["prev_state"]
+                assert cur_state is not None
+                print(f"[OK] Instalação já está íntegra ({cur_state['version']} / {cur_state['build_id']}); "
+                      "nenhum reparo necessário.")
+                return 0
+            if not plan["can_repair"]:
+                raise DistError(plan["reason"] or "reparo recusado por segurança")
+            all_rels = sorted(set(resolved.files) | set(plan["present_files"]))
+            check_target_permissions(target, all_rels, state_exists=_state_root(target).exists())
+            prev_proxy = {"files": plan["present_files"]} if plan["present_files"] else None
+            _check_conflicts_for_new_paths(target, resolved, prev_proxy)
+            txid = _make_txid(resolved.manifest)
+            preserved_txid = plan["preserved_rollback_txid"]
+            if preserved_txid:
+                rollback_override = {
+                    "txid": preserved_txid,
+                    "kind": "previous_intact",
+                    "description": plan["rollback_note"],
+                }
+                snapshot_previous = plan["prev_state"]
+            elif plan["snapshot_previous"] is None:
+                rollback_override = {
+                    "txid": txid,
+                    "kind": "clean_remove",
+                    "description": plan["rollback_note"],
+                }
+                snapshot_previous = None
+            else:
+                rollback_override = {
+                    "txid": txid,
+                    "kind": "previous_intact",
+                    "description": plan["rollback_note"],
+                }
+                snapshot_previous = plan["snapshot_previous"]
+            state = apply_transaction(
+                target,
+                plan["prev_state"],
+                resolved,
+                expected_txid=txid,
+                operation="repair",
+                present_files=plan["present_files"],
+                preserved_rollback_txid=preserved_txid,
+                rollback_override=rollback_override,
+                snapshot_previous=snapshot_previous,
+            )
+            print(f"[OK] Reparo transacional concluído: {state['version']} (build {state['build_id']}) "
+                  f"em {display_path(target)}")
+            print(f"[INFO] {len(state['files'])} arquivos gerenciados; estado em {STATE_DIR_NAME}/state.json")
+            if plan["rollback_note"]:
+                print(f"[INFO] Rollback disponível: {plan['rollback_note']}")
+            return 0
         check_target_permissions(target, list(resolved.files), state_exists=(_state_file(target).exists()))
         recover_interrupted(target)
         state = load_state(target)
         if state is not None:
-            if _state_matches_payload(state, resolved.manifest):
+            tr = classify_transition(state, resolved.manifest)
+            if tr["code"] == "identical":
                 problems = verify_current_managed(target, state)
                 if problems:
                     raise DistError("instalação existente com arquivos modificados: " + "; ".join(problems[:5]))
                 print(f"[OK] Versão {state['version']} já instalada e íntegra em {display_path(target)}; nada a fazer.")
                 return 0
+            if tr["code"] in ("downgrade", "same_version_different_build",
+                              "divergent_content", "unknown_version", "incompatible_edition"):
+                raise DistError(f"instalação recusada ({tr['code']}): {tr['reason_pt']}")
             raise DistError("instalação existente detectada; use --update para atualizar")
+        tr = classify_transition(None, resolved.manifest)
+        if not tr["allow_install"]:
+            raise DistError(f"instalação recusada ({tr['code']}): {tr['reason_pt']}")
         adopted = _discover_unmanaged_state(target, resolved.manifest) if adopt_existing else None
         _check_conflicts_for_new_paths(target, resolved, adopted)
         check_target_permissions(target, list(resolved.files), state_exists=False)
+        txid = _make_txid(resolved.manifest)
         if adopted is not None:
             print(f"[INFO] Adotando instalação manual existente ({len(adopted['files'])} arquivos, "
                   f"build {adopted['build_id']}) com backup automático para rollback.")
-        state = apply_transaction(target, adopted, resolved)
+            rb_override = {
+                "txid": txid,
+                "kind": "previous_intact",
+                "description": f"Restaurar instalação adotada ({adopted['build_id']})",
+            }
+        else:
+            rb_override = {
+                "txid": txid,
+                "kind": "clean_remove",
+                "description": "Remover instalação anterior",
+            }
+        state = apply_transaction(
+            target, adopted, resolved,
+            expected_txid=txid,
+            operation="install",
+            rollback_override=rb_override,
+        )
     print(f"[OK] Instalação concluída: {state['version']} (build {state['build_id']}) em {display_path(target)}")
     print(f"[INFO] {len(state['files'])} arquivos gerenciados; estado em {STATE_DIR_NAME}/state.json")
     return 0
 
 
-def do_update(target: Path, resolved: ResolvedSources) -> int:
+def do_update(target: Path, resolved: ResolvedSources,
+              expected_fingerprint: str | None = None) -> int:
     with installation_lock(target):
+        _validate_state_root_safety(target)
+        _verify_expected_fingerprint(target, expected_fingerprint)
         check_target_permissions(target, list(resolved.files), state_exists=(_state_file(target).exists()))
         recover_interrupted(target)
         state = load_state(target)
@@ -1971,18 +3584,34 @@ def do_update(target: Path, resolved: ResolvedSources) -> int:
         if problems:
             raise DistError("arquivos gerenciados modificados ou ausentes; atualização recusada: "
                             + "; ".join(problems[:5]))
-        if _state_matches_payload(state, resolved.manifest):
-            print(f"[OK] Versão {state['version']} já é a versão do payload; nenhuma alteração necessária.")
+        tr = classify_transition(state, resolved.manifest)
+        if tr["code"] == "identical":
+            print(f"[OK] Versão {state['version']} já é a versão atual; nenhuma alteração necessária.")
             return 0
+        if tr["code"] != "upgrade":
+            raise DistError(f"atualização recusada ({tr['code']}): {tr['reason_pt']}")
         _check_conflicts_for_new_paths(target, resolved, state)
-        new_state = apply_transaction(target, state, resolved)
+        txid = _make_txid(resolved.manifest)
+        rb_override = {
+            "txid": txid,
+            "kind": "previous_intact",
+            "description": f"Restaurar versão anterior ({state['version']} / {state['build_id']})",
+        }
+        new_state = apply_transaction(
+            target, state, resolved,
+            expected_txid=txid,
+            operation="update",
+            rollback_override=rb_override,
+        )
     print(f"[OK] Atualização concluída: {state['version']} -> {new_state['version']} "
           f"(build {new_state['build_id']}) em {display_path(target)}")
     return 0
 
 
-def do_uninstall(target: Path) -> int:
+def do_uninstall(target: Path, expected_fingerprint: str | None = None) -> int:
     with installation_lock(target):
+        _validate_state_root_safety(target)
+        _verify_expected_fingerprint(target, expected_fingerprint)
         check_target_permissions(target, [], state_exists=(_state_file(target).exists()))
         recover_interrupted(target)
         state = load_state(target)
@@ -1994,8 +3623,10 @@ def do_uninstall(target: Path) -> int:
         return 0
 
 
-def do_rollback(target: Path) -> int:
+def do_rollback(target: Path, expected_fingerprint: str | None = None) -> int:
     with installation_lock(target):
+        _validate_state_root_safety(target)
+        _verify_expected_fingerprint(target, expected_fingerprint)
         check_target_permissions(target, [], state_exists=(_state_file(target).exists()))
         recover_interrupted(target)
         state = load_state(target)
@@ -2037,6 +3668,97 @@ def do_verify(target: Path, quiet: bool = False) -> tuple[int, list[str], dict |
             print(f"[OK] Instalação íntegra em {display_path(target)}: versão {state['version']}, "
                   f"build {state['build_id']}, {len(state['files'])} arquivos verificados.")
     return (0 if not errors else 1), errors, state
+
+
+def build_personal_recommendation(env: dict) -> dict:
+    """Comparação somente leitura com o perfil recomendado da RX 6950 XT Personal Edition.
+
+    Nunca edita OptiScaler.ini, variáveis permanentes ou perfis; nunca força perfil em GPU desconhecida.
+    """
+    gpu = env.get("gpu") or {}
+    session = env.get("session") or {}
+    platform = env.get("platform") or {}
+    vulkan = env.get("vulkan") or {}
+    policy = env.get("presentation_policy") or {}
+    diffs: list[dict[str, str]] = []
+    ref_gpu = bool(gpu.get("reference_found"))
+    if not ref_gpu:
+        diffs.append({
+            "field": "gpu",
+            "expected": "AMD Radeon RX 6950 XT (1002:73a5)",
+            "observed": "não identificada como GPU de referência (fallback Stock preservado)",
+        })
+    radv_found = any("radv" in str(d.get("driverName", "")).lower() or "radv" in str(d.get("driverInfo", "")).lower()
+                     for d in (vulkan.get("devices") or []))
+    if not radv_found:
+        diffs.append({
+            "field": "vulkan_driver",
+            "expected": "RADV (vulkan-radeon)",
+            "observed": "RADV não confirmado no ambiente do diagnóstico",
+        })
+    distro_low = str(platform.get("distro", "")).lower()
+    if "cachyos" not in distro_low:
+        diffs.append({
+            "field": "distro",
+            "expected": "CachyOS Linux",
+            "observed": str(platform.get("distro") or "desconhecido"),
+        })
+    if session.get("type") != "wayland" or not session.get("wayland_display_set"):
+        diffs.append({
+            "field": "session",
+            "expected": "KDE KWin Wayland nativo",
+            "observed": f"type={session.get('type', 'unknown')}, wayland={session.get('wayland_display_set', False)}",
+        })
+    if not session.get("kde"):
+        diffs.append({
+            "field": "desktop",
+            "expected": "KDE Plasma (KWin)",
+            "observed": "KDE não detectado no ambiente do diagnóstico",
+        })
+    ini_diffs: list[dict[str, str]] = []
+    for entry in (policy.get("optiscaler") or []):
+        mult = entry.get("multiplier")
+        overlap = (entry.get("overlap") or "").strip().lower()
+        path = str(entry.get("path") or "")
+        if mult != 3:
+            ini_diffs.append({
+                "path": path, "field": "multiplier",
+                "expected": "3× (OverrideInterpolationCount=2)",
+                "observed": f"{mult}×" if mult else "desconhecido",
+            })
+        if overlap and overlap != "auto":
+            ini_diffs.append({
+                "path": path, "field": "overlap",
+                "expected": "auto (nunca aftercapture em 3×)",
+                "observed": overlap,
+            })
+    return {
+        "edition_id": PERSONAL_EDITION_ID,
+        "edition_name": PERSONAL_EDITION_NAME,
+        "edition_public_version": PERSONAL_EDITION_PUBLIC_VERSION,
+        "edition_tools_version": PERSONAL_EDITION_TOOLS_VERSION,
+        "edition_version": PERSONAL_EDITION_VERSION,
+        "pe_build_id": PERSONAL_EDITION_PE_BUILD_ID,
+        "tools_version": VERSION,
+        "manifest_schema": MANIFEST_SCHEMA,
+        "read_only": True,
+        "applies_changes": False,
+        "target_gpu": "1002:73a5 (RX 6950 XT)",
+        "reference_gpu_detected": ref_gpu,
+        "fallback_profile": "stock",
+        "recommended_profile": "hybrid7 (0x1C238 fase 1; 0x00000238 fase 2 no 3×)",
+        "recommended_display": "CachyOS KDE KWin Wayland nativo, 2560×1440@180 Hz, VRR automático",
+        "recommended_ini": {
+            "DLSSG.OverrideInterpolationCount": "2 (3×)",
+            "Framerate.FramerateLimit": "179",
+            "FrameGen.Overlap": "auto",
+            "diagnostic_capture_default": "desligada",
+        },
+        "vrr_note": ("Configuração de VRR automático não comprova VRR ativo em jogo; "
+                     "a confirmação exige telemetria DRM em execução."),
+        "environment_differences": diffs,
+        "optiscaler_differences": ini_diffs,
+    }
 
 
 def build_doctor_report(args) -> tuple[int, dict, str]:
@@ -2156,9 +3878,36 @@ def build_doctor_report(args) -> tuple[int, dict, str]:
         lines.append("Payload: não incluído nesta edição de código-fonte (use --payload-dir/--payload-archive)")
     if len(cards) and not env["gpu"]["reference_found"]:
         lines.append("[INFO] Instalação não modifica OptiScaler.ini nem fixa perfis; o runtime decide pela GPU ativa.")
+    personal_rec = build_personal_recommendation(env)
+    lines.append(f"Edição pessoal: {personal_rec['edition_name']} {PERSONAL_EDITION_PUBLIC_VERSION} "
+                 f"(ferramentas {PERSONAL_EDITION_TOOLS_VERSION} | runtime {personal_rec['edition_version']} / "
+                 f"PE {personal_rec['pe_build_id']} | instalador {VERSION} | manifesto v{MANIFEST_SCHEMA})")
+    lines.append(f"Recomendação (somente leitura): {personal_rec['recommended_display']}; "
+                 f"{personal_rec['recommended_profile']}; 3× (OverrideInterpolationCount=2), "
+                 f"FramerateLimit=179, Overlap=auto; captura/dumps desligados por padrão.")
+    if personal_rec["environment_differences"]:
+        lines.append("Diferenças do ambiente em relação à recomendação:")
+        for d in personal_rec["environment_differences"]:
+            lines.append(f"  - {d['field']}: observado={d['observed']} | esperado={d['expected']}")
+    if personal_rec["optiscaler_differences"]:
+        lines.append("Diferenças de INI em relação à recomendação (não editadas):")
+        for d in personal_rec["optiscaler_differences"]:
+            lines.append(f"  - {d['path']} [{d['field']}]: observado={d['observed']} | esperado={d['expected']}")
+    lines.append("  * " + personal_rec["vrr_note"])
     text = "\n".join(lines)
     return rc, {"environment": env, "presentation_policy": env["presentation_policy"],
                 "vkd3d_handoff": handoff,
+                "edition": {
+                    "id": PERSONAL_EDITION_ID,
+                    "name": PERSONAL_EDITION_NAME,
+                    "public_version": PERSONAL_EDITION_PUBLIC_VERSION,
+                    "tools_version_pkg": PERSONAL_EDITION_TOOLS_VERSION,
+                    "version": PERSONAL_EDITION_VERSION,
+                    "pe_build_id": PERSONAL_EDITION_PE_BUILD_ID,
+                    "tools_version": VERSION,
+                    "manifest_schema": MANIFEST_SCHEMA,
+                },
+                "personal_recommendation": personal_rec,
                 "payload_available": payload_available, "text": text}, text
 
 
@@ -2321,35 +4070,37 @@ def _faugus_games(limit: int = 512) -> list[dict]:
     return games
 
 
+def _game_id_for(game: dict, game_dir: Path) -> str:
+    digest = sha256_bytes(str(game_dir).encode("utf-8", errors="surrogateescape"))[:12]
+    launcher = game["launcher"]
+    ident = game.get("appid") or game.get("gameid")
+    if ident:
+        return f"{launcher}:{ident}:{digest}"
+    return f"{launcher}:{digest}"
+
+
 def list_games(optiscaler_dir: Path | None = None) -> list[dict]:
     """Discover installed games and their OptiScaler roots without writing or reading saves."""
-    env = detect_environment(optiscaler_dir)
-    candidates = env.get("optiscaler_objects", [])
+    _ = optiscaler_dir  # retained for signature compatibility
     result: list[dict] = []
     for game in _steam_games() + _faugus_games():
         game_dir = game.pop("_game_dir")
-        matched = None
-        for item in candidates:
-            try:
-                root = Path(item["path_obj"]).resolve()
-                if root == game_dir or root.is_relative_to(game_dir):
-                    matched = root
-                    break
-            except OSError:
-                continue
-        if matched is None:
-            for possible in (game_dir / "OptiScaler", game_dir):
-                ini = possible / "OptiScaler.ini"
-                if ini.is_file() and not ini.is_symlink():
-                    matched = possible.resolve()
-                    break
+        layout = resolve_optiscaler_layout(game_dir)
+        matched = layout["effective_target"]
         entry = {
+            "game_id": _game_id_for(game, game_dir),
             "name": game["name"],
             "launcher": game["launcher"],
             "game_dir": sanitize_text(str(game_dir)),
-            "optiscaler_dir": sanitize_text(str(matched)) if matched else None,
-            "has_optiscaler": matched is not None,
-            "managed": bool(matched and (matched / STATE_DIR_NAME / "state.json").is_file()),
+            "optiscaler_dir": matched,
+            "effective_target": matched,
+            "layout": layout["layout"],
+            "has_optiscaler": layout["has_optiscaler"],
+            "managed": layout["xefg_state"] in ("installed", "degraded"),
+            "xefg_state": layout["xefg_state"],
+            "libxess_status": layout["libxess_status"],
+            "libxess_version": layout["libxess_version"],
+            "candidates": layout["candidates"],
         }
         for key in ("appid", "gameid"):
             if game.get(key):
@@ -2379,8 +4130,18 @@ def _status_report(args) -> tuple[int, dict, str]:
         roots.append(("explicit", validate_optiscaler_root(explicit)))
     else:
         env = detect_environment()
+        seen_roots: set[str] = set()
         for item in env["optiscaler_objects"]:
-            roots.append((item["origin"], item["path_obj"]))
+            layout = resolve_optiscaler_layout(item["path_obj"])
+            if layout["effective_target_raw"]:
+                resolved_root = Path(layout["effective_target_raw"])
+            else:
+                resolved_root = item["path_obj"]
+            key = str(resolved_root)
+            if key in seen_roots:
+                continue
+            seen_roots.add(key)
+            roots.append((item["origin"], resolved_root))
     if not roots:
         text = "Nenhuma instalação OptiScaler com OptiScaler.ini encontrada; use --optiscaler-dir PATH."
     else:
@@ -2427,6 +4188,10 @@ def _status_report(args) -> tuple[int, dict, str]:
                 "libxess_fg": libxess,
                 "problems": problems[:20],
             }
+            if state and state.get("edition"):
+                entry["edition"] = state["edition"]
+            if state and state.get("provenance"):
+                entry["provenance"] = state["provenance"]
             entries.append({"entry": entry, "rc": rc})
             text_lines.append(f"{label}: {entry['status']}"
                               + (f" versão {entry['version']} build {entry['build_id']} arquivos {entry['file_count']}" if state else "")
@@ -2436,7 +4201,10 @@ def _status_report(args) -> tuple[int, dict, str]:
                 entry["libxess_error"] = lib_error
         text = "\n".join(text_lines)
     rc = max((item["rc"] for item in entries), default=0)
-    payload = {"tool": TOOL_NAME, "version": VERSION, "exit_code": rc,
+    payload = {"tool": TOOL_NAME, "version": VERSION,
+               "edition_public_version": PERSONAL_EDITION_PUBLIC_VERSION,
+               "edition_tools_version": PERSONAL_EDITION_TOOLS_VERSION,
+               "exit_code": rc,
                "installations": [item["entry"] for item in entries], "text": text}
     return rc, payload, text
 
@@ -2463,6 +4231,8 @@ Opções:
   --optiscaler-dir PATH    pasta do OptiScaler (contém OptiScaler.ini)
   --game-dir PATH          pasta do jogo (usada apenas para detecção/leitura)
   --adopt-existing         assume somente arquivos idênticos ao manifesto na instalação
+  --repair                 reparo transacional sem perda de dados (somente com --install)
+  --expected-state-fingerprint HEX  recusa executar se o estado mudou após a pré-visualização
   --payload-dir DIR        pacote de payload local com manifest.json
   --payload-archive ZIP    pacote de payload local em ZIP (extração segura)
   --deps-dir DIR           dependências locais fornecidas pelo usuário
@@ -2612,24 +4382,67 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
         else:
             # For uninstall/rollback we still allow optional payload args to be validated? No need.
             resolved = None
+        repair = bool(getattr(args, "repair", False))
+        expected_fp = getattr(args, "expected_state_fingerprint", None)
         if dry_run:
+            _validate_state_root_safety(root)
+            _verify_expected_fingerprint(root, expected_fp)
+            state_root = _state_root(root)
+            if action == "install" and repair:
+                assert resolved is not None
+                plan = build_repair_plan(root, resolved.manifest, adopt_existing=bool(getattr(args, "adopt_existing", False)))
+                if plan["mode"] == "noop_intact":
+                    print(f"[INFO] Simulação (--dry-run) de reparo transacional em {display_path(root)}:")
+                    print("  - instalação já íntegra e atualizada (idempotente; nenhuma escrita)")
+                    print("[OK] Simulação concluída; nenhuma alteração foi feita.")
+                    return 0
+                if not plan["can_repair"]:
+                    raise DistError(plan["reason"] or "reparo recusado por segurança")
+                all_rels = sorted(set(resolved.files) | set(plan["present_files"]))
+                check_target_permissions(root, all_rels, state_exists=state_root.exists())
+                needed_space = sum(info["size"] for info in resolved.files.values()) * 2
+                needed_space += sum(
+                    info["size"] for rel, info in plan["present_files"].items()
+                    if rel not in resolved.files or resolved.files[rel]["sha256"] != info["sha256"]
+                )
+                check_free_space(root, needed_space)
+                print(f"[INFO] Simulação (--dry-run) de reparo transacional (--repair) em {display_path(root)}:")
+                for rel in plan["missing_files"][:20]:
+                    print(f"  - restaurar ausente {rel}")
+                if len(plan["missing_files"]) > 20:
+                    print(f"  - ... e mais {len(plan['missing_files']) - 20} arquivo(s) ausente(s)")
+                print(f"  - manter/atualizar {len(resolved.files)} arquivos ({resolved.manifest['version']} / {resolved.manifest['build_id']})")
+                if plan["rollback_note"]:
+                    print(f"  - rollback pós-reparo: {plan['rollback_note']}")
+                print("[OK] Simulação concluída; nenhuma alteração foi feita.")
+                return 0
             state = load_state(root)
             if _journal_file(root).exists():
                 raise DistError("instalação interrompida detectada; execute --install, --update ou --rollback para recuperar")
-            state_root_exists = _state_root(root).exists()
+            state_root_exists = state_root.exists()
             if action == "install":
                 if state is not None:
-                    if resolved is None or not _state_matches_payload(state, resolved.manifest):
+                    assert resolved is not None
+                    tr = classify_transition(state, resolved.manifest)
+                    if tr["code"] != "identical":
+                        if tr["code"] in ("downgrade", "same_version_different_build",
+                                          "divergent_content", "unknown_version", "incompatible_edition"):
+                            raise DistError(f"instalação recusada ({tr['code']}): {tr['reason_pt']}")
                         raise DistError("instalação existente detectada; use --update para atualizar")
                     problems = verify_current_managed(root, state)
                     if problems:
                         raise DistError("instalação existente com arquivos modificados: " + "; ".join(problems[:5]))
                 elif resolved is not None:
+                    tr = classify_transition(None, resolved.manifest)
+                    if not tr["allow_install"]:
+                        raise DistError(f"instalação recusada ({tr['code']}): {tr['reason_pt']}")
                     adopted = (_discover_unmanaged_state(root, resolved.manifest)
                                if getattr(args, "adopt_existing", False) else None)
                     _check_conflicts_for_new_paths(root, resolved, adopted)
                     if adopted is not None:
-                        lines = plan_actions(root, "update", resolved, adopted)
+                        lines = [f"criar {rel}" for rel in sorted(resolved.files) if rel not in adopted["files"]]
+                        if not lines:
+                            lines = [f"adotar instalação existente ({len(adopted['files'])} arquivos idênticos)"]
                         check_target_permissions(root, list(resolved.files), state_exists=state_root_exists)
                         print(f"[INFO] Simulação (--dry-run) de install (--adopt-existing, {len(adopted['files'])} arquivos atuais) em {display_path(root)}:")
                         for line in lines[:50]:
@@ -2646,10 +4459,13 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
                 problems = verify_current_managed(root, state)
                 if problems:
                     raise DistError("arquivos gerenciados modificados ou ausentes: " + "; ".join(problems[:5]))
-                if resolved is not None and not _state_matches_payload(state, resolved.manifest):
+                assert resolved is not None
+                tr = classify_transition(state, resolved.manifest)
+                if tr["code"] not in ("identical", "upgrade"):
+                    raise DistError(f"atualização recusada ({tr['code']}): {tr['reason_pt']}")
+                if tr["code"] == "upgrade":
                     _check_conflicts_for_new_paths(root, resolved, state)
-                check_target_permissions(root, list(resolved.files) if resolved else list(state["files"]),
-                                         state_exists=state_root_exists)
+                check_target_permissions(root, list(resolved.files), state_exists=state_root_exists)
             elif action in ("uninstall", "rollback"):
                 if state is None:
                     raise DistError("nenhuma instalação gerenciada encontrada")
@@ -2664,14 +4480,17 @@ def _run_action(action: str, root: Path, args, dry_run: bool) -> int:
             return 0
         if action == "install":
             assert resolved is not None
-            return do_install(root, resolved, adopt_existing=bool(getattr(args, "adopt_existing", False)))
+            return do_install(root, resolved,
+                              adopt_existing=bool(getattr(args, "adopt_existing", False)),
+                              repair=repair,
+                              expected_fingerprint=expected_fp)
         if action == "update":
             assert resolved is not None
-            return do_update(root, resolved)
+            return do_update(root, resolved, expected_fingerprint=expected_fp)
         if action == "uninstall":
-            return do_uninstall(root)
+            return do_uninstall(root, expected_fingerprint=expected_fp)
         if action == "rollback":
-            return do_rollback(root)
+            return do_rollback(root, expected_fingerprint=expected_fp)
         raise DistError(f"ação desconhecida: {action}")
     finally:
         shutil.rmtree(work_parent, ignore_errors=True)
@@ -2687,6 +4506,7 @@ def _main(argv=None) -> int:
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--list-profiles", action="store_true")
     parser.add_argument("--list-games", action="store_true")
+    parser.add_argument("--inspect-target")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--install", action="store_true")
@@ -2702,6 +4522,8 @@ def _main(argv=None) -> int:
     parser.add_argument("--mfg-unlocker")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--adopt-existing", action="store_true")
+    parser.add_argument("--repair", action="store_true")
+    parser.add_argument("--expected-state-fingerprint")
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--report")
@@ -2725,6 +4547,34 @@ def _main(argv=None) -> int:
         raise DistError("relatório exige um arquivo novo")
     if args.list_profiles:
         return _list_profiles(args.json)
+    if args.inspect_target is not None:
+        raw_target = args.inspect_target
+        if not raw_target:
+            print("[ERRO] --inspect-target exige um caminho.", file=sys.stderr)
+            return 2
+        payload = inspect_target(Path(raw_target).expanduser())
+        raw_json = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False)
+        if args.json:
+            print(raw_json)
+        else:
+            lines = [
+                f"Layout: {payload['layout']}",
+                f"Pasta do jogo: {payload['game_dir']}",
+                f"Alvo efetivo: {payload['effective_target'] or '—'}",
+                f"Estado XeFG: {payload['xefg_state']}",
+                f"libxess_fg.dll: {payload['libxess_status']}"
+                + (f" ({payload['libxess_version']})" if payload["libxess_version"] else ""),
+                f"Kit pessoal: {payload['kit']['status']}"
+                + (f" ({payload['kit']['version']} / {payload['kit']['build_id']})" if payload["kit"]["version"] else ""),
+            ]
+            if payload["blocking_reason"]:
+                lines.append(f"Bloqueio: {payload['blocking_reason']}")
+            if payload["action_hint"]:
+                lines.append(f"Sugestão: {payload['action_hint']}")
+            print("\n".join(lines))
+        if args.report:
+            _write_report(Path(args.report), sanitize_text(raw_json))
+        return 0
     if args.list_games:
         try:
             explicit = Path(args.optiscaler_dir).expanduser() if args.optiscaler_dir else None
@@ -2766,6 +4616,8 @@ def _main(argv=None) -> int:
                 "presentation_policy": data["presentation_policy"],
                 "presentation_backend_detail": data["environment"]["session"].get("presentation_backend_detail"),
                 "vkd3d_handoff": data["vkd3d_handoff"],
+                "edition": data["edition"],
+                "personal_recommendation": data["personal_recommendation"],
                 "environment": env, "text": text,
             })
             print(rendered)
@@ -2791,6 +4643,12 @@ def _main(argv=None) -> int:
         return 2
     if actions and args.dry_run and actions[0] == "verify":
         print("[ERRO] --dry-run não se aplica a --verify.", file=sys.stderr)
+        return 2
+    if args.repair and (not actions or actions[0] != "install"):
+        print("[ERRO] --repair exige --install.", file=sys.stderr)
+        return 2
+    if args.repair and args.adopt_existing:
+        print("[ERRO] Use apenas --repair ou --adopt-existing.", file=sys.stderr)
         return 2
     if not actions:
         try:
