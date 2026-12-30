@@ -1,8 +1,10 @@
 # XeFG RDNA 2 Linux — RX 6950 XT Personal Edition 1.0
 
+**[Instalação online no CachyOS (1.0.0-3)](RELEASE_1_0_3.md)** — a seção abaixo registra o kit privado original. O kit público é preparado automaticamente a partir do build 6e4f2880e9bf.
+
 Edição pessoal estável (`1.0`), instalável, verificável e reversível sobre o **runtime PE32+ x86-64 congelado da RC3 (`1.0-rc3` / `rc3rx6950`)**, mantendo **Stock** e **Hybrid7** (`0x1C238` fase 1; `0x00000238` fase 2 no `3×`) intactos e sem qualquer alteração em `src/`.
 
-**Revisão atual do pacote Arch/CachyOS — 1.0.0-2.** O instalador bloqueia conteúdo divergente com o mesmo identificador de build, mesmo quando a versão declarada aumenta. A revisão mantém o runtime RC3. As referências a 1.0.0-1 abaixo descrevem a primeira edição estável.
+**Revisão anterior do pacote Arch/CachyOS — 1.0.0-2.** O instalador bloqueia conteúdo divergente com o mesmo identificador de build, mesmo quando a versão declarada aumenta. A revisão mantém o runtime RC3. As referências a 1.0.0-1 abaixo descrevem a primeira edição estável.
 
 ## 1. Separação explícita de versões
 

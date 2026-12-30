@@ -9,20 +9,20 @@ A interface em português e inglês encontra jogos, verifica a instalação do X
 
 ## Instalar a interface no Arch Linux ou CachyOS
 
-**[Baixar o pacote pronto para CachyOS x86-64 e consultar a instalação](https://github.com/Gatuno-linux/xefg-rdna2-linux/releases/tag/v1.0.0)**
+**[Baixar o pacote pronto para CachyOS x86-64 e consultar a instalação](https://github.com/Gatuno-linux/xefg-rdna2-linux/releases/tag/v1.0.0-3)**
 
-Para compilar o pacote de ferramentas `1.0.0-2` em x86-64, execute em uma pasta onde ainda não exista o clone abaixo.
+Para compilar o pacote de ferramentas `1.0.0-3` em x86-64, execute em uma pasta onde ainda não exista o clone abaixo.
 
 ```bash
-sudo pacman -S --needed git base-devel cmake ninja python qt6-base qt6-declarative qt6-svg kirigami
+sudo pacman -S --needed git base-devel cmake ninja python qt6-base qt6-declarative qt6-svg kirigami 7zip
 git clone https://github.com/Gatuno-linux/xefg-rdna2-linux.git
 cd xefg-rdna2-linux
-python3 tools/package-linux.py --edition personal-rx6950xt --pkgrel 2 --output ../xefg-pkg --build
-sudo pacman -U ../xefg-pkg/packages/xefg-rdna2-rx6950xt-personal-1.0.0-2-x86_64.pkg.tar.zst
+python3 tools/package-linux.py --edition personal-rx6950xt --pkgrel 3 --output ../xefg-pkg --build
+sudo pacman -U ../xefg-pkg/packages/xefg-rdna2-rx6950xt-personal-1.0.0-3-x86_64.pkg.tar.zst
 xefg-rdna2-rx6950xt-gui
 ```
 
-Em **Meus jogos**, selecione um jogo com OptiScaler ou use **Escolher pasta**. Para instalar o XeFG no jogo, prepare separadamente o kit local do runtime `1.0-rc3` (`rc3rx6950`), a DLL oficial `libxess_fg.dll` compatível e os 668 programas externos. O pacote acima contém a interface e as ferramentas. Consulte os [requisitos do kit](docs/rdna2/PERSONAL_EDITION_1_0.md).
+Em **Meus jogos**, escolha a pasta do executável. Clique em **Baixar e configurar dependências** e depois em **Instalar XeFG**. O preparo online pode adicionar o OptiScaler de testes em jogos sem anticheat. Para o novo carregador, configure `WINEDLLOVERRIDES=dxgi=n,b %command%` no Steam. [Guia de instalação e fontes dos downloads](docs/rdna2/RELEASE_1_0_3.md).
 
 ## Projeto base e versões anteriores
 
@@ -232,7 +232,7 @@ A suíte completa com os 91 insumos externos (em cópia separada) e a compilaç�
 
 **XeFG for OptiScaler · RX 6950 XT Personal Edition 1.0**
 
-The bilingual Linux GUI and CLI are available in the Arch/CachyOS tools package `1.0.0-2`. Follow the build commands above. Game installation requires OptiScaler, a separate local runtime kit, a compatible Intel XeSS FG DLL and 668 external programs. See the [Personal Edition guide](docs/rdna2/PERSONAL_EDITION_1_0.md).
+The bilingual Linux GUI and CLI are available in the Arch/CachyOS tools package `1.0.0-3`. Follow the build commands above. Choose Download and configure dependencies to prepare the public kit and missing components, then Install XeFG. New OptiScaler installations use a preview build and require the DXGI override in Proton. See the [Personal Edition guide](docs/rdna2/PERSONAL_EDITION_1_0.md).
 
 **0.2.0-rdna2 · Public edition with source, Linux installer and verified builds** · [Installation](docs/rdna2/INSTALLATION.md) · [Windows x64](docs/rdna2/WINDOWS.md) · [Compatibility](docs/rdna2/COMPATIBILITY.md) · [Distribution](docs/rdna2/DISTRIBUTION.md) · [Dependencies](docs/rdna2/DEPENDENCIES.md) · [Original project](https://github.com/kedaitinh12/dlssg-to-xefg-xmx)
 

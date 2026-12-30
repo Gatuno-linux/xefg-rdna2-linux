@@ -80,7 +80,7 @@ pkgdesc='{pkgdesc}'
 arch=('x86_64')
 url='https://github.com/Gatuno-linux/xefg-rdna2-linux'
 license=('GPL-3.0-or-later')
-depends=('python' 'qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami')
+depends=('python' 'qt6-base' 'qt6-declarative' 'qt6-svg' 'kirigami' '7zip')
 makedepends=('cmake' 'ninja')
 source=("{pkgname}-$pkgver.tar.gz")
 sha256sums=('{sha256}')
@@ -101,6 +101,9 @@ package() {{
   install -d "$pkgdir/usr/share/{pkgname}"
   install -Dm755 install.sh "$pkgdir/usr/share/{pkgname}/install.sh"
   cp -r --no-preserve=ownership tools "$pkgdir/usr/share/{pkgname}/"
+  for asset in external-sha256.json src/vulkan/VulkanInputCopy.h third_party/xefg_mfg_programs/vulkan/{{programs.tsv,LICENSE,XEFG-PROGRAMS-NOTICE.txt}}; do
+    install -Dm644 "$asset" "$pkgdir/usr/share/{pkgname}/$asset"
+  done
   cp -r --no-preserve=ownership docs "$pkgdir/usr/share/{pkgname}/"
   cp -r --no-preserve=ownership packaging "$pkgdir/usr/share/{pkgname}/"
   for file in README.md CHANGELOG.md LICENSE NOTICE.md; do

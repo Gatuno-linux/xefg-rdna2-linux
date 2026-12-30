@@ -52,7 +52,7 @@ Controls.ApplicationWindow {
             editionBadge: "RX 6950 XT Personal Edition · 1.0 (ferramentas 1.0.0)",
             langToggle: "EN",
             sectionGame: "Meus jogos",
-            sectionGameHint: "Selecione o jogo onde o OptiScaler já está instalado ou escolha a pasta manualmente.",
+            sectionGameHint: "Selecione o jogo ou escolha a pasta do executável (.exe) para configurar o XeFG.",
             searchPlaceholder: "Filtrar jogos…",
             selectGamePlaceholder: "Selecione um jogo…",
             noGamesTitle: "Nenhum jogo encontrado automaticamente",
@@ -134,7 +134,7 @@ Controls.ApplicationWindow {
             editionBadge: "RX 6950 XT Personal Edition · 1.0 (tools 1.0.0)",
             langToggle: "PT",
             sectionGame: "My games",
-            sectionGameHint: "Select the game where OptiScaler is already installed or choose the folder manually.",
+            sectionGameHint: "Select a game or choose the folder containing its .exe to set up XeFG.",
             searchPlaceholder: "Filter games…",
             selectGamePlaceholder: "Select a game…",
             noGamesTitle: "No games detected automatically",
@@ -760,6 +760,18 @@ Controls.ApplicationWindow {
                         }
                     }
 
+                    Controls.Button {
+                        visible: root.hasInspection() && (root.statusKind() === "missing" ||
+                            (Boolean(insp().has_optiscaler) && Boolean(insp().writable) &&
+                             ["flat", "subdir", "split_subdir"].includes(insp().layout) &&
+                             (insp().libxess_status === "missing" ||
+                             (insp().libxess_status === "ok" && !backend.kitInfo.available))))
+                        enabled: !backend.busy
+                        highlighted: true
+                        text: root.lang === "pt" ? "Baixar e configurar dependências" : "Download and configure dependencies"
+                        onClicked: onlineDialog.open()
+                    }
+
                     // Primary CTA row
                     RowLayout {
                         Layout.fillWidth: true
@@ -1015,6 +1027,27 @@ Controls.ApplicationWindow {
                 }
             }
         }
+    }
+
+    Controls.Dialog {
+        id: onlineDialog
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(root.width - 60, 580)
+        title: root.lang === "pt" ? "Preparar o XeFG" : "Set up XeFG"
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        contentItem: Controls.Label {
+            wrapMode: Text.Wrap
+            text: (root.lang === "pt"
+                ? "Feche o jogo. O instalador baixa o runtime XeFG e o MFG-Unlocker se faltar o kit local, e o XeSS FG da Intel se necessário. Os arquivos são verificados por SHA-256."
+                : "Close the game. Setup downloads the XeFG runtime and MFG-Unlocker if the kit is missing, and Intel XeSS FG if needed. Downloads are verified with SHA-256.")
+                + "\n\n" + (root.insp().game_dir || "")
+                + (root.statusKind() === "missing" ? (root.lang === "pt"
+                    ? "\n\nTambém instalar o OptiScaler 10.0.1 prévia (dxgi.dll, OptiScaler.ini e pasta OptiScaler). Use apenas em jogos sem anticheat. No Steam, adicione às opções de inicialização:"
+                    : "\n\nAlso install OptiScaler 10.0.1 preview (dxgi.dll, OptiScaler.ini and OptiScaler folder). Only use with games without anti-cheat. Add to Steam launch options:")
+                    + "\nWINEDLLOVERRIDES=dxgi=n,b %command%" : "")
+        }
+        onAccepted: backend.prepareOnline(root.statusKind() === "missing")
     }
 
     FolderDialog {

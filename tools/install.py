@@ -4726,6 +4726,18 @@ def _main(argv=None) -> int:
 
 
 def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0] in ("--prepare-online", "--prepare-with-optiscaler"):
+        if len(args) != 2 or args[1].startswith("-"):
+            print("Uso: --prepare-online PASTA ou --prepare-with-optiscaler PASTA", file=sys.stderr)
+            return 2
+        import online_setup
+        try:
+            online_setup.prepare(Path(args[1]), args[0] == "--prepare-with-optiscaler")
+            return 0
+        except Exception as exc:
+            print(f"[ERRO] {exc}", file=sys.stderr)
+            return 1
     try:
         return _main(argv)
     except DistError as exc:

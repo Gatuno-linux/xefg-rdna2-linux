@@ -77,6 +77,7 @@ public:
     Q_INVOKABLE void selectAmbiguousTarget(const QString &candidatePath);
     Q_INVOKABLE void reinspectCurrent();
 
+    Q_INVOKABLE void prepareOnline(bool withHost);
     Q_INVOKABLE void prepareInstall();
     Q_INVOKABLE void prepareManualInstall(const QString &payloadDir,
                                           const QString &payloadArchive,

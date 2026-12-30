@@ -389,6 +389,17 @@ void Backend::exportReport(const QString &inputPath)
     setMessage(QStringLiteral("Relatório JSON exportado."));
 }
 
+void Backend::prepareOnline(bool withHost)
+{
+    if (m_busy || m_selectedInputRaw.isEmpty())
+        return;
+    m_actionName = QStringLiteral("online");
+    m_actionRepair = false;
+    start({withHost ? QStringLiteral("--prepare-with-optiscaler") : QStringLiteral("--prepare-online"),
+           m_selectedInputRaw}, Kind::Action, QStringLiteral("Baixando e verificando dependências…"),
+          m_selectionGeneration, Chain::InspectAfterAction);
+}
+
 void Backend::prepareInstall()
 {
     prepareActionInternal(QStringLiteral("install"), m_kitPayloadDirRaw, QString(), m_kitDepsDirRaw, QString(), false, true, false);
@@ -893,7 +904,9 @@ void Backend::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
         m_actionRepair = false;
         QString msg;
         if (ok) {
-            if (action == QStringLiteral("install"))
+            if (action == QStringLiteral("online"))
+                msg = QStringLiteral("Dependências prontas. Selecione Instalar XeFG para continuar.");
+            else if (action == QStringLiteral("install"))
                 msg = wasRepair ? QStringLiteral("XeFG reparado e verificado com sucesso.")
                                 : QStringLiteral("XeFG instalado e verificado com sucesso.");
             else if (action == QStringLiteral("update"))
