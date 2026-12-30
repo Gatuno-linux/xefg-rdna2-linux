@@ -59,11 +59,19 @@ jobs:
           $vkInclude = (Resolve-Path "_deps/Vulkan-Headers/include").Path
           & $msbuild dlssg-to-xefg.sln `
             /m `
+            /fl "/flp:errorsonly;logfile=msbuild-errors.log" `
             /p:Configuration=Release `
             /p:Platform=x64 `
             /p:XefgBuildId=$buildId `
             /p:VulkanIncludeDir="$vkInclude"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path msbuild-errors.log) {
+              Get-Content msbuild-errors.log | Select-Object -Unique -First 8 | ForEach-Object {
+                Write-Output "::error::$($_ -replace '%', '%25')"
+              }
+            }
+            exit 1
+          }
 
       - name: Build Vulkan CoopMat, FlowUp and Splat replacement shaders
         shell: pwsh
